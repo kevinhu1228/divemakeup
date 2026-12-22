@@ -111,11 +111,61 @@ func TestUnixParentDeathReaperCleansChildOnPipeEOFAndSkipsOnDisarm(t *testing.T)
 	}
 }
 
+// TestHelperFakeLlamaServer runs an in-binary Go net/http fake llama-server subprocess
+// (avoiding cold python3 stdlib XProtect startup delays on virtualized Intel macOS runners).
+func TestHelperFakeLlamaServer(t *testing.T) {
+	if os.Getenv("DIVECYOU_TEST_FAKE_LLAMA_SERVER") != "1" {
+		return
+	}
+	var cliArgs []string
+	for i, a := range os.Args {
+		if a == "--" {
+			cliArgs = os.Args[i+1:]
+			break
+		}
+	}
+	port := 18492
+	for i, a := range cliArgs {
+		if a == "--api-key" || strings.HasPrefix(a, "--api-key=") {
+			_, _ = os.Stderr.WriteString("api-key leaked on argv\n")
+			os.Exit(99)
+		}
+		if a == "--port" && i+1 < len(cliArgs) {
+			if p, err := strconv.Atoi(cliArgs[i+1]); err == nil {
+				port = p
+			}
+		}
+	}
+	apiKey := os.Getenv("LLAMA_API_KEY")
+	if !strings.HasPrefix(apiKey, "dive-local-") {
+		_, _ = os.Stderr.WriteString("missing LLAMA_API_KEY\n")
+		os.Exit(98)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+apiKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+	srv := &http.Server{
+		Addr:    fmt.Sprintf("127.0.0.1:%d", port),
+		Handler: mux,
+	}
+	if err := srv.ListenAndServe(); err != nil {
+		_, _ = os.Stderr.WriteString(err.Error() + "\n")
+		os.Exit(97)
+	}
+	os.Exit(0)
+}
+
 func TestLocalLLMManagerPassesAPIKeyViaEnvAndPersistsPortBoundToken(t *testing.T) {
-	// Build a tiny fake llama-server shell script using python3 if available, enforcing LLAMA_API_KEY auth on /health & /v1/models.
-	pyBin, err := exec.LookPath("python3")
+	testBin, err := os.Executable()
 	if err != nil {
-		t.Skip("python3 unavailable for fake llama-server auth test")
+		t.Fatalf("os.Executable: %v", err)
 	}
 
 	cacheDir := t.TempDir()
@@ -129,44 +179,15 @@ func TestLocalLLMManagerPassesAPIKeyViaEnvAndPersistsPortBoundToken(t *testing.T
 	}
 
 	fakeServer := filepath.Join(binDir, "llama-server")
-	script := fmt.Sprintf(`#!%s
-import http.server, os, sys
-
-# Refuse if --api-key appeared on CLI args (must come from LLAMA_API_KEY env only!)
-if "--api-key" in sys.argv:
-    sys.stderr.write("api-key leaked on argv\n")
-    sys.exit(99)
-
-port = 18492
-for i, a in enumerate(sys.argv):
-    if a == "--port" and i + 1 < len(sys.argv):
-        port = int(sys.argv[i + 1])
-
-api_key = os.environ.get("LLAMA_API_KEY", "")
-if not api_key.startswith("dive-local-"):
-    sys.stderr.write("missing LLAMA_API_KEY\n")
-    sys.exit(98)
-
-class H(http.server.BaseHTTPRequestHandler):
-    def log_message(self, *args): pass
-    def do_GET(self):
-        if self.headers.get("Authorization") != "Bearer " + api_key:
-            self.send_response(401)
-            self.end_headers()
-            return
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(b'{"status":"ok"}')
-
-http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
-`, pyBin)
+	escapedBin := strings.ReplaceAll(testBin, `'`, `'\''`)
+	script := fmt.Sprintf("#!/bin/sh\nexport DIVECYOU_TEST_FAKE_LLAMA_SERVER=1\nexec '%s' -test.run='^TestHelperFakeLlamaServer$' -- \"$@\"\n", escapedBin)
 	if err := os.WriteFile(fakeServer, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
 	mgr := NewLocalLLMManager(t.TempDir(), cacheDir, nil, nil)
 	mgr.probeFn = func(context.Context, string) error { return nil }
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	st, err := mgr.Start(ctx, "", ggufPath, "", config.LocalAccelCPU, 0, 4096)
