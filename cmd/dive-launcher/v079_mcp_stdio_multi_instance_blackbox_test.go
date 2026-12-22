@@ -66,10 +66,10 @@ func TestConcurrentMCPStdioSubprocessesBlackBox(t *testing.T) {
 
 	for _, target := range buildTargets {
 		outPath := filepath.Join(binDir, target.name)
-		buildCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		buildCtx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 		cmd := exec.CommandContext(buildCtx, "go", "build", "-o", outPath, target.pkg)
 		cmd.Dir = repoRoot
-		cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local")
+		cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "CGO_ENABLED=0")
 		out, bErr := cmd.CombinedOutput()
 		cancel()
 		if bErr != nil {

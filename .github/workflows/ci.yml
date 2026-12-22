@@ -129,7 +129,7 @@ jobs:
         env:
           GOTOOLCHAIN: local
           CGO_ENABLED: "1"
-        run: go test -race -count=1 ./...
+        run: go test -race -p 2 -count=1 ./...
 
       - name: Package ad-hoc signed DiveMakeup.app & DMG and verify signatures
         run: |
