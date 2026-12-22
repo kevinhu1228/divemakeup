@@ -121,12 +121,12 @@ func renderOnboardingExecPermRows(state *OnboardingUIState, lang Language) {
 			text, tone = v070For(lang).QSAccessNotEnabled, toneWarn
 		}
 		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
-			renderFluentTile(icoNavPrivacy)
-			ui.Column().Style(s.Gap(3), s.Align(s.Start), s.Grow(1), s.MinWidth(0)).Children(func() {
+			renderFluentTileCompact(icoNavPrivacy)
+			ui.Column().Style(s.Gap(2), s.Align(s.Start), s.Grow(1), s.MinWidth(0)).Children(func() {
 				ui.Text(label).Style(styleBodyLabel)
 				renderStatusPill(func() string { return text }, func() statusTone { return tone })
 			})
-			ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(6, 14))).Label(openBtn + " " + label).OnClick(func() {
+			ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(5, 12))).Label(openBtn + " " + label).OnClick(func() {
 				if state.OnOpenExecPermSettings != nil {
 					state.OnOpenExecPermSettings(target)
 				}

@@ -603,6 +603,17 @@ func renderFluentTile(name string) {
 	})
 }
 
+// renderFluentTileCompact draws a compact 32x32 Fluent color icon tile for dense 4-row permission cards.
+func renderFluentTileCompact(name string) {
+	ui.Box().Style(
+		s.Width(32), s.Height(32), s.Radius(10), s.NoShrink(true),
+		s.Align(s.Center), s.Justify(s.Center),
+		s.Background(s.LightDark(s.Hex("#EEF4FD"), s.Hex("#1A263E"))),
+	).Children(func() {
+		renderNavIcon(name, 20)
+	})
+}
+
 // bindReduceMotion applies the in-app Reduce Motion preference to the whole window (MyGo transitions,
 // page entrances, scroll and list motion), on top of the desktop's own setting. Must run on the
 // window's UI thread inside its View.

@@ -826,6 +826,10 @@ func renderOnboardingHeroCompact(step control.OnboardingStep, title, subtitle st
 	case control.OnboardingStepPractice:
 		artH = 104
 	}
+	renderOnboardingHeroCompactHeight(step, title, subtitle, artH)
+}
+
+func renderOnboardingHeroCompactHeight(step control.OnboardingStep, title, subtitle string, artH float32) {
 	artName := artOnbWelcome
 	switch step {
 	case control.OnboardingStepPermissions:
@@ -838,7 +842,9 @@ func renderOnboardingHeroCompact(step control.OnboardingStep, title, subtitle st
 		artName = artOnbComplete
 	}
 	ui.Column().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-		renderArt(artName, artH*720/440, artH)
+		if artH > 0 {
+			renderArt(artName, artH*720/440, artH)
+		}
 		ui.Text(title).Style(onbHeroHeading)
 		ui.Text(subtitle).Style(onbHeroSub)
 	})
@@ -2871,6 +2877,7 @@ func RenderOnboarding(state *OnboardingUIState) {
 							case control.OnboardingStepPermissions:
 								v := v070For(lang)
 								operate := state.wantsOperate()
+								densePerms := operate && state.ShowExecPermRows
 								permSub := c.OnbPermBody
 								switch {
 								case operate:
@@ -2878,7 +2885,11 @@ func RenderOnboarding(state *OnboardingUIState) {
 								case textOnly:
 									permSub = v.OnbPermTextOnlyBody
 								}
-								renderOnboardingHeroCompact(step, c.OnbPermHeading, permSub)
+								permArtH := float32(72)
+								if densePerms {
+									permArtH = 36
+								}
+								renderOnboardingHeroCompactHeight(step, c.OnbPermHeading, permSub, permArtH)
 
 								srRaw := state.ScreenPermStatus.Get()
 								micRaw := state.MicPermStatus.Get()
@@ -2891,11 +2902,22 @@ func RenderOnboarding(state *OnboardingUIState) {
 									srPillText = c.PermNeedsRestart
 								}
 
-								ui.Column().Style(onbCenteredCard).Children(func() {
+								permCardStyle := onbCenteredCard
+								tileFn := renderFluentTile
+								rowLabelGap := float32(3)
+								btnPad := s.Padding(s.Pad(6, 14))
+								if densePerms {
+									permCardStyle = s.Of(onbCenteredCard, s.Padding(s.Pad(10, 16)), s.Gap(6))
+									tileFn = renderFluentTileCompact
+									rowLabelGap = 2
+									btnPad = s.Padding(s.Pad(5, 12))
+								}
+
+								ui.Column().Style(permCardStyle).Children(func() {
 									// Screen Recording row.
 									ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
-										renderFluentTile(icoNavScreen)
-										ui.Column().Style(s.Gap(3), s.Align(s.Start), s.Grow(1), s.MinWidth(0)).Children(func() {
+										tileFn(icoNavScreen)
+										ui.Column().Style(s.Gap(rowLabelGap), s.Align(s.Start), s.Grow(1), s.MinWidth(0)).Children(func() {
 											ui.Text(c.OnbScreenStatus).Style(styleBodyLabel)
 											renderStatusPill(func() string { return srPillText }, func() statusTone {
 												if showRestart {
@@ -2905,7 +2927,7 @@ func RenderOnboarding(state *OnboardingUIState) {
 											})
 										})
 										if !srNotRequired {
-											ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(6, 14))).Label(c.OnbOpenScreenBtn).OnClick(func() {
+											ui.Row().Style(styleGhostPillBtn, btnPad).Label(c.OnbOpenScreenBtn).OnClick(func() {
 												if state.OnOpenScreenSetting != nil {
 													state.OnOpenScreenSetting()
 												}
@@ -2917,17 +2939,17 @@ func RenderOnboarding(state *OnboardingUIState) {
 
 									// Inline recovery guidance & macOS Finder reveal helper when denied/pending.
 									if !srGranted {
-										ui.Column().Style(
-											s.Width(s.Fill), s.Padding(s.Pad(7, 10)), s.Gap(6), s.Radius(10),
-											s.Background(tokStatusWarnBg),
+										ui.Row().Style(
+											s.Width(s.Fill), s.Padding(s.Pad(6, 10)), s.Gap(8), s.Radius(10),
+											s.Align(s.Center), s.Background(tokStatusWarnBg),
 										).Children(func() {
-											ui.Text(v.OnbPermFinderHelp).Style(s.FontSize(MinBodyFontSize), s.TextColor(tokStatusWarnFg))
+											ui.Text(v.OnbPermFinderHelp).Style(s.FontSize(MinBodyFontSize), s.TextColor(tokStatusWarnFg), s.Grow(1), s.MinWidth(0))
 											if state.showFinderReveal() {
 												revealLbl := v.OnbPermRevealFinder
 												ui.Row().Style(
 													s.Padding(s.Pad(4, 10)), s.Gap(6), s.Radius(8), s.Align(s.Center),
 													s.Background(tokSurface), s.BorderWidth(1), s.BorderColor(tokBorder),
-													s.Cursor(s.CursorPointer),
+													s.Cursor(s.CursorPointer), s.NoShrink(true),
 												).Label(revealLbl).OnClick(func() {
 													if state.OnRevealAppInFinder != nil {
 														state.OnRevealAppInFinder()
@@ -2942,14 +2964,14 @@ func RenderOnboarding(state *OnboardingUIState) {
 
 									renderGlacierDivider()
 
-									if operate && state.ShowExecPermRows {
+									if densePerms {
 										renderOnboardingExecPermRows(state, lang)
 									}
 
 									// Microphone row (adapts to TextOnlyMode).
 									ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
-										renderFluentTile(icoNavVoice)
-										ui.Column().Style(s.Gap(3), s.Align(s.Start), s.Grow(1), s.MinWidth(0)).Children(func() {
+										tileFn(icoNavVoice)
+										ui.Column().Style(s.Gap(rowLabelGap), s.Align(s.Start), s.Grow(1), s.MinWidth(0)).Children(func() {
 											ui.Text(c.OnbMicStatus).Style(styleBodyLabel)
 											if textOnly {
 												renderStatusPill(func() string {
@@ -2966,7 +2988,7 @@ func RenderOnboarding(state *OnboardingUIState) {
 												ui.Icon(iconCheck).Style(s.Width(14), s.Height(14), s.TextColor(tokStatusOKFg))
 											})
 										} else if !textOnly {
-											ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(6, 14))).Label(c.OnbOpenMicBtn).OnClick(func() {
+											ui.Row().Style(styleGhostPillBtn, btnPad).Label(c.OnbOpenMicBtn).OnClick(func() {
 												if state.OnOpenMicSetting != nil {
 													state.OnOpenMicSetting()
 												}

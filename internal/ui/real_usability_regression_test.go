@@ -461,10 +461,12 @@ func TestQuickInputWhitespaceAndFailureDraftRestore(t *testing.T) {
 }
 
 // TestOnboardingZeroScrollbarAndCleanM1Permissions verifies RT-029:
-// all 5 Onboarding steps fit cleanly inside 640x520 in ZH & EN with zero vertical scroll overflow
-// and zero forbidden M1.5 permission requests (Accessibility / Input Monitoring / Apple Events).
+// all 5 Onboarding steps fit cleanly inside 680x600 in ZH & EN with zero vertical scroll overflow
+// across both HelpModeGuide (strict M1 read-only permissions only, zero Accessibility/Input Monitoring)
+// and HelpModeOperate (macOS 4-row permissions + Finder recovery card, zero jargon/Apple Events).
 func TestOnboardingZeroScrollbarAndCleanM1Permissions(t *testing.T) {
-	forbidden := []string{"Accessibility", "Input Monitoring", "Apple Events", "辅助功能", "输入监控", "BYOK", "DNS label", "config.json"}
+	guideForbidden := []string{"Accessibility", "Input Monitoring", "Apple Events", "辅助功能", "输入监控", "BYOK", "DNS label", "config.json"}
+	operateForbidden := []string{"Apple Events", "BYOK", "DNS label", "config.json"}
 	steps := []control.OnboardingStep{
 		control.OnboardingStepWelcome,
 		control.OnboardingStepPermissions,
@@ -472,41 +474,53 @@ func TestOnboardingZeroScrollbarAndCleanM1Permissions(t *testing.T) {
 		control.OnboardingStepPractice,
 		control.OnboardingStepComplete,
 	}
-	for _, lang := range []Language{LangZH, LangEN} {
-		initState := control.OnboardingState{Step: control.OnboardingStepWelcome}
-		perms := control.PermissionSnapshot{
-			ScreenRecording: "denied",
-			Microphone:      "not_determined",
-		}
-		st := NewOnboardingUIState(mygoui.NewSignal(lang), initState, perms)
-		st.ShowRestartButton.Set(true)
-		st.StatusMessage.Set(copyFor(lang).OnbRecheckNeedsRestart)
-
-		tt := mygoui.NewTester(func() { RenderOnboarding(st) }, 680, 600)
-		for _, step := range steps {
-			st.Step.Set(step)
-			tt.Frame()
-
-			tt.Advance(400 * time.Millisecond)
-			tt.Frame()
-			// A finger dragging UP (negative dy) is taken only when content remains below the fold.
-			if tt.SurfaceScrollsAt(mygoui.Point{X: 340, Y: 300}, -60) || tt.SurfaceScrollsAt(mygoui.Point{X: 340, Y: 300}, 60) {
-				tt.Close()
-				t.Fatalf("lang=%s step=%s: Onboarding must fit cleanly inside its 680x600 content area without scroll overflow", lang, step)
+	modes := []struct {
+		mode      OnboardingHelpMode
+		forbidden []string
+	}{
+		{HelpModeGuide, guideForbidden},
+		{HelpModeOperate, operateForbidden},
+	}
+	for _, mc := range modes {
+		for _, lang := range []Language{LangZH, LangEN} {
+			initState := control.OnboardingState{Step: control.OnboardingStepWelcome}
+			perms := control.PermissionSnapshot{
+				ScreenRecording: "denied",
+				Microphone:      "not_determined",
 			}
-			allText := strings.Join(tt.Texts(), " | ")
-			for _, bad := range forbidden {
-				if strings.Contains(allText, bad) {
+			st := NewOnboardingUIState(mygoui.NewSignal(lang), initState, perms)
+			st.HelpMode.Set(mc.mode)
+			st.ShowExecPermRows = true
+			st.showFinderRevealForTest = true
+			st.ShowRestartButton.Set(true)
+			st.StatusMessage.Set(copyFor(lang).OnbRecheckNeedsRestart)
+
+			tt := mygoui.NewTester(func() { RenderOnboarding(st) }, 680, 600)
+			for _, step := range steps {
+				st.Step.Set(step)
+				tt.Frame()
+
+				tt.Advance(400 * time.Millisecond)
+				tt.Frame()
+				// A finger dragging UP (negative dy) is taken only when content remains below the fold.
+				if tt.SurfaceScrollsAt(mygoui.Point{X: 340, Y: 300}, -60) || tt.SurfaceScrollsAt(mygoui.Point{X: 340, Y: 300}, 60) {
 					tt.Close()
-					t.Fatalf("lang=%s step=%s: forbidden M1.5/jargon text %q leaked into Onboarding: %s", lang, step, bad, allText)
+					t.Fatalf("mode=%s lang=%s step=%s: Onboarding must fit cleanly inside its 680x600 content area without scroll overflow", mc.mode, lang, step)
+				}
+				allText := strings.Join(tt.Texts(), " | ")
+				for _, bad := range mc.forbidden {
+					if strings.Contains(allText, bad) {
+						tt.Close()
+						t.Fatalf("mode=%s lang=%s step=%s: forbidden M1.5/jargon text %q leaked into Onboarding: %s", mc.mode, lang, step, bad, allText)
+					}
 				}
 			}
-		}
-		if len(tt.Untracked()) > 0 || len(tt.StaticEffects()) > 0 {
+			if len(tt.Untracked()) > 0 || len(tt.StaticEffects()) > 0 {
+				tt.Close()
+				t.Fatalf("mode=%s lang=%s Onboarding reactivity warnings: untracked=%v static=%v", mc.mode, lang, tt.Untracked(), tt.StaticEffects())
+			}
 			tt.Close()
-			t.Fatalf("lang=%s Onboarding reactivity warnings: untracked=%v static=%v", lang, tt.Untracked(), tt.StaticEffects())
 		}
-		tt.Close()
 	}
 }
 

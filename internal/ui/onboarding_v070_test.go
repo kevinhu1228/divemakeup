@@ -861,30 +861,36 @@ func TestOnboardingV070_Step4ShortcutAndPracticeCoachTasks(t *testing.T) {
 func TestOnboardingV070_ZeroScrollAt720x620AllSubviews(t *testing.T) {
 	mygoui.TakeTurn(t)
 	cases := []struct {
-		name         string
-		step         control.OnboardingStep
-		subview      string
-		plat         config.PlatformID
-		localBackend string
-		tier2        bool
-		cliID        string
+		name             string
+		step             control.OnboardingStep
+		subview          string
+		plat             config.PlatformID
+		localBackend     string
+		tier2            bool
+		cliID            string
+		showExecPermRows bool
 	}{
-		{"welcome", control.OnboardingStepWelcome, "", config.PlatformBailian, "embedded", false, ""},
-		{"choose_ai_grid", control.OnboardingStepProviderSetup, "", config.PlatformBailian, "embedded", false, ""},
-		{"choose_ai_multi_bailian", control.OnboardingStepProviderSetup, "multi_platform", config.PlatformBailian, "embedded", false, ""},
-		{"choose_ai_apikey_gemini", control.OnboardingStepProviderSetup, "apikey", config.PlatformGemini, "embedded", false, ""},
-		{"choose_ai_apikey_doubao", control.OnboardingStepProviderSetup, "apikey", config.PlatformDoubao, "embedded", false, ""},
-		{"choose_ai_apikey_custom", control.OnboardingStepProviderSetup, "apikey", config.PlatformCustomGateway, "embedded", false, ""},
-		{"choose_ai_local_embedded", control.OnboardingStepProviderSetup, "local", config.PlatformBailian, "embedded", false, ""},
-		{"choose_ai_local_lemonade", control.OnboardingStepProviderSetup, "local", config.PlatformBailian, "lemonade", false, ""},
-		{"choose_ai_cli_t1", control.OnboardingStepProviderSetup, "cli", config.PlatformBailian, "embedded", false, "codex"},
-		{"choose_ai_cli_t2", control.OnboardingStepProviderSetup, "cli", config.PlatformBailian, "embedded", true, "agy"},
-		{"permissions_denied_finder", control.OnboardingStepPermissions, "", config.PlatformBailian, "embedded", false, ""},
-		{"practice_coach", control.OnboardingStepPractice, "", config.PlatformBailian, "embedded", false, ""},
-		{"complete", control.OnboardingStepComplete, "", config.PlatformBailian, "embedded", false, ""},
+		{"welcome", control.OnboardingStepWelcome, "", config.PlatformBailian, "embedded", false, "", false},
+		{"choose_ai_grid", control.OnboardingStepProviderSetup, "", config.PlatformBailian, "embedded", false, "", false},
+		{"choose_ai_multi_bailian", control.OnboardingStepProviderSetup, "multi_platform", config.PlatformBailian, "embedded", false, "", false},
+		{"choose_ai_apikey_gemini", control.OnboardingStepProviderSetup, "apikey", config.PlatformGemini, "embedded", false, "", false},
+		{"choose_ai_apikey_doubao", control.OnboardingStepProviderSetup, "apikey", config.PlatformDoubao, "embedded", false, "", false},
+		{"choose_ai_apikey_custom", control.OnboardingStepProviderSetup, "apikey", config.PlatformCustomGateway, "embedded", false, "", false},
+		{"choose_ai_local_embedded", control.OnboardingStepProviderSetup, "local", config.PlatformBailian, "embedded", false, "", false},
+		{"choose_ai_local_lemonade", control.OnboardingStepProviderSetup, "local", config.PlatformBailian, "lemonade", false, "", false},
+		{"choose_ai_cli_t1", control.OnboardingStepProviderSetup, "cli", config.PlatformBailian, "embedded", false, "codex", false},
+		{"choose_ai_cli_t2", control.OnboardingStepProviderSetup, "cli", config.PlatformBailian, "embedded", true, "agy", false},
+		{"permissions_denied_finder", control.OnboardingStepPermissions, "", config.PlatformBailian, "embedded", false, "", false},
+		{"permissions_denied_finder_mac_operate", control.OnboardingStepPermissions, "", config.PlatformBailian, "embedded", false, "", true},
+		{"practice_coach", control.OnboardingStepPractice, "", config.PlatformBailian, "embedded", false, "", false},
+		{"complete", control.OnboardingStepComplete, "", config.PlatformBailian, "embedded", false, "", false},
 	}
 	for _, tc := range cases {
-		for _, lang := range []Language{LangZH, LangEN} {
+		langs := []Language{LangZH, LangEN}
+		if tc.step == control.OnboardingStepPermissions {
+			langs = []Language{LangEN, LangZH, LangZHTW, LangJA, LangDE, LangKO, LangES, LangFR}
+		}
+		for _, lang := range langs {
 			st := NewOnboardingUIState(mygoui.NewSignal(lang), control.OnboardingState{Step: tc.step}, control.PermissionSnapshot{
 				ScreenRecording: "denied",
 				Microphone:      "not_determined",
@@ -892,6 +898,7 @@ func TestOnboardingV070_ZeroScrollAt720x620AllSubviews(t *testing.T) {
 			storeOff := false
 			st.storeModeForTest = &storeOff
 			st.showFinderRevealForTest = true
+			st.ShowExecPermRows = tc.showExecPermRows
 			st.ShowRestartButton.Set(true)
 			st.ChooseAISubview.Set(tc.subview)
 			setOnboardingPlatform(st, tc.plat)
