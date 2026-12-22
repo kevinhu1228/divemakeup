@@ -89,14 +89,18 @@ jobs:
   package-macos:
     name: Native Tests & Package macOS (${{ matrix.arch }})
     needs: verify-gates
-    runs-on: macos-15
+    runs-on: ${{ matrix.runner }}
     environment: release
     env:
       TMPDIR: /tmp
     strategy:
       fail-fast: false
       matrix:
-        arch: [arm64, amd64]
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: amd64
+            runner: macos-15-intel
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

@@ -112,7 +112,7 @@ jobs:
 
   native-macos:
     name: Native macOS Tests & Ad-Hoc App/DMG Packaging
-    runs-on: macos-15
+    runs-on: macos-15-intel
     env:
       TMPDIR: /tmp
     steps:
@@ -135,14 +135,14 @@ jobs:
         run: |
           GO_BIN="$(command -v go)"
           export GO_BIN
-          VERSION="0.2.0-ci" ARCH="arm64" OUT_DIR="dist-macos" ./scripts/package_macos.sh
-          test -f dist-macos/DiveMakeup-0.2.0-ci-darwin-arm64-dev-adhoc.dmg
-          test -f dist-macos/SHA256SUMS-darwin-arm64.txt
+          VERSION="0.2.0-ci" ARCH="amd64" OUT_DIR="dist-macos" ./scripts/package_macos.sh
+          test -f dist-macos/DiveMakeup-0.2.0-ci-darwin-amd64-dev-adhoc.dmg
+          test -f dist-macos/SHA256SUMS-darwin-amd64.txt
 
       - name: Verify headless dive-launcher CLI inside packaged bundle
         run: |
           mkdir -p /tmp/divemakeup-ci-app
-          tar -xzf dist-macos/DiveMakeup-0.2.0-ci-darwin-arm64-dev-adhoc.app.tar.gz -C /tmp/divemakeup-ci-app
+          tar -xzf dist-macos/DiveMakeup-0.2.0-ci-darwin-amd64-dev-adhoc.app.tar.gz -C /tmp/divemakeup-ci-app
           LAUNCHER="/tmp/divemakeup-ci-app/DiveMakeup.app/Contents/MacOS/dive-launcher"
           "$LAUNCHER" --version
           "$LAUNCHER" --eval
