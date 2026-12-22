@@ -24,7 +24,7 @@
 <p>
   <a href="#auf-der-suche-nach-einer-open-source-skydive-alternative">Skydive-Vergleich</a> ·
   <a href="#produkt-screenshots">Screenshots</a> ·
-  <a href="#neu-in-v0712">Neu in v0.7.12</a> ·
+  <a href="#neu-in-v0713">Neu in v0.7.13</a> ·
   <a href="https://dive.makeup/de/skills">Skills-Katalog</a> ·
   <a href="#downloads--plattformunterstützung">Downloads</a> ·
   <a href="#schnellstart">Schnellstart</a> ·
@@ -49,7 +49,7 @@
 
 Wenn Sie den Live-Bildschirm-Annotations- und Sprach-Workflow von **OpenAI Skydive** schätzen, aber **Windows 10/11- &amp; Linux-Unterstützung**, **macOS 14+-Kompatibilität**, **Quellcode-Prüfbarkeit** oder **BYOK (eigene API-Keys) &amp; lokale 0-€-Modelle** benötigen, wurde **Dive Makeup** sauber von Grund auf genau dafür entwickelt:
 
-| Kriterium | OpenAI Skydive (Proprietär) | Dive Makeup v0.7.12 (Open-Source-Alternative) |
+| Kriterium | OpenAI Skydive (Proprietär) | Dive Makeup v0.7.13 (Open-Source-Alternative) |
 | :--- | :--- | :--- |
 | **Betriebssysteme** | Zum Start nur macOS 26+ | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **Lizenz &amp; Laufzeit** | Geschlossener Client in ChatGPT | **100 % Clean-Room Apache-2.0** (OSI-zertifiziertes Open Source), reines Go + MyGo `v1.0.0-beta.14` Native GPU (~30 MB RAM, kein Electron/WebView) |
@@ -62,7 +62,7 @@ Wenn Sie den Live-Bildschirm-Annotations- und Sprach-Workflow von **OpenAI Skydi
 
 ## Produkt-Screenshots
 
-Alle folgenden Screenshots stammen direkt von Dive Makeup `v0.7.12` nativ auf macOS (2× Retina CoreText) und Windows 11 24H2 (Direct3D 11).
+Alle folgenden Screenshots stammen direkt von Dive Makeup `v0.7.13` nativ auf macOS (2× Retina CoreText) und Windows 11 24H2 (Direct3D 11).
 
 <table>
   <tr>
@@ -157,7 +157,19 @@ Alle folgenden Screenshots stammen direkt von Dive Makeup `v0.7.12` nativ auf ma
 
 ---
 
-## Neu in v0.7.12
+## Neu in v0.7.13
+
+`v0.7.13` bringt **Erststart-Vorauswahl `KI Auto` mit ehrlichen Texten**, **konsistenten Schutz „Keine KI verbunden“ in beiden Modi**, **Feinschliff für Modelle, Wiedergabe &amp; Sprache**, **fail-closed-Wiederherstellung &amp; physisches SQLite/WAL-Löschen**, **`llama.cpp` Lite-Härtung** sowie **per 40-Zeichen-SHA gepinnte `node24`-CI**.
+
+| Säule | Funktionen in v0.7.13 |
+| :--- | :--- |
+| **Erststart `KI Auto` &amp; Schutz ohne KI** | Direkte Installationen wählen **„Für mich erledigen“** (`HelpModeOperate`, linke Karte) vor und prüfen `aiNotConnected()` vor der Ausführung, damit bei unkonfiguriertem `ProviderMock` die Verbindungskarte erscheint. |
+| **Modelle, Wiedergabe &amp; Sprache** | Explizites Pflicht-Label beim unkonfigurierten Primärmodell, unabhängiges `ShowMorePlannerPresets`, 2-Spalten-Wiedergabe-Timeline, Korrektur des veralteten Sprach-Dropdown-Closures (`System → Chinesisch → System`) und lokalisierter Hinweis nach beschädigter Config. |
+| **Fail-Closed-Config &amp; physisches Löschen** | Beschädigte `config.json`-Dateien werden gesichert und durch schreibgeschützt (`standard`) ersetzt; `PRAGMA secure_delete = ON` und WAL-Bereinigung entfernen Restdaten von der Platte. |
+| **`llama.cpp` Lite &amp; gepinnte CI** | Materialisierung mehrstufiger Symlinks, In-Place-SONAME-Reparatur &amp; `--version`-Selbstheilung, HTTP-`Range`-Resume, Speicherplatzprüfung (`local_disk_full`), `120s`-Starttimeout (UI `130s`), `Fallback.MaxRetries`, aufgabenbezogener `webTaint`-Reset &amp; 40-Zeichen-SHA-gepinnte `node24`-Workflows. |
+
+<details>
+<summary><strong>Neu in v0.7.12 (3-stufiges open_url-Routing, proc_pidpath &amp; native node24 CI)</strong></summary>
 
 `v0.7.12` liefert **3-stufiges browsergezieltes `open_url`-Routing**, **strenge `One window only`-URL-Sperre**, **lokalisierungsunabhängige macOS-Fenstererkennung per `proc_pidpath`**, **adaptiven HTTP-`413`-Screenshot-Retry** und **native `node24` CI/Release-Pipelines**, aufbauend auf `v0.7.11`:
 
@@ -169,6 +181,7 @@ Alle folgenden Screenshots stammen direkt von Dive Makeup `v0.7.12` nativ auf ma
 | **Adaptiver HTTP-`413`-Screenshot-Retry** | Einmaliger begrenzter reiner Go-JPEG-Kompressions-/Skalierungs-Retry in `OpenAICompatPlanner`, `AnthropicCompatPlanner` und `OpenAIResponsesPlanner` mit automatischer Koordinaten-Rückprojektion bei Skalierung. |
 | **Native `node24`-Workflows &amp; Gate 0** | Alle 4 GitHub-Actions-Workflows auf native `node24`-Hauptversionen aktualisiert (`checkout@v7`, `setup-go@v7`, `upload-artifact@v7`, `download-artifact@v8`); `release.yml` liest `docs/releases/${TAG}.md` unverändert (`..`-Ablehnung, keine Shell-Interpolation); Gate 0 in `scripts/check_gates.sh` erzwingt dies mit Selbsttest. |
 
+</details>
 <details>
 <summary><strong>Rückblick v0.7.11 (Spracheingabe &amp; Echtzeit-Wiederverbindung + Issue #18 Browser-/macOS-Zuverlässigkeit)</strong></summary>
 
@@ -391,9 +404,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.7.12 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.12 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.12 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.13 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.13 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.13 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -448,7 +461,8 @@ Details zur echten Desktop-Verifikation finden Sie in **[`qa/README.md`](qa/READ
 | **`v0.7.9`** | Veröffentlicht | **4-Modi-Betriebssicherheit** (`Full Auto` für VMs mit Zeiger-Bestätigung, reibungsloses `AI Auto`, Inline-4-Modi-Schalter in Floating-Bar-Einstellungen &amp; `dive-approval`, 8 Sprachen), **60fps Mausverfolgungs-KI-Cursor** (Pfeil + 2D-Komet + Phasen-Pille, `28ms`-Polling, `0%` Leerlauf), **Windows 11 MSIX &amp; `--mcp-stdio`-Pool-Härtung (`#16`)** (`FindFirstFile`-Reparse-Prüfung, isolierte SQLite/`InputLedger`-Verzeichnisse + `--data-dir`/`DIVE_DATA_DIR`, 1000Hz-Hook-Queue), **OpenCode Go Preset &amp; Reasoning-Modell-Kompatibilität (`#17`)** (`opencode.ai/inference/go/v1`, 5 Presets + eigenes Modell, anonyme `x-opencode-session`-Header, Reasoning-Unterdrückung &amp; `&lt;think&gt;`-Stripping, 2048-Token / 45s, Text + Top-40-AX-Fallback) &amp; **macOS Fokus-Wiederherstellung, Patch-Toleranz &amp; Trackpad-Härtung (`#18`)** (Pre-RPC-Schließen, `TargetRevision`-Bounce-Resilienz, `240x108`-RGB-Patch-Prüfung mit 90ms-Settle, Mikro-Drag-Ausschluss im Dialog) |
 | **`v0.7.10`** | Veröffentlicht | **4-teiliger Vollduplex-Sprachschutz** (Gating, `0.15` Ducking, ehrliche Fehlerhinweise &amp; Onset-Guard), **9-Linien-Scroll-Verifikation &amp; 120ms-Settle** (erkennt umgekehrte/wirkungslose Scrolls), **`One window only`-Sperre &amp; 5-Zeilen-Selbstdiagnose** (`ipc.MsgSetWindowLock`, bereinigtes `locked_app_label`), **Chunked-Typing- &amp; `GetWindowBand`-UAC-Nachgiebigkeit** (`DispatchedRunes`, Anti-Replay), **MCP Observe-First (`divemakeup_observe` + `observe: true` + `--mcp-host antigravity`), Cooldown, Kosten-HUD &amp; OpenAI `Priority`** &amp; **`SenseVoice-Small int8` (~166 MB) Offline-Sprache** (`sherpa-onnx` `v2.0.4`, Direct-Builds) |
 | **`v0.7.11`** | Veröffentlicht | **Spracheingabe &amp; Echtzeit-Wiederverbindung** (hybrides Tap `&lt;300ms`/Hold `&gt;=300ms`, blaues `[🎤]` im Leerlauf, 3-Stufen-Feedback, stille WebSocket-Freigabe &amp; Auto-Reconnect, Entwurfssync, Bailian/Qwen-Fallback &amp; `IssueCaptureTransientBusy`) &amp; **Browser-/macOS-Zuverlässigkeit (`#18`)** (HTTP+CLI-Bridge-Alias-Normalisierung &amp; atomare Mikro-Batches, nicht-blockierendes `ErrObservationChanged`-Retry, Stage Manager-Filter + `"desktop"`-Start + `Bounds`-Settle, Lockdown Mode `AXFrontmost` &amp; `LDMGlobalEnabled`, `220ms` Klick-Nachprüfung) |
-| **`v0.7.12`** | **Veröffentlicht (Aktuell)** | **3-stufiges browsergezieltes `open_url`-Routing** (explizites `Action.App`, Vordergrundbrowser-Vererbung `1 A` + `LastOpenedBrowser`, verankerte 0-Token-Verbundbefehle), **`windowLock`-URL-Sperre &amp; vertrauenswürdiger Browserstart** (keine rohen Anführungszeichen, macOS `-b &lt;BundleID&gt;`, Windows `HKLM`/Systempfade, Linux asynchron), **lokalisierungsunabhängiges macOS-`proc_pidpath`**, **adaptiver HTTP-`413`-Retry** &amp; **native `node24`-Workflows + Gate 0** |
+| **`v0.7.12`** | Veröffentlicht | **3-stufiges browsergezieltes `open_url`-Routing** (explizites `Action.App`, Vordergrundbrowser-Vererbung `1 A` + `LastOpenedBrowser`, verankerte 0-Token-Verbundbefehle), **`windowLock`-URL-Sperre &amp; vertrauenswürdiger Browserstart** (keine rohen Anführungszeichen, macOS `-b &lt;BundleID&gt;`, Windows `HKLM`/Systempfade, Linux asynchron), **lokalisierungsunabhängiges macOS-`proc_pidpath`**, **adaptiver HTTP-`413`-Retry** &amp; **native `node24`-Workflows + Gate 0** |
+| **`v0.7.13`** | **Veröffentlicht (Aktuell)** | **Erststart `KI Auto` &amp; `aiNotConnected()`**, **UI-Feinschliff** (Pflicht-Label, `ShowMorePlannerPresets`, 2-Spalten-Replay, Sprach-Dropdown-Fix), **fail-closed-Config &amp; SQLite `secure_delete`**, **`llama.cpp` Lite (Symlinks/SONAME/`Range`/Speicher/120s)**, **`Fallback.MaxRetries` &amp; `webTaint`** &amp; **40-Zeichen-SHA-gepinnte `node24`-CI** |
 | **`v0.8` – `v0.9`** | Geplant | Aufgabenbezogener verschlüsselter Kontextspeicher, **`Dive Runtime`** Headless-Go-SDK für KI-Harnesses &amp; **`Dive Benchmark`** reproduzierbare öffentliche Evaluation |
 | **`v1.0`** | Geplant | Plattformübergreifende Zertifizierung, externes Sicherheitsaudit &amp; vollständige Store-/Paketmanager-Verteilung |
 
@@ -462,7 +476,7 @@ Dive Makeup ist eine **100 % Clean-Room**-Implementierung unter der **Apache Lic
 - [Datenschutzerklärung (`dive.makeup/privacy`)](https://dive.makeup/privacy)
 - [Support-Center (`dive.makeup/support`)](https://dive.makeup/support)
 - [Glacier Ceramic &amp; Liquid Glass Design-Spezifikation](docs/DESIGN.md)
-- [Produkt-Roadmap (`v0.7.12` – `v1.0`)](docs/ROADMAP.md)
+- [Produkt-Roadmap (`v0.7.13` – `v1.0`)](docs/ROADMAP.md)
 - [ADR-0001: Architektur-Baseline](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: M1 Read-Only-Grenzen](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: M1.5 Kontrollierte Ausführung &amp; SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

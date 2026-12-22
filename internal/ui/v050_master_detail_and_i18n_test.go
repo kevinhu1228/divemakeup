@@ -199,7 +199,6 @@ func TestV050MasterDetailRequiredAndOptionalBadges(t *testing.T) {
 		v050Label(LangZH, "sec_optional"),
 		v050Label(LangZH, "sec_engine_keys"),
 		v050Label(LangZH, "badge_required"),
-		v050Label(LangZH, "badge_optional"),
 		v050Label(LangZH, "rail_primary"),
 		v050Label(LangZH, "rail_decision"),
 		v050Label(LangZH, "rail_planner"),
@@ -272,7 +271,7 @@ func TestV050MasterDetailRequiredAndOptionalBadges(t *testing.T) {
 	st.Lang.Set(LangEN)
 	st.ModelsSub.Set(ModelsSubRealtime)
 	tt.Frame()
-	if !tt.HasText(v050Label(LangEN, "badge_required")) || !tt.HasText(v050Label(LangEN, "badge_optional")) {
+	if !tt.HasText(v050Label(LangEN, "badge_required")) || !tt.HasText(v050Label(LangEN, "sec_optional")) {
 		t.Fatalf("expected EN Required/Optional badges on Master-Detail rail")
 	}
 	if err := tt.Click(v050Label(LangEN, "free_guide_btn")); err != nil {

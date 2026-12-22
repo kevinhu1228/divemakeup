@@ -426,6 +426,8 @@ func normalizeClosedLocalErrorCode(raw string) string {
 		return "local_llm_err:network_unreachable"
 	case strings.Contains(low, "local_llm_err:symlink_blocked"):
 		return "local_llm_err:symlink_blocked"
+	case strings.Contains(low, "local_llm_err:disk_full") || strings.Contains(low, "local_disk_full"):
+		return "local_llm_err:disk_full"
 	case strings.Contains(low, "local_llm_err:disk_io"):
 		return "local_llm_err:disk_io"
 	case strings.Contains(low, "local_llm_err:unsupported_platform"):
@@ -476,6 +478,8 @@ func localizeLocalLLMError(lang Language, raw string) string {
 		return v050Label(lang, "local_err_network")
 	case "local_llm_err:symlink_blocked":
 		return v050Label(lang, "local_err_symlink")
+	case "local_llm_err:disk_full":
+		return v050Label(lang, "local_err_disk_full")
 	case "local_llm_err:disk_io":
 		return v050Label(lang, "local_err_disk")
 	case "local_llm_err:unsupported_platform":

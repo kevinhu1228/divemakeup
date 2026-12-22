@@ -455,7 +455,7 @@ func TestQuickSettingsEightRowsAndAllSevenSubpages(t *testing.T) {
 	tt.Frame()
 
 	// Root 8 rows check (ZH) + honest amber unconfigured & missing-permission labels + zero Save button.
-	for _, want := range []string{"你的 AI", "尚未配置", "桌面技能", "语音与音效", "操作安全", "权限", "有项目未打开", "快捷键", "显示在", "登录时打开", "更多", "v0.7.12"} {
+	for _, want := range []string{"你的 AI", "尚未配置", "桌面技能", "语音与音效", "操作安全", "权限", "未开启：屏幕录制、麦克风", "快捷键", "显示在", "登录时打开", "更多", "v0.7.13"} {
 		if !tt.HasText(want) {
 			t.Fatalf("root ZH missing %q; texts=%v", want, tt.Texts())
 		}
@@ -547,8 +547,8 @@ func TestQuickSettingsEightRowsAndAllSevenSubpages(t *testing.T) {
 	// Subpage 4: Safety
 	_ = tt.Click("操作安全")
 	tt.Frame()
-	if !tt.HasText("M1 只读安全底线") {
-		t.Fatalf("Safety subpage missing M1 floor summary")
+	if !tt.HasText("当前只看不操作") {
+		t.Fatalf("Safety subpage missing read-only safety notice")
 	}
 	_ = tt.Click("撤回第三方 AI 数据授权")
 	if revoked != 1 || !qs.CloudConsentActive.Get() {

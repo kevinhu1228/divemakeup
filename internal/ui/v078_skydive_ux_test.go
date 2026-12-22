@@ -27,6 +27,9 @@ func newV078SkydiveTestApp(t *testing.T, stub *stubExecTaskClient) (*DesktopApp,
 		t.Fatalf("NewStore: %v", err)
 	}
 	cfg := config.DefaultConfig()
+	cfg.Planner.Enabled = true
+	cfg.Planner.BaseURL = "http://127.0.0.1:11434/v1"
+	cfg.Planner.Model = "qwen2.5-vl"
 	cfg.Share.DefaultShareMode = domain.SharePinnedDisplay
 	cfg.Share.AuthorizedDisplayIDs = []string{"disp-main"}
 	if err := cfgStore.Save(cfg); err != nil {

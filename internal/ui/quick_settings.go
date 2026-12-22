@@ -18,7 +18,7 @@ const (
 	QuickSettingsDrawerWidth = 368
 	// MaxCustomInstructionsRunes caps user-entered guidance instructions safely.
 	MaxCustomInstructionsRunes = 2000
-	defaultQuickSettingsVer    = "v0.7.12"
+	defaultQuickSettingsVer    = "v0.7.13"
 )
 
 // QuickSettingsPage identifies the active page inside the inline Quick Settings drawer.
@@ -580,13 +580,10 @@ func renderQSRoot(state *QuickSettingsState, rad RadiusSpec) {
 
 	// Row 5: Access
 	accessTitle := v.QSAccess
-	screenOK := state.ScreenPermissionOK != nil && state.ScreenPermissionOK.Get()
-	micOK := state.MicPermissionOK != nil && state.MicPermissionOK.Get()
-	voiceOff := state.VoiceEnabled != nil && !state.VoiceEnabled.Get()
-	accessSub, accessColor := v.QSAccessNeedsAttention, tokStatusWarnFg
-	if screenOK && (micOK || voiceOff) {
-		accessColor = tokStatusOKFg
-		accessSub = v.QSAccessAllSet
+	accessSub, accessColor := v.QSAccessAllSet, tokStatusOKFg
+	if missing := state.missingAccessLabels(lang); len(missing) > 0 {
+		accessSub = firstRunLabel(lang, "access_missing") + strings.Join(missing, firstRunLabel(lang, "list_separator"))
+		accessColor = tokStatusWarnFg
 	}
 	renderQSRow(accessTitle, accessSub, accessColor, "", rad, func() { state.goPage(QSAccess) })
 	renderGlacierDivider()
@@ -1251,8 +1248,12 @@ func renderQSSafety(state *QuickSettingsState, rad RadiusSpec) {
 	v := v070For(lang)
 	v76 := v076For(lang)
 	title := v.QSSafety
-	floorTitle := v.QSSafetyFloorTitle
-	floorBody := v.QSSafetyFloorBody
+	execOn := !buildflags.DisableControlledExecution && state.ExecMode != nil && state.ExecMode.Get()
+	execTier := ""
+	if state.ApprovalTier != nil {
+		execTier = state.ApprovalTier.Get()
+	}
+	floorTitle, floorBody, floorVisual := safetyFloorCopy(lang, execOn, execTier)
 	revokeBtn := v.QSSafetyRevokeBtn
 	budgetTitle := v.QSSafetyBudgetTitle
 	budgetDef := v.QSSafetyBudgetDef
@@ -1300,9 +1301,9 @@ func renderQSSafety(state *QuickSettingsState, rad RadiusSpec) {
 			s.Padding(s.Pad(10, 12)),
 			s.Gap(4),
 			s.Radius(rad.Input),
-			s.Background(tokStatusOKBg),
+			s.Background(floorVisual.bg),
 		).Children(func() {
-			ui.Text(floorTitle).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(tokStatusOKFg))
+			ui.Text(floorTitle).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(floorVisual.fg))
 			ui.Text(floorBody).Style(s.FontSize(CaptionFontSize), s.TextColor(tokInkSecondary))
 		})
 
@@ -1390,7 +1391,19 @@ func renderQSAccess(state *QuickSettingsState, rad RadiusSpec) {
 		permRow(micLbl, micOK, voiceOff, "mic")
 		if !buildflags.DisableControlledExecution && state.ShowExecPermRows {
 			v76 := v076For(lang)
+			execOn := state.ExecMode != nil && state.ExecMode.Get()
+			needed := ""
+			if state.ExecPermNeeded != nil {
+				needed = normalizeExecPermTarget(state.ExecPermNeeded.Get())
+			}
 			execPermRow := func(label, target string) {
+				statusTxt, statusCol := v76.AccessExecPermSub, tokInkMuted
+				switch {
+				case execOn:
+					statusTxt, statusCol = onTxt, tokStatusOKFg
+				case needed == target || needed == "both":
+					statusTxt, statusCol = offTxt, tokStatusWarnFg
+				}
 				ui.Row().Style(
 					s.Width(s.Fill),
 					s.Padding(s.Pad(6, 10)),
@@ -1403,7 +1416,7 @@ func renderQSAccess(state *QuickSettingsState, rad RadiusSpec) {
 				).Children(func() {
 					ui.Column().Style(s.Grow(1), s.Gap(1)).Children(func() {
 						ui.Text(label).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary))
-						ui.Text(v76.AccessExecPermSub).Style(s.FontSize(11.5), s.TextColor(tokInkMuted))
+						ui.Text(statusTxt).Style(s.FontSize(11.5), s.TextColor(statusCol))
 					})
 					ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(4, 9)), s.Radius(rad.Button)).Label(openBtn + " " + label).OnClick(func() {
 						if state.OnOpenExecPermSettings != nil {

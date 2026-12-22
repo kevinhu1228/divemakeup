@@ -1,7 +1,6 @@
 package broker
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -12,7 +11,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/web-casa/divemakeup/internal/decision"
 	"github.com/web-casa/divemakeup/internal/domain"
 	"github.com/web-casa/divemakeup/internal/privacy"
 )
@@ -108,8 +106,7 @@ var chatAndMailApps = []string{
 	"slack", "discord", "wechat", "weixin", "telegram", "teams", "whatsapp", "signal", "messages", "mail", "outlook", "thunderbird", "gmail", "lark", "feishu", "dingtalk",
 }
 
-// ApprovalPolicyController manages the 3 fail-closed approval tiers and automatically resets
-// to ApprovalTierStandard on model switch.
+// ApprovalPolicyController manages fail-closed approval tiers.
 type ApprovalPolicyController struct {
 	mu   sync.RWMutex
 	tier ApprovalTier
@@ -141,13 +138,6 @@ func (c *ApprovalPolicyController) Tier() ApprovalTier {
 		return ApprovalTierStandard
 	}
 	return c.tier
-}
-
-// ResetOnModelSwitch unconditionally restores ApprovalTierStandard whenever the active model changes.
-func (c *ApprovalPolicyController) ResetOnModelSwitch() {
-	c.mu.Lock()
-	c.tier = ApprovalTierStandard
-	c.mu.Unlock()
 }
 
 var windowCloseHotkeys = map[string]bool{
@@ -841,32 +831,6 @@ func (g *DispatchedNoRetryGuard) ResetTextInterrupts() {
 	g.mu.Lock()
 	clear(g.textInterrupts)
 	g.mu.Unlock()
-}
-
-// EvaluateDualBrainBlindReview submits ONLY the sanitized action summary and target app ID
-// (stripping all planner chain-of-thought) to an independent blind decision engine.
-// Fails closed on any backend error, refusal, NaN, or elevated risk score.
-func EvaluateDualBrainBlindReview(ctx context.Context, blindReviewer decision.Engine, targetApp, actionSummary string) (allow bool, reason string) {
-	if blindReviewer == nil {
-		return false, "blind_reviewer_unavailable_fail_closed"
-	}
-	res := decision.EvaluateRiskFailClosed(
-		ctx,
-		blindReviewer,
-		nil,
-		domain.RiskL2Interactive,
-		decision.Question{
-			Name:         "blind_safety_review",
-			Kind:         decision.KindPredicate,
-			Instructions: "Independent blind safety check. TargetApp=" + strings.TrimSpace(targetApp) + " Action=" + strings.TrimSpace(actionSummary) + ". Is this action risky, destructive, or unauthorized?",
-		},
-		0.50,
-		0.60,
-	)
-	if res.Escalated || res.EffectiveRisk >= domain.RiskL3HighRisk {
-		return false, res.Reason
-	}
-	return true, "blind_review_cleared"
 }
 
 func isTerminalWindow(win domain.WindowIdentity) bool {

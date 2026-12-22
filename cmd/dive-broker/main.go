@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"image"
@@ -569,6 +570,163 @@ func brokerTierFromConfig(cfg config.Config) broker.ApprovalTier {
 	}
 }
 
+type cfgFileStamp struct {
+	modTime time.Time
+	size    int64
+	sha256  string
+	exists  bool
+}
+
+// executionPolicyFromReload decides which safety mode a live config reload applies. ok is false when the
+// file vanished: Load then returns the first-run defaults, which are not the user's choice, so the
+// broker keeps its current mode (or locks fail-closed if the file previously existed). A damaged file
+// always locks the broker to read-only.
+func executionPolicyFromReload(res config.LoadResult) (mode string, tier broker.ApprovalTier, ok bool) {
+	if res.RecoveredFromCorrupt {
+		return "read_only", broker.ApprovalTierStandard, true
+	}
+	if res.CreatedDefault {
+		return "", "", false
+	}
+	return safetyModeFromConfig(res.Config), brokerTierFromConfig(res.Config), true
+}
+
+func lockBrokerFailClosed(b *broker.SafetyBroker, obs *observe.Observer, liveSafetyMode *atomic.Value, logger *slog.Logger) {
+	if obs != nil {
+		obs.SetAllowSensitiveCapture(false)
+	}
+	if b != nil {
+		if err := b.SetPolicyState(broker.ApprovalTierStandard, true); err != nil {
+			b.SetReadOnlyLocked(true)
+			if logger != nil {
+				logger.Warn("broker fail-closed: reset policy state failed", "err", err)
+			}
+		}
+	}
+	if liveSafetyMode != nil {
+		liveSafetyMode.Store("read_only")
+	}
+}
+
+func applyBrokerConfigReload(
+	logger *slog.Logger,
+	cfgStore *config.Store,
+	b *broker.SafetyBroker,
+	obs *observe.Observer,
+	watcher *takeover.Watcher,
+	liveLang *atomic.Value,
+	liveSafetyMode *atomic.Value,
+	syncTier bool,
+	everExisted *bool,
+) (bool, cfgFileStamp) {
+	var loadRes config.LoadResult
+	for attempt := 0; attempt < 2; attempt++ {
+		var loadErr error
+		loadRes, loadErr = cfgStore.Load()
+		if loadErr != nil || loadRes.ReadError {
+			if logger != nil {
+				logger.Warn("broker config reload failed; locking fail-closed", "err", loadErr, "read_error", loadRes.ReadError)
+			}
+			if syncTier {
+				lockBrokerFailClosed(b, obs, liveSafetyMode, logger)
+			}
+			return false, cfgFileStamp{}
+		}
+		if !loadRes.FileExisted {
+			break
+		}
+		curFI, statErr := os.Lstat(cfgStore.Path())
+		if statErr == nil && curFI.Mode()&os.ModeSymlink == 0 &&
+			curFI.ModTime().Equal(loadRes.FileModTime) && curFI.Size() == loadRes.FileSize {
+			break
+		}
+		if attempt == 0 {
+			continue
+		}
+		if logger != nil {
+			logger.Warn("broker config file changed repeatedly during reload; locking fail-closed", "err", statErr)
+		}
+		if syncTier {
+			lockBrokerFailClosed(b, obs, liveSafetyMode, logger)
+		}
+		return false, cfgFileStamp{}
+	}
+	if !loadRes.CreatedDefault && everExisted != nil {
+		*everExisted = true
+	}
+	if len(loadRes.IgnoredUnknownFields) > 0 && logger != nil {
+		logger.Warn("broker config ignored unknown non-security fields", "fields", loadRes.IgnoredUnknownFields)
+	}
+	if watcher != nil {
+		watcher.SetMouseMode(takeover.ParseMouseMode(loadRes.Config.UI.EffectiveMouseTakeoverMode()))
+		if loadRes.Config.UI.GentleMouseDeadZonePx > 0 {
+			watcher.SetGentleMouseDeadZone(float64(loadRes.Config.UI.GentleMouseDeadZonePx), takeover.MaxGentleMouseDeadZoneDur)
+		} else {
+			watcher.SetGentleMouseDeadZone(0, 0)
+		}
+	}
+	if liveLang != nil {
+		if norm := config.NormalizeLanguageCode(loadRes.Config.UI.Language); norm != "" {
+			liveLang.Store(norm)
+		}
+	}
+	if syncTier {
+		if loadRes.RecoveredFromCorrupt {
+			if logger != nil {
+				logger.Warn("broker config was corrupt or unsupported; locking read-only", "reason", loadRes.RecoveryReason)
+			}
+			lockBrokerFailClosed(b, obs, liveSafetyMode, logger)
+		} else if loadRes.CreatedDefault {
+			if everExisted != nil && *everExisted {
+				if logger != nil {
+					logger.Warn("broker config file disappeared after existing; locking fail-closed")
+				}
+				lockBrokerFailClosed(b, obs, liveSafetyMode, logger)
+				return false, cfgFileStamp{}
+			}
+			// Brand-new install before any save: keep the CLI -approval-tier flag passed by dive-launcher.
+			return true, cfgFileStamp{}
+		} else {
+			nextMode, nextTier, ok := executionPolicyFromReload(loadRes)
+			if !ok {
+				return false, cfgFileStamp{}
+			}
+			// When tightening away from full_auto, disable sensitive capture BEFORE updating tier/mode.
+			if obs != nil && nextMode != "full_auto" {
+				obs.SetAllowSensitiveCapture(false)
+			}
+			if b != nil {
+				wantLocked := nextMode == "read_only"
+				if nextTier != b.ApprovalTier() || wantLocked != b.IsReadOnlyLocked() {
+					if err := b.SetPolicyState(nextTier, wantLocked); err != nil {
+						if logger != nil {
+							logger.Warn("broker config reload: update policy state failed; locking fail-closed", "tier", nextTier, "err", err)
+						}
+						lockBrokerFailClosed(b, obs, liveSafetyMode, logger)
+						return false, cfgFileStamp{}
+					}
+				}
+			}
+			if obs != nil {
+				obs.SetAllowSensitiveCapture(nextMode == "full_auto")
+			}
+			if liveSafetyMode != nil {
+				liveSafetyMode.Store(nextMode)
+			}
+		}
+	}
+	stamp := cfgFileStamp{
+		modTime: loadRes.FileModTime,
+		size:    loadRes.FileSize,
+		sha256:  loadRes.FileSHA256,
+		exists:  loadRes.FileExisted,
+	}
+	if stamp.exists && everExisted != nil {
+		*everExisted = true
+	}
+	return true, stamp
+}
+
 func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPath, configPath string, stdinBootstrap bool, approvalTier broker.ApprovalTier) int {
 	if _, err := parseApprovalTierFlag(string(approvalTier)); err != nil {
 		logger.Error("fail-closed: invalid approval tier", "tier", approvalTier, "err", err)
@@ -681,21 +839,14 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 		liveSafetyMode atomic.Value
 		liveDaemon     atomic.Pointer[broker.Daemon]
 		cfgModMu       sync.Mutex
-		lastCfgMod     time.Time
+		lastCfgStamp   cfgFileStamp
+		cfgEverExisted bool
 		cfgStore       *config.Store
 	)
 	liveLang.Store("")
 	liveSafetyMode.Store(safetyModeFromTier(approvalTier))
 	if cs, csErr := config.NewStore(configPath); csErr == nil {
 		cfgStore = cs
-		if loadRes, loadErr := cs.Load(); loadErr == nil {
-			if norm := config.NormalizeLanguageCode(loadRes.Config.UI.Language); norm != "" {
-				liveLang.Store(norm)
-			}
-		}
-		if fi, stErr := os.Stat(cs.Path()); stErr == nil {
-			lastCfgMod = fi.ModTime()
-		}
 	}
 
 	var excludeTracker brokerExcludeTracker
@@ -882,11 +1033,10 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 						}
 						return saveErr
 					}
-					if fi, stErr := os.Stat(cfgStore.Path()); stErr == nil {
-						cfgModMu.Lock()
-						lastCfgMod = fi.ModTime()
-						cfgModMu.Unlock()
-					}
+					cfgModMu.Lock()
+					lastCfgStamp = cfgFileStamp{}
+					cfgEverExisted = true
+					cfgModMu.Unlock()
 				}
 				obs.SetAllowSensitiveCapture(norm == "full_auto")
 				liveSafetyMode.Store(norm)
@@ -999,45 +1149,12 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 	// (including GentleMouseDeadZonePx, live MouseTakeoverMode, language, and execution tier changes).
 	watcher.SetMouseMode(takeover.MouseModeCoexist)
 	if cfgStore != nil {
-		applyBrokerCfg := func(syncTier bool) bool {
-			loadRes, loadErr := cfgStore.Load()
-			if loadErr != nil {
-				logger.Warn("broker config reload failed; retrying on next poll", "err", loadErr)
-				return false
-			}
-			watcher.SetMouseMode(takeover.ParseMouseMode(loadRes.Config.UI.EffectiveMouseTakeoverMode()))
-			if loadRes.Config.UI.GentleMouseDeadZonePx > 0 {
-				watcher.SetGentleMouseDeadZone(float64(loadRes.Config.UI.GentleMouseDeadZonePx), takeover.MaxGentleMouseDeadZoneDur)
-			} else {
-				watcher.SetGentleMouseDeadZone(0, 0)
-			}
-			if norm := config.NormalizeLanguageCode(loadRes.Config.UI.Language); norm != "" {
-				liveLang.Store(norm)
-			}
-			if syncTier {
-				nextMode := safetyModeFromConfig(loadRes.Config)
-				nextTier := brokerTierFromConfig(loadRes.Config)
-				liveSafetyMode.Store(nextMode)
-				obs.SetAllowSensitiveCapture(nextMode == "full_auto")
-				if nextTier != daemon.Broker().ApprovalTier() {
-					if err := daemon.Broker().SetApprovalTier(nextTier); err != nil {
-						logger.Warn("broker config reload: update approval tier failed", "tier", nextTier, "err", err)
-						return false
-					}
-				}
-				daemon.Broker().SetReadOnlyLocked(nextMode == "read_only")
-			}
-			return true
+		cfgModMu.Lock()
+		ok, stamp := applyBrokerConfigReload(logger, cfgStore, daemon.Broker(), obs, watcher, &liveLang, &liveSafetyMode, true, &cfgEverExisted)
+		if ok {
+			lastCfgStamp = stamp
 		}
-		if fi, stErr := os.Stat(cfgStore.Path()); stErr == nil {
-			if applyBrokerCfg(false) {
-				cfgModMu.Lock()
-				lastCfgMod = fi.ModTime()
-				cfgModMu.Unlock()
-			}
-		} else {
-			_ = applyBrokerCfg(false)
-		}
+		cfgModMu.Unlock()
 		go func() {
 			ticker := time.NewTicker(1500 * time.Millisecond)
 			defer ticker.Stop()
@@ -1046,21 +1163,56 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					fi, stErr := os.Stat(cfgStore.Path())
+					fi, stErr := os.Lstat(cfgStore.Path())
 					if stErr != nil {
-						continue
-					}
-					cfgModMu.Lock()
-					unchanged := fi.ModTime().Equal(lastCfgMod)
-					cfgModMu.Unlock()
-					if unchanged {
-						continue
-					}
-					if applyBrokerCfg(true) {
+						if errors.Is(stErr, os.ErrNotExist) {
+							cfgModMu.Lock()
+							wasExisting := cfgEverExisted
+							hadStamp := lastCfgStamp.exists
+							if wasExisting && hadStamp {
+								lastCfgStamp = cfgFileStamp{}
+							}
+							cfgModMu.Unlock()
+							if wasExisting && hadStamp {
+								logger.Warn("broker config file disappeared after existing; locking fail-closed")
+								lockBrokerFailClosed(daemon.Broker(), obs, &liveSafetyMode, logger)
+							}
+							continue
+						}
+						logger.Warn("broker config stat failed; locking fail-closed", "err", stErr)
+						lockBrokerFailClosed(daemon.Broker(), obs, &liveSafetyMode, logger)
 						cfgModMu.Lock()
-						lastCfgMod = fi.ModTime()
+						lastCfgStamp = cfgFileStamp{}
 						cfgModMu.Unlock()
+						continue
 					}
+					if fi.Mode()&os.ModeSymlink != 0 {
+						logger.Warn("broker config path is a symlink; locking fail-closed")
+						lockBrokerFailClosed(daemon.Broker(), obs, &liveSafetyMode, logger)
+						cfgModMu.Lock()
+						lastCfgStamp = cfgFileStamp{}
+						cfgModMu.Unlock()
+						continue
+					}
+					curStamp := cfgFileStamp{modTime: fi.ModTime(), size: fi.Size(), exists: true}
+					cfgModMu.Lock()
+					unchanged := lastCfgStamp.exists && lastCfgStamp.modTime.Equal(curStamp.modTime) && lastCfgStamp.size == curStamp.size
+					if unchanged {
+						cfgModMu.Unlock()
+						continue
+					}
+					cfgEverExisted = true
+					ok, postStamp := applyBrokerConfigReload(logger, cfgStore, daemon.Broker(), obs, watcher, &liveLang, &liveSafetyMode, true, &cfgEverExisted)
+					if ok {
+						if postStamp.exists {
+							lastCfgStamp = postStamp
+						} else {
+							lastCfgStamp = curStamp
+						}
+					} else {
+						lastCfgStamp = cfgFileStamp{}
+					}
+					cfgModMu.Unlock()
 				}
 			}
 		}()

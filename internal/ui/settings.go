@@ -139,6 +139,7 @@ type SettingsState struct {
 	PrimaryLocalMode        *ui.Signal[bool] // Explicit UI view state separating Local Engine vs Cloud Custom (Codex P1-3).
 	ShowMoreCustomPresets   *ui.Signal[bool]
 	ShowMoreDecisionPresets *ui.Signal[bool]
+	ShowMorePlannerPresets  *ui.Signal[bool]
 	// In-memory cloud Custom draft cache so toggling Custom <-> Local Engine never loses cloud settings.
 	cloudCustomProtocol string
 	cloudCustomURL      string
@@ -392,6 +393,7 @@ func NewSettingsState(langSig *ui.Signal[Language], initialCfg config.Config, ke
 		PrimaryLocalMode:              ui.NewSignal(primaryLocalMode),
 		ShowMoreCustomPresets:         ui.NewSignal(false),
 		ShowMoreDecisionPresets:       ui.NewSignal(false),
+		ShowMorePlannerPresets:        ui.NewSignal(false),
 		cloudCustomProtocol:           cloudProto,
 		cloudCustomURL:                cloudURL,
 		cloudCustomModel:              cloudMod,
@@ -2498,35 +2500,51 @@ func renderGeneralTab(ctx *ui.Context, state *SettingsState, c Copy) {
 	ui.Text(c.NavGeneral).Style(stylePageTitle)
 
 	ui.Column().Style(styleCard).Children(func() {
-		// Language Picker (Follow System + 8 native languages, clean wrapped grid)
-		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+		// Language Picker (Follow System + 8 native languages) as one row, so everyday settings stay above the fold.
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
 			ui.Text(c.SettingsLangLabel).Style(styleBodyLabel)
+			ui.Spacer()
 			curPref := state.Lang.Get()
 			if state.LangPref != nil {
 				curPref = state.LangPref.Get()
 			}
-			opts := SupportedLanguageOptions(c)
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
-				for _, opt := range opts {
-					o := opt
-					renderCompactChip(o.NativeLabel, o.Code == curPref, func() {
-						if state.LangPref != nil {
-							state.LangPref.Set(o.Code)
-						}
-						if state.OnLangPrefChange != nil {
-							state.OnLangPrefChange(o.Code)
-							return
-						}
-						resolved := ResolveEffectiveLanguage(o.Code)
-						if state.Lang.Get() != resolved {
-							state.Lang.Set(resolved)
-							if state.OnLangChange != nil {
-								state.OnLangChange(resolved)
-							}
-						}
-					})
+			codes := []string{}
+			names := map[string]string{}
+			for _, o := range SupportedLanguageOptions(c) {
+				codes = append(codes, string(o.Code))
+				names[string(o.Code)] = o.NativeLabel
+			}
+			choice := ui.NewSignal(string(curPref))
+			initialized := false
+			ui.Watch(choice.Get, func(next, _ string) {
+				if !initialized {
+					initialized = true
+					return // only a real pick counts, never the initial value
+				}
+				code := Language(next)
+				livePref := state.Lang.Peek()
+				if state.LangPref != nil {
+					livePref = state.LangPref.Peek()
+				}
+				if code == livePref {
+					return
+				}
+				if state.LangPref != nil {
+					state.LangPref.Set(code)
+				}
+				if state.OnLangPrefChange != nil {
+					state.OnLangPrefChange(code)
+					return
+				}
+				resolved := ResolveEffectiveLanguage(code)
+				if state.Lang.Peek() != resolved {
+					state.Lang.Set(resolved)
+					if state.OnLangChange != nil {
+						state.OnLangChange(resolved)
+					}
 				}
 			})
+			ui.SelectNamed(choice, codes, func(v string) string { return names[v] }).Style(s.MinWidth(168)).Label(c.SettingsLangLabel)
 		})
 
 		renderGlacierDivider()
@@ -2554,8 +2572,9 @@ func renderGeneralTab(ctx *ui.Context, state *SettingsState, c Copy) {
 			})
 		})
 
-		renderGlacierDivider()
+	})
 
+	ui.Column().Style(styleCard).Children(func() {
 		// Floating LiveBar 1-click Restore Row
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
 			ui.Text(c.SettingsLiveBarRow).Style(styleBodyLabel)
@@ -2587,8 +2606,9 @@ func renderGeneralTab(ctx *ui.Context, state *SettingsState, c Copy) {
 			})
 		}
 
-		renderGlacierDivider()
+	})
 
+	ui.Column().Style(styleCard).Children(func() {
 		// Reduce Motion
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
 			ui.Text(c.SettingsReduceMotion).Style(styleBodyLabel)

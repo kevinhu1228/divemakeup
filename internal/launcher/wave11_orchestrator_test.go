@@ -245,6 +245,8 @@ func TestOrchestratorWindowLockAndLocalSTTIntentRouting(t *testing.T) {
 				return resp, nil
 			case ipc.MsgBrokerShutdown:
 				return ipc.BrokerShutdownResponse{Cleaned: true}, nil
+			case ipc.MsgResetSessionTaint:
+				return map[string]any{"ok": true}, nil
 			default:
 				return nil, ipc.ErrForbiddenRole
 			}

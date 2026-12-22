@@ -669,14 +669,14 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 		thinkingInjected = config.ApplyDisableThinkingForModel(bodyObj, p.endpoint, p.model, config.LocalLLMConfig{})
 	}
 
-	sendOnce := func(payload map[string]any) (int, []byte, error) {
+	sendOnce := func(payload map[string]any) (int, time.Duration, []byte, error) {
 		rawReq, err := json.Marshal(payload)
 		if err != nil {
-			return 0, nil, err
+			return 0, 0, nil, err
 		}
 		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, bytes.NewReader(rawReq))
 		if err != nil {
-			return 0, nil, err
+			return 0, 0, nil, err
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
 		if len(keyCopy) > 0 {
@@ -690,23 +690,24 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 		}
 		resp, err := p.client.Do(httpReq)
 		if err != nil {
-			return 0, nil, fmt.Errorf("classic openai: request failed: %w", err)
+			return 0, 0, nil, fmt.Errorf("classic openai: request failed: %w", err)
 		}
 		defer func() { _ = resp.Body.Close() }()
+		retryAfter := parseRetryAfterHeader(resp.Header)
 		rawResp, err := io.ReadAll(io.LimitReader(resp.Body, maxClassicResponseBytes+1))
 		if err != nil {
-			return resp.StatusCode, nil, fmt.Errorf("classic openai: read body: %w", err)
+			return resp.StatusCode, retryAfter, nil, fmt.Errorf("classic openai: read body: %w", err)
 		}
 		if len(rawResp) > maxClassicResponseBytes {
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				return resp.StatusCode, nil, errors.New("classic openai: response exceeds 256 KiB cap")
+				return resp.StatusCode, retryAfter, nil, errors.New("classic openai: response exceeds 256 KiB cap")
 			}
 			rawResp = rawResp[:min(len(rawResp), maxClassicResponseBytes)]
 		}
-		return resp.StatusCode, rawResp, nil
+		return resp.StatusCode, retryAfter, rawResp, nil
 	}
 
-	statusCode, rawResp, err := sendOnce(bodyObj)
+	statusCode, retryAfter, rawResp, err := sendOnce(bodyObj)
 	if err != nil {
 		return PlanDecision{}, err
 	}
@@ -724,7 +725,7 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 					},
 				}
 				bodyObj = shrunkObj
-				statusCode, rawResp, err = sendOnce(shrunkObj)
+				statusCode, retryAfter, rawResp, err = sendOnce(shrunkObj)
 				if err != nil {
 					return PlanDecision{}, err
 				}
@@ -783,14 +784,14 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 			changed = true
 		}
 		if changed {
-			statusCode, rawResp, err = sendOnce(retryObj)
+			statusCode, retryAfter, rawResp, err = sendOnce(retryObj)
 			if err != nil {
 				return PlanDecision{}, err
 			}
 		}
 	}
 	if statusCode < 200 || statusCode >= 300 {
-		return PlanDecision{}, &PlannerHTTPError{Provider: "openai", StatusCode: statusCode}
+		return PlanDecision{}, &PlannerHTTPError{Provider: "openai", StatusCode: statusCode, RetryAfter: retryAfter}
 	}
 
 	var parsed struct {
@@ -1043,14 +1044,14 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 		},
 	}
 
-	sendOnce := func(payload map[string]any) (int, []byte, error) {
+	sendOnce := func(payload map[string]any) (int, time.Duration, []byte, error) {
 		rawReq, err := json.Marshal(payload)
 		if err != nil {
-			return 0, nil, err
+			return 0, 0, nil, err
 		}
 		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, bytes.NewReader(rawReq))
 		if err != nil {
-			return 0, nil, err
+			return 0, 0, nil, err
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
 		if len(keyCopy) > 0 {
@@ -1062,23 +1063,24 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 		}
 		resp, err := p.client.Do(httpReq)
 		if err != nil {
-			return 0, nil, fmt.Errorf("classic anthropic: request failed: %w", err)
+			return 0, 0, nil, fmt.Errorf("classic anthropic: request failed: %w", err)
 		}
 		defer func() { _ = resp.Body.Close() }()
+		retryAfter := parseRetryAfterHeader(resp.Header)
 		rawResp, err := io.ReadAll(io.LimitReader(resp.Body, maxClassicResponseBytes+1))
 		if err != nil {
-			return resp.StatusCode, nil, fmt.Errorf("classic anthropic: read body: %w", err)
+			return resp.StatusCode, retryAfter, nil, fmt.Errorf("classic anthropic: read body: %w", err)
 		}
 		if len(rawResp) > maxClassicResponseBytes {
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				return resp.StatusCode, nil, errors.New("classic anthropic: response exceeds 256 KiB cap")
+				return resp.StatusCode, retryAfter, nil, errors.New("classic anthropic: response exceeds 256 KiB cap")
 			}
 			rawResp = rawResp[:min(len(rawResp), maxClassicResponseBytes)]
 		}
-		return resp.StatusCode, rawResp, nil
+		return resp.StatusCode, retryAfter, rawResp, nil
 	}
 
-	statusCode, rawResp, err := sendOnce(bodyObj)
+	statusCode, retryAfter, rawResp, err := sendOnce(bodyObj)
 	if err != nil {
 		return PlanDecision{}, err
 	}
@@ -1102,14 +1104,14 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 				},
 			}
 			bodyObj = shrunkObj
-			statusCode, rawResp, err = sendOnce(shrunkObj)
+			statusCode, retryAfter, rawResp, err = sendOnce(shrunkObj)
 			if err != nil {
 				return PlanDecision{}, err
 			}
 		}
 	}
 	if statusCode < 200 || statusCode >= 300 {
-		return PlanDecision{}, &PlannerHTTPError{Provider: "anthropic", StatusCode: statusCode}
+		return PlanDecision{}, &PlannerHTTPError{Provider: "anthropic", StatusCode: statusCode, RetryAfter: retryAfter}
 	}
 
 	var parsed struct {
@@ -1329,14 +1331,14 @@ func (p *OpenAIResponsesPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 		serviceTierSent = true
 	}
 
-	sendOnce := func(payload map[string]any) (int, []byte, error) {
+	sendOnce := func(payload map[string]any) (int, time.Duration, []byte, error) {
 		rawReq, err := json.Marshal(payload)
 		if err != nil {
-			return 0, nil, err
+			return 0, 0, nil, err
 		}
 		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, bytes.NewReader(rawReq))
 		if err != nil {
-			return 0, nil, err
+			return 0, 0, nil, err
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
 		if len(keyCopy) > 0 {
@@ -1350,23 +1352,24 @@ func (p *OpenAIResponsesPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 		}
 		resp, err := p.client.Do(httpReq)
 		if err != nil {
-			return 0, nil, fmt.Errorf("classic openai_responses: request failed: %w", err)
+			return 0, 0, nil, fmt.Errorf("classic openai_responses: request failed: %w", err)
 		}
 		defer func() { _ = resp.Body.Close() }()
+		retryAfter := parseRetryAfterHeader(resp.Header)
 		rawResp, err := io.ReadAll(io.LimitReader(resp.Body, maxClassicResponseBytes+1))
 		if err != nil {
-			return resp.StatusCode, nil, fmt.Errorf("classic openai_responses: read body: %w", err)
+			return resp.StatusCode, retryAfter, nil, fmt.Errorf("classic openai_responses: read body: %w", err)
 		}
 		if len(rawResp) > maxClassicResponseBytes {
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				return resp.StatusCode, nil, errors.New("classic openai_responses: response exceeds 256 KiB cap")
+				return resp.StatusCode, retryAfter, nil, errors.New("classic openai_responses: response exceeds 256 KiB cap")
 			}
 			rawResp = rawResp[:min(len(rawResp), maxClassicResponseBytes)]
 		}
-		return resp.StatusCode, rawResp, nil
+		return resp.StatusCode, retryAfter, rawResp, nil
 	}
 
-	statusCode, rawResp, err := sendOnce(bodyObj)
+	statusCode, retryAfter, rawResp, err := sendOnce(bodyObj)
 	if err != nil {
 		return PlanDecision{}, err
 	}
@@ -1387,7 +1390,7 @@ func (p *OpenAIResponsesPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 				},
 			}
 			bodyObj = shrunkObj
-			statusCode, rawResp, err = sendOnce(shrunkObj)
+			statusCode, retryAfter, rawResp, err = sendOnce(shrunkObj)
 			if err != nil {
 				return PlanDecision{}, err
 			}
@@ -1398,13 +1401,13 @@ func (p *OpenAIResponsesPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 		markServiceTierUnsupported(p.endpoint, p.model)
 		retryObj := clonePlannerBody(bodyObj)
 		delete(retryObj, "service_tier")
-		statusCode, rawResp, err = sendOnce(retryObj)
+		statusCode, retryAfter, rawResp, err = sendOnce(retryObj)
 		if err != nil {
 			return PlanDecision{}, err
 		}
 	}
 	if statusCode < 200 || statusCode >= 300 {
-		return PlanDecision{}, &PlannerHTTPError{Provider: "openai_responses", StatusCode: statusCode}
+		return PlanDecision{}, &PlannerHTTPError{Provider: "openai_responses", StatusCode: statusCode, RetryAfter: retryAfter}
 	}
 
 	var parsed struct {

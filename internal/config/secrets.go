@@ -369,7 +369,11 @@ func WriteManagedLocalTokenFile(path string, port int, token string) error {
 	if port < 1024 || port > 65535 || strings.TrimSpace(token) == "" {
 		return errors.New("config: invalid local llm token record")
 	}
-	if err := os.MkdirAll(filepath.Dir(clean), 0o700); err != nil {
+	dir := filepath.Dir(clean)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := rejectExistingSymlink(clean); err != nil {
 		return err
 	}
 	payload, err := json.Marshal(LocalLLMTokenRecord{Port: port, Token: token})
@@ -377,9 +381,14 @@ func WriteManagedLocalTokenFile(path string, port int, token string) error {
 		return err
 	}
 	defer ZeroBytes(payload)
-	tmp := clean + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := os.CreateTemp(dir, ".local-llm-tok-*")
 	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
 		return err
 	}
 	if _, err := f.Write(payload); err != nil {
@@ -396,8 +405,29 @@ func WriteManagedLocalTokenFile(path string, port int, token string) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	_ = os.Chmod(tmp, 0o600)
-	return os.Rename(tmp, clean)
+	if err := rejectExistingSymlink(clean); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, clean); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func rejectExistingSymlink(path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return errors.New("config: refusing to follow symlink")
+	}
+	return nil
 }
 
 // RemoveManagedLocalTokenFile overwrites and removes the runtime token file on engine stop/close.

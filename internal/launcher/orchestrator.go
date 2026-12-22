@@ -30,7 +30,7 @@ import (
 )
 
 // Version is stamped at release build time via -ldflags "-X github.com/web-casa/divemakeup/internal/launcher.Version=...".
-var Version = "0.7.12"
+var Version = "0.7.13"
 
 const (
 	defaultControlHeartbeat = 5 * time.Second
@@ -2340,6 +2340,27 @@ func (o *Orchestrator) runExecTaskAsync(
 	}
 	if exclCSV := formatExcludePIDsArg(os.Getpid(), uiPID, appPID); exclCSV != "" {
 		args = append(args, "-classic-exclude-pids", exclCSV)
+	}
+
+	// Reset broker session web taint on every fresh human-initiated task (UI / voice bar),
+	// preserving windowLock and never exposing taint reset to RoleMCP.
+	if isStaleOrCancelled() {
+		finishJob("cancelled", "Task cancelled", "")
+		return
+	}
+	o.mu.Lock()
+	bc := o.brokerClient
+	o.mu.Unlock()
+	if bc != nil {
+		resetCtx, resetCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		if rErr := bc.Call(resetCtx, ipc.MsgResetSessionTaint, map[string]any{}, nil); rErr != nil {
+			o.logger.Warn("launcher: reset broker session taint before human task failed", "task_id", taskID, "err", rErr)
+		}
+		resetCancel()
+	}
+	if isStaleOrCancelled() {
+		finishJob("cancelled", "Task cancelled", "")
+		return
 	}
 
 	cmd := exec.Command(bins.Runtime, args...)

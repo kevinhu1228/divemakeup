@@ -165,6 +165,10 @@ func TestV025LiveBarRestoreMenusAndAboutWebsite(t *testing.T) {
 		t.Fatalf("expected OnShowLiveBar called once, got %d", showLiveBarClicks)
 	}
 
+	if err := tt.Click("跟随系统"); err != nil {
+		t.Fatalf("open language select: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Français"); err != nil {
 		t.Fatalf("click Français language chip: %v", err)
 	}
@@ -205,6 +209,45 @@ func TestV025LiveBarRestoreMenusAndAboutWebsite(t *testing.T) {
 				_ = f.Close()
 			}
 		}
+	}
+}
+
+func TestV025GeneralLanguageDropdownSystemRoundTrip(t *testing.T) {
+	mygoui.TakeTurn(t)
+	lang := mygoui.NewSignal(LangZH)
+	cfg := config.DefaultConfig()
+	cfg.UI.Language = string(LangSystem)
+	st := NewSettingsState(lang, cfg, false, nil)
+	st.ActiveTab.Set(TabGeneral)
+
+	tt := mygoui.NewTester(func() { RenderSettings(st) }, 920, 640)
+	defer tt.Close()
+	tt.Frame()
+
+	// system -> zh-CN (state.Lang is already LangZH so ui.Dynamic does NOT rebuild the dropdown).
+	if err := tt.Click("跟随系统"); err != nil {
+		t.Fatalf("open language select (1): %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("简体中文"); err != nil {
+		t.Fatalf("pick zh-CN: %v", err)
+	}
+	tt.Frame()
+	if st.LangPref.Get() != LangZH {
+		t.Fatalf("after picking zh-CN: LangPref = %q, want %q", st.LangPref.Get(), LangZH)
+	}
+
+	// zh-CN -> system (regression for stale curPref closure bug).
+	if err := tt.Click("简体中文"); err != nil {
+		t.Fatalf("open language select (2): %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("跟随系统"); err != nil {
+		t.Fatalf("pick system back: %v", err)
+	}
+	tt.Frame()
+	if st.LangPref.Get() != LangSystem {
+		t.Fatalf("after picking system back: LangPref = %q, want %q", st.LangPref.Get(), LangSystem)
 	}
 }
 

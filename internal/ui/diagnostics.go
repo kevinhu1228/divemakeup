@@ -83,7 +83,7 @@ func RunDoctor(ctx context.Context, configPath string) DoctorReport {
 		if err != nil {
 			rep.ConfigErr = telemetry.RedactUserHomePath(err.Error())
 		} else {
-			loaded, pErr := config.ParseStrictJSON(raw)
+			loaded, _, pErr := config.ParseStoreJSON(raw)
 			if pErr != nil {
 				rep.ConfigErr = telemetry.RedactUserHomePath(pErr.Error())
 			} else {

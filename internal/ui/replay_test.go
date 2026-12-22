@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	mygoui "github.com/egoist/mygo/ui"
@@ -180,5 +181,93 @@ func TestLiveBarDoubleConsentModeSwitchAndReplayButton(t *testing.T) {
 	}
 	if execDisabled != 1 {
 		t.Fatalf("expected OnDisableExec called once, got %d", execDisabled)
+	}
+}
+
+func TestReplayI18nAllActionKindsAndOutcomes8Locales(t *testing.T) {
+	allKinds := []string{
+		string(domain.ActionMove),
+		string(domain.ActionClick),
+		string(domain.ActionDoubleClick),
+		string(domain.ActionRightClick),
+		string(domain.ActionDrag),
+		string(domain.ActionScroll),
+		string(domain.ActionPress),
+		string(domain.ActionHotkey),
+		string(domain.ActionText),
+		string(domain.ActionRelease),
+		string(domain.ActionFocusWindow),
+		string(domain.ActionOpenURL),
+		string(domain.ActionOpenApp),
+		"annotate",
+		"approve",
+	}
+	allOutcomes := []string{
+		domain.OutcomeNotStarted.String(),
+		domain.OutcomeSubmitted.String(),
+		domain.OutcomeVerified.String(),
+		domain.OutcomeRejected.String(),
+		domain.OutcomeFailed.String(),
+		domain.OutcomeUnknown.String(),
+		"denied",
+		"cancelled",
+		"canceled",
+		"timeout",
+		"unverified",
+		"invalid",
+	}
+	for _, lang := range all8GateLangs {
+		for _, k := range allKinds {
+			got := replayKindText(lang, k)
+			if strings.TrimSpace(got) == "" || got == k {
+				t.Errorf("replayKindText(%s, %q) = %q (must be localized, not empty or raw enum)", lang, k, got)
+			}
+			if isNonHanLang(lang) && containsHan(got) {
+				t.Errorf("replayKindText(%s, %q) leaked Han: %q", lang, k, got)
+			}
+		}
+		if unk := replayKindText(lang, "mystery_future_action"); unk == "mystery_future_action" || strings.TrimSpace(unk) == "" {
+			t.Errorf("replayKindText(%s, unknown) leaked raw enum: %q", lang, unk)
+		}
+		for _, o := range allOutcomes {
+			got := replayOutcomeText(lang, o)
+			if strings.TrimSpace(got) == "" || got == o {
+				t.Errorf("replayOutcomeText(%s, %q) = %q (must be localized, not empty or raw enum)", lang, o, got)
+			}
+			if isNonHanLang(lang) && containsHan(got) {
+				t.Errorf("replayOutcomeText(%s, %q) leaked Han: %q", lang, o, got)
+			}
+		}
+		if unk := replayOutcomeText(lang, "weird_outcome"); unk == "weird_outcome" || strings.TrimSpace(unk) == "" {
+			t.Errorf("replayOutcomeText(%s, unknown) leaked raw enum: %q", lang, unk)
+		}
+	}
+
+	// Render an unverified step in Chinese and verify neither raw ActionKind nor raw Outcome leaks into UI text.
+	mygoui.TakeTurn(t)
+	store := NewReplayStore()
+	store.Load("task-i18n", "Localized Replay", []ReplayStep{
+		{
+			Seq:        1,
+			ActionID:   "a1",
+			ActionKind: string(domain.ActionFocusWindow),
+			Summary:    "Switch window",
+			Outcome:    domain.OutcomeRejected.String(),
+			Verified:   false,
+			LatencyMS:  42.0,
+		},
+	})
+	st := NewReplayUIState(mygoui.NewSignal(LangZH), store)
+	st.ExclusionVerifier = func() bool { return true }
+	st.RefreshFromStore()
+	tt := mygoui.NewTester(func() { RenderReplay(st) }, 640, 360)
+	defer tt.Close()
+	tt.Frame()
+	joined := strings.Join(tt.Texts(), " ")
+	if strings.Contains(joined, "focus_window") || strings.Contains(joined, "rejected") {
+		t.Fatalf("rendered ZH replay leaked raw enum string: %s", joined)
+	}
+	if !strings.Contains(joined, replayKindText(LangZH, "focus_window")) || !strings.Contains(joined, replayOutcomeText(LangZH, "rejected")) {
+		t.Fatalf("rendered ZH replay missing localized kind/outcome: %s", joined)
 	}
 }

@@ -323,6 +323,10 @@ func (s *Store) PatchVFS(ctx context.Context, access VFSAccess, path, oldText, n
 // ClearScope deletes ONLY records belonging to the explicit user-selected cleanup category.
 // Clearing ScopeSessionHistory transactionally deletes both tasks and their task-scoped VFS notes
 // so recreated task IDs can NEVER inherit prior principal notes (Codex P1-8).
+//
+// The deleted content is also erased from dive.db and its WAL before returning. If that step fails,
+// the rows are gone but their text may still be on disk, so the error is reported; clearing again
+// retries it.
 func (s *Store) ClearScope(ctx context.Context, scope ClearScope) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -330,6 +334,41 @@ func (s *Store) ClearScope(ctx context.Context, scope ClearScope) (int64, error)
 	if err != nil {
 		return 0, err
 	}
+	n, err := deleteScopeRows(ctx, conn, scope)
+	if err != nil {
+		return 0, err
+	}
+	if err := eraseDeletedContent(ctx, conn); err != nil {
+		return n, err
+	}
+	return n, nil
+}
+
+// eraseDeletedContent flushes the WAL before compaction, rebuilds the database without free space
+// (removing text left behind by versions that did not set secure_delete), then checkpoints and
+// truncates the WAL to zero bytes again.
+func eraseDeletedContent(ctx context.Context, conn *sql.Conn) error {
+	// The rows are already deleted: finish erasing even if the caller goes away.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	var errs []error
+	checkpoint := func(stage string) {
+		var busy, walFrames, copied int
+		if err := conn.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &walFrames, &copied); err != nil {
+			errs = append(errs, fmt.Errorf("store: truncate WAL %s clear: %w", stage, err))
+		} else if busy != 0 {
+			errs = append(errs, fmt.Errorf("store: truncate WAL %s clear: database is busy", stage))
+		}
+	}
+	checkpoint("before")
+	if _, err := conn.ExecContext(ctx, `VACUUM`); err != nil {
+		errs = append(errs, fmt.Errorf("store: compact after clear: %w", err))
+	}
+	checkpoint("after")
+	return errors.Join(errs...)
+}
+
+func deleteScopeRows(ctx context.Context, conn *sql.Conn, scope ClearScope) (int64, error) {
 	switch scope {
 	case ScopeSharedMemory, ScopePermanentMemory, ScopeTaskNotes:
 		res, err := conn.ExecContext(ctx, `DELETE FROM vfs_files WHERE scope = ?`, string(scope))

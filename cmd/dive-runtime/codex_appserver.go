@@ -243,7 +243,7 @@ func (s *codexSession) initialize() error {
 	if _, err := s.call("initialize", map[string]any{
 		"clientInfo": map[string]any{
 			"name":    "dive-makeup",
-			"version": "0.7.12",
+			"version": "0.7.13",
 		},
 	}); err != nil {
 		return err

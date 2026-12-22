@@ -252,6 +252,14 @@ type OnboardingUIState struct {
 	CompletedSandboxes *ui.Signal[*[]string]
 	StatusMessage      *ui.Signal[string]
 
+	// Welcome-step choice between guide-only and operate, plus live execution status so the
+	// Permissions step asks for Accessibility / Input Monitoring only when they are needed.
+	HelpMode         *ui.Signal[OnboardingHelpMode]
+	FullAutoSaved    *ui.Signal[bool]
+	ExecActive       *ui.Signal[bool]
+	ExecPermNeeded   *ui.Signal[string]
+	ShowExecPermRows bool
+
 	// v0.7.1 2+2 Choose-AI, role-typed models, local 5-backend, CLI discovery, text-only & practice coach signals.
 	ChooseAICard          *ui.Signal[string] // "multi_platform", "cli", "store_cloud", "local", "apikey"
 	ChooseAISubview       *ui.Signal[string] // "", "multi_platform", "apikey", "local", "cli"
@@ -326,6 +334,7 @@ type OnboardingUIState struct {
 	OnPollPermissions                 func()
 	OnRunCoachTask                    func(taskID string) // "circle", "skill", "safety"
 	OnTextOnlyModeChange              func(textOnly bool)
+	OnOpenExecPermSettings            func(target string)
 
 	// Unexported UI animation & test-only layout hooks.
 	previewCycleIdx         *ui.Signal[int]
@@ -344,6 +353,10 @@ func NewOnboardingUIState(langSig *ui.Signal[Language], initial control.Onboardi
 	if buildflags.DisableExternalRuntimeDownload || buildflags.IsStoreBuild() {
 		initLocalBackend = string(config.LocalRuntimeOllama)
 	}
+	initHelpMode := HelpModeOperate
+	if buildflags.DisableControlledExecution {
+		initHelpMode = HelpModeGuide
+	}
 	return &OnboardingUIState{
 		Lang:                  langSig,
 		Theme:                 ui.NewSignal(ThemeLight),
@@ -355,6 +368,11 @@ func NewOnboardingUIState(langSig *ui.Signal[Language], initial control.Onboardi
 		ProviderReady:         ui.NewSignal(false),
 		CompletedSandboxes:    ui.NewSignal(&sbCopy),
 		StatusMessage:         ui.NewSignal(""),
+		HelpMode:              ui.NewSignal(initHelpMode),
+		FullAutoSaved:         ui.NewSignal(false),
+		ExecActive:            ui.NewSignal(false),
+		ExecPermNeeded:        ui.NewSignal(""),
+		ShowExecPermRows:      runtime.GOOS == "darwin",
 		ChooseAICard:          ui.NewSignal("multi_platform"),
 		ChooseAISubview:       ui.NewSignal(""),
 		SelectedPlatform:      ui.NewSignal(initPlatform),
@@ -797,13 +815,16 @@ func renderOnboardingHeroCompact(step control.OnboardingStep, title, subtitle st
 	artH := float32(84)
 	switch step {
 	case control.OnboardingStepWelcome:
-		artH = 92
+		artH = 148
+		if !buildflags.DisableControlledExecution {
+			artH = 112 // Leaves room for the help-mode choice.
+		}
 	case control.OnboardingStepComplete:
 		artH = 112
 	case control.OnboardingStepPermissions:
 		artH = 72
 	case control.OnboardingStepPractice:
-		artH = 56
+		artH = 104
 	}
 	artName := artOnbWelcome
 	switch step {
@@ -2797,10 +2818,19 @@ func RenderOnboarding(state *OnboardingUIState) {
 
 							switch step {
 							case control.OnboardingStepWelcome:
-								renderOnboardingHeroCompact(step, c.OnbWelcomeHeading, c.OnbWelcomeBody)
+								welcomeBody := firstRunLabel(lang, "welcome_body")
+								if buildflags.DisableControlledExecution {
+									welcomeBody = c.OnbWelcomeBody
+								}
+								renderOnboardingHeroCompact(step, c.OnbWelcomeHeading, welcomeBody)
 
 								// Center auto-cycling simulated floating LiveBar preview card.
 								renderWelcomePreviewBar(state, lang, reduceFn())
+
+								if !buildflags.DisableControlledExecution {
+									renderHelpModeChoice(state, lang)
+									return
+								}
 
 								// Three calm promises (zero boxed clutter).
 								ui.Row().Style(s.Width(s.Fill), s.MaxWidth(540), s.Justify(s.Center), s.Gap(24), s.Padding(s.Pad(2, 0, 2, 0))).Children(func() {
@@ -2840,8 +2870,12 @@ func RenderOnboarding(state *OnboardingUIState) {
 
 							case control.OnboardingStepPermissions:
 								v := v070For(lang)
+								operate := state.wantsOperate()
 								permSub := c.OnbPermBody
-								if textOnly {
+								switch {
+								case operate:
+									permSub = firstRunLabel(lang, "perm_body_operate")
+								case textOnly:
 									permSub = v.OnbPermTextOnlyBody
 								}
 								renderOnboardingHeroCompact(step, c.OnbPermHeading, permSub)
@@ -2907,6 +2941,10 @@ func RenderOnboarding(state *OnboardingUIState) {
 									}
 
 									renderGlacierDivider()
+
+									if operate && state.ShowExecPermRows {
+										renderOnboardingExecPermRows(state, lang)
+									}
 
 									// Microphone row (adapts to TextOnlyMode).
 									ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {

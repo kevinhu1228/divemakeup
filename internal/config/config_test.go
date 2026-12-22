@@ -149,14 +149,18 @@ func TestStoreAtomicSaveCorruptRecoveryAndNoInlineSecrets(t *testing.T) {
 		t.Fatalf("Load saved: res=%+v err=%v", resOK, err)
 	}
 
-	// Injecting unknown test-bypass field into config.json MUST be rejected and quarantined cleanly.
-	tampered := `{"schema_version":1,"disable_self_pollution_for_test":true}`
+	// Injecting unknown test-bypass field MUST be rejected by ParseStrictJSON and quarantined
+	// by Store.Load() when placed inside any security-critical subtree (privacy/execution/share/budget/fallback).
+	if _, strictErr := ParseStrictJSON([]byte(`{"schema_version":1,"disable_self_pollution_for_test":true}`)); !errors.Is(strictErr, ErrInvalidConfig) {
+		t.Fatalf("expected ParseStrictJSON to reject unknown top-level field, got %v", strictErr)
+	}
+	tampered := `{"schema_version":1,"privacy":{"disable_self_pollution_for_test":true}}`
 	if err := os.WriteFile(path, []byte(tampered), 0o600); err != nil {
 		t.Fatalf("write tampered: %v", err)
 	}
 	resTampered, err := store.Load()
 	if err != nil || !resTampered.RecoveredFromCorrupt || resTampered.CorruptBackupPath == "" {
-		t.Fatalf("expected corrupt recovery for tampered unknown field, got res=%+v err=%v", resTampered, err)
+		t.Fatalf("expected corrupt recovery for tampered unknown security field, got res=%+v err=%v", resTampered, err)
 	}
 	if _, statErr := os.Stat(resTampered.CorruptBackupPath); statErr != nil {
 		t.Fatalf("expected corrupt backup file to exist: %v", statErr)

@@ -162,6 +162,7 @@ func TestV052ClosedErrorCodesNeverLeakPresignedURLsOrChildStderr(t *testing.T) {
 	}
 
 	mgr := NewLocalLLMManager(t.TempDir(), cacheDir, nil, nil)
+	mgr.probeFn = func(context.Context, string) error { return nil }
 	st, err := mgr.Start(context.Background(), "", gguf, "", config.LocalAccelCPU, 0, 4096)
 	if err == nil {
 		t.Fatal("expected Start to fail for exiting stub binary")
@@ -222,6 +223,7 @@ func TestV052RuntimeExtractionBlocksPrePlantedSymlinkAndStartVerifiesCuratedSHA2
 		_ = os.WriteFile(filepath.Join(modelsDir, spec.MMProjFile), []byte("corrupted-mmproj"), 0o600)
 	}
 	mgr := NewLocalLLMManager(t.TempDir(), cacheDir, nil, nil)
+	mgr.probeFn = func(context.Context, string) error { return nil }
 	st, err := mgr.Start(context.Background(), spec.ID, "", "", config.LocalAccelCPU, 0, 4096)
 	if err == nil || err.Error() != "local_llm_err:sha256_mismatch" || st.ErrorText != "local_llm_err:sha256_mismatch" {
 		t.Fatalf("expected Start() to fail closed with local_llm_err:sha256_mismatch on tampered model, got err=%v status=%q", err, st.ErrorText)

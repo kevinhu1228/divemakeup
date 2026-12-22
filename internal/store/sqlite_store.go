@@ -239,6 +239,7 @@ func (s *Store) initAndVerifyPragmasOnConn(ctx context.Context, conn *sql.Conn) 
 		`PRAGMA foreign_keys = ON`,
 		`PRAGMA busy_timeout = 5000`,
 		`PRAGMA temp_store = MEMORY`,
+		`PRAGMA secure_delete = ON`, // zero freed content so deleted tasks and notes don't linger in dive.db
 	} {
 		if _, err := conn.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("store: exec %s: %w", stmt, err)
@@ -256,6 +257,10 @@ func (s *Store) initAndVerifyPragmasOnConn(ctx context.Context, conn *sql.Conn) 
 	var fk int
 	if err := conn.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fk); err != nil || fk != 1 {
 		return fmt.Errorf("store: failed to verify foreign_keys=ON (got %d, err=%v)", fk, err)
+	}
+	var secureDelete int
+	if err := conn.QueryRowContext(ctx, `PRAGMA secure_delete`).Scan(&secureDelete); err != nil || secureDelete != 1 {
+		return fmt.Errorf("store: failed to verify secure_delete=ON (got %d, err=%v)", secureDelete, err)
 	}
 	return nil
 }

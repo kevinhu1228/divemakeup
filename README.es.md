@@ -24,7 +24,7 @@
 <p>
   <a href="#buscas-una-alternativa-de-código-abierto-a-skydive">Alternativa a Skydive</a> ·
   <a href="#capturas-del-producto">Capturas</a> ·
-  <a href="#novedades-en-v0712">Novedades v0.7.12</a> ·
+  <a href="#novedades-en-v0713">Novedades v0.7.13</a> ·
   <a href="https://dive.makeup/es/skills">Catálogo de Skills</a> ·
   <a href="#descargas-y-plataformas-compatibles">Descargas</a> ·
   <a href="#inicio-rápido">Inicio rápido</a> ·
@@ -49,7 +49,7 @@
 
 Si te gusta el flujo de anotación de pantalla en vivo y guía por voz impulsado por **OpenAI Skydive**, pero necesitas **soporte para Windows 10/11 y Linux**, **compatibilidad con macOS 14+**, **auditabilidad de código fuente** o **traer tus propios modelos (BYOK) y tutoría local de $0**, **Dive Makeup** está construido desde cero exactamente para ese propósito:
 
-| Dimensión | OpenAI Skydive (Propietario) | Dive Makeup v0.7.12 (Alternativa de Código Abierto) |
+| Dimensión | OpenAI Skydive (Propietario) | Dive Makeup v0.7.13 (Alternativa de Código Abierto) |
 | :--- | :--- | :--- |
 | **Sistemas soportados** | Solo macOS 26+ en el lanzamiento | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **Licencia y runtime** | Cliente cerrado dentro de ChatGPT | **100 % Clean-Room Apache-2.0** (código abierto aprobado por OSI) Go puro + MyGo `v1.0.0-beta.14` Native GPU (~30 MB RSS, sin Electron/WebView) |
@@ -62,7 +62,7 @@ Si te gusta el flujo de anotación de pantalla en vivo y guía por voz impulsado
 
 ## Capturas del producto
 
-Todas las capturas siguientes fueron tomadas directamente de Dive Makeup `v0.7.12` ejecutándose de forma nativa en macOS (2× Retina CoreText) y Windows 11 24H2 (Direct3D 11).
+Todas las capturas siguientes fueron tomadas directamente de Dive Makeup `v0.7.13` ejecutándose de forma nativa en macOS (2× Retina CoreText) y Windows 11 24H2 (Direct3D 11).
 
 <table>
   <tr>
@@ -157,7 +157,19 @@ Todas las capturas siguientes fueron tomadas directamente de Dive Makeup `v0.7.1
 
 ---
 
-## Novedades en v0.7.12
+## Novedades en v0.7.13
+
+`v0.7.13` incorpora **preselección inicial `IA Auto` con textos honestos**, **aviso consistente de "Sin IA conectada" en ambos modos**, **pulido de Modelos, Repetición e Idioma**, **recuperación fail-closed y borrado físico SQLite/WAL**, **endurecimiento de `llama.cpp` Lite** y **CI `node24` fijada por SHA de 40 caracteres**.
+
+| Pilar | Mejoras en v0.7.13 |
+| :--- | :--- |
+| **Inicio `IA Auto` y guarda sin IA** | Las instalaciones directas preseleccionan **"Hazlo por mí"** (`HelpModeOperate`, tarjeta izquierda); `aiNotConnected()` se evalúa antes de ejecutar para mostrar la tarjeta de conexión en instalaciones nuevas con `ProviderMock`. |
+| **Modelos, Repetición e Idioma** | Etiqueta explícita de obligatorio en el modelo principal sin configurar, `ShowMorePlannerPresets` independiente, línea de tiempo de repetición en 2 paneles, corrección del cierre obsoleto al volver a «Seguir al sistema» y aviso localizado tras recuperar un `config.json` dañado. |
+| **Config fail-closed y borrado físico** | Los `config.json` dañados se respaldan y sustituyen por modo solo lectura (`standard`); `PRAGMA secure_delete = ON` y limpieza de WAL eliminan restos del disco al borrar datos. |
+| **`llama.cpp` Lite y CI con SHA** | Materialización de enlaces simbólicos multinivel, reparación SONAME in-situ y autocuración `--version`, descargas HTTP `Range`, comprobación de espacio (`local_disk_full`), arranque de `120s` (UI `130s`), `Fallback.MaxRetries`, reinicio de `webTaint` por tarea y Actions `node24` fijadas con SHA de 40 caracteres. |
+
+<details>
+<summary><strong>Novedades en v0.7.12 (enrutamiento open_url en 3 capas, proc_pidpath y CI node24)</strong></summary>
 
 `v0.7.12` introduce **enrutamiento `open_url` en 3 capas dirigido al navegador**, **bloqueo de ámbito URL en `One window only`**, **detección de ventanas en macOS inmune al idioma (`proc_pidpath`)**, **reintento adaptativo ante HTTP `413`** y **pipelines CI/Release nativos en `node24`**, sobre la base de `v0.7.11`:
 
@@ -169,6 +181,7 @@ Todas las capturas siguientes fueron tomadas directamente de Dive Makeup `v0.7.1
 | **Reintento adaptativo HTTP `413`** | Hasta 1 reintento acotado de compresión/reescalado JPEG en Go puro en `OpenAICompatPlanner`, `AnthropicCompatPlanner` y `OpenAIResponsesPlanner`, con reproyección automática de coordenadas al reducir resolución. |
 | **Workflows nativos `node24` y Gate 0** | Los 4 workflows actualizados a versiones mayores nativas `node24` (`checkout@v7`, `setup-go@v7`, `upload-artifact@v7`, `download-artifact@v8`); `release.yml` copia `docs/releases/${TAG}.md` literalmente (rechaza `..`, sin interpolación shell); Gate 0 en `scripts/check_gates.sh` lo valida con autoprueba. |
 
+</details>
 <details>
 <summary><strong>Resumen v0.7.11 (Renovación de voz y reconexión en tiempo real + Fiabilidad navegador/macOS #18)</strong></summary>
 
@@ -391,9 +404,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.7.12 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.12 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.12 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.13 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.13 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.13 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -448,7 +461,8 @@ Para la verificación automatizada en escritorios reales, consulta **[`qa/README
 | **`v0.7.9`** | Publicado | **Seguridad Operativa de 4 Modos** (`Full Auto` para VMs con guardia física de puntero, `AI Auto` sin fricción, selectores integrados en Barra Flotante y `dive-approval`, 8 idiomas), **Cursor IA de 60fps** (flecha + cometa 2D + cápsula de fase, sondeo `28ms`, `0%` en reposo), **Windows 11 MSIX y Pool `--mcp-stdio` (`#16`)** (`FindFirstFile` reparse-tag, directorios SQLite/`InputLedger` por sesión + `--data-dir`/`DIVE_DATA_DIR`, cola de hook 1000Hz), **Preset OpenCode Go y Modelos de Razonamiento (`#17`)** (`opencode.ai/inference/go/v1`, 5 presets + modelo personalizado, `x-opencode-session` anónimo, supresión de razonamiento y limpieza `&lt;think&gt;`, 2048 tokens / 45s, respaldo texto + AX Top-40) y **Recuperación de Foco, Tolerancia RGB y Trackpad en macOS (`#18`)** (cierre previo a RPC, resiliencia `TargetRevision`, parche RGB `240x108` con pausa 90ms, exclusión micro-arrastre en diálogo) |
 | **`v0.7.10`** | Publicado | **Guardia de Voz Full-Duplex de 4 Piezas** (filtrado, atenuación `0.15`, avisos honestos y onset guard), **Verificación de Scroll de 9 Líneas y 120ms** (detección de scrolls invertidos/sin efecto), **Bloqueo `One window only` y Autodiagnóstico de 5 Filas** (`ipc.MsgSetWindowLock`, `locked_app_label` saneado), **Escritura por Bloques y Cesión UAC `GetWindowBand`** (`DispatchedRunes`, anti-reproducción), **MCP Observe-First (`divemakeup_observe` + `observe: true` + `--mcp-host antigravity`), Cooldown, HUD de Coste y OpenAI `Priority`** y **Voz Offline `SenseVoice-Small int8` (~166 MB)** (`sherpa-onnx` `v2.0.4`, builds Direct) |
 | **`v0.7.11`** | Publicado | **Renovación de voz y reconexión** (híbrido Tap `&lt;300ms`/Hold `&gt;=300ms`, `[🎤]` azul persistente, feedback de 3 etapas, cierre silencioso de WebSockets y auto-reconexión, sincronización de borrador, fallback Bailian/Qwen y `IssueCaptureTransientBusy`) y **fiabilidad navegador/macOS (`#18`)** (alias HTTP+CLI Bridge y micro-lotes atómicos, reintento `ErrObservationChanged`, filtro Organizador Visual + `"desktop"` + `Bounds`, `AXFrontmost` y `LDMGlobalEnabled`, re-muestreo de clic a `220ms`) |
-| **`v0.7.12`** | **Publicado (Actual)** | **Enrutamiento `open_url` en 3 capas** (`Action.App` explícito, herencia verificada `1 A` + `LastOpenedBrowser`, micro-comandos compuestos anclados), **bloqueo URL en `windowLock` y arranque confiable** (URL sin comillas, macOS `-b &lt;BundleID&gt;`, Windows `HKLM`/sistema, Linux asíncrono), **macOS `proc_pidpath` inmune al idioma**, **reintento adaptativo HTTP `413`** y **workflows nativos `node24` + Gate 0** |
+| **`v0.7.12`** | Publicado | **Enrutamiento `open_url` en 3 capas** (`Action.App` explícito, herencia verificada `1 A` + `LastOpenedBrowser`, micro-comandos compuestos anclados), **bloqueo URL en `windowLock` y arranque confiable** (URL sin comillas, macOS `-b &lt;BundleID&gt;`, Windows `HKLM`/sistema, Linux asíncrono), **macOS `proc_pidpath` inmune al idioma**, **reintento adaptativo HTTP `413`** y **workflows nativos `node24` + Gate 0** |
+| **`v0.7.13`** | **Publicado (Actual)** | **Preselección `IA Auto` &amp; guarda `aiNotConnected()`**, **pulido UI** (etiqueta obligatoria, `ShowMorePlannerPresets`, repetición 2 paneles, idioma sin cierre obsoleto), **config fail-closed &amp; SQLite `secure_delete`**, **`llama.cpp` Lite (symlinks/SONAME/`Range`/espacio/120s)**, **`Fallback.MaxRetries` &amp; `webTaint`** y **CI `node24` con SHA de 40 caracteres** |
 | **`v0.8` – `v0.9`** | Planificado | Memoria cifrada de contexto por tarea, **`Dive Runtime`** SDK headless en Go para agentes y **`Dive Benchmark`** suite pública reproducible |
 | **`v1.0`** | Planificado | Certificación multiplataforma estable, auditoría externa de seguridad y distribución completa en tiendas y gestores de paquetes |
 
@@ -462,7 +476,7 @@ Dive Makeup es una implementación **100 % Clean-Room** bajo la licencia **Apach
 - [Política de privacidad (`dive.makeup/privacy`)](https://dive.makeup/privacy)
 - [Centro de soporte (`dive.makeup/support`)](https://dive.makeup/support)
 - [Especificación de diseño Glacier Ceramic &amp; Liquid Glass](docs/DESIGN.md)
-- [Hoja de ruta del producto (`v0.7.12` – `v1.0`)](docs/ROADMAP.md)
+- [Hoja de ruta del producto (`v0.7.13` – `v1.0`)](docs/ROADMAP.md)
 - [ADR-0001: Línea base de arquitectura](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: Límites de solo lectura M1](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: Ejecución controlada M1.5 y SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

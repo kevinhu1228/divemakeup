@@ -792,6 +792,7 @@ type DesktopApp struct {
 	onProtectionChangeFunc             atomic.Value // func(hide, liveAct bool) scheduled async on main thread
 	onPrepareLiveCaptureProtectionFunc atomic.Value // func(active bool) bool synced before StartLiveSession capture probe
 	onLiveBarDockChangeFunc            atomic.Value // func(config.LiveBarDock) invoked on main thread when UI.LiveBarDock changes
+	onShowAINotConnectedFunc           atomic.Value // func()
 	onShowQuickInputWithDraftFunc      atomic.Value // func(string) invoked on main thread for opt-in short-utterance confirmation (v0.5.3)
 	onShowQuickInputForClarifyFunc     atomic.Value // func(question string) invoked on main thread to collect clarification reply (v0.7.8)
 	onOpenLocalVoiceFallbackFunc       atomic.Value // func() invoked on main thread when text-only provider needs local voice (v0.7.8)
@@ -1501,6 +1502,7 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 	}
 	app.Onboarding = NewOnboardingUIState(sharedLang, core.OnboardingState(), perms)
 	app.Onboarding.SyncLocalEndpointsFromConfig(initCfg.LocalLLM)
+	app.Onboarding.syncHelpModeFromConfig(initCfg.Execution)
 	providerReadyInit := initCfg.Provider.Active != config.ProviderMock &&
 		(keyConfigured || (initCfg.Provider.Active == config.ProviderCustom && config.IsLoopbackEndpoint(initCfg.Provider.CustomBaseURL)))
 	app.Onboarding.ProviderReady.Set(providerReadyInit)
@@ -1547,6 +1549,13 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 			has, err := core.HasAPIKey(sk)
 			return err == nil && has
 		}))
+	}
+	if core.RecoveredFromCorrupt() {
+		notice := firstRunLabel(sharedLang.Peek(), "config_recovered_readonly")
+		app.Settings.setFeedback(notice, true)
+		if app.QuickInput != nil && app.QuickInput.StatusHint != nil {
+			app.QuickInput.StatusHint.Set(notice)
+		}
 	}
 	app.Settings.ScreenPermStatus.Set(perms.ScreenRecording)
 	app.Settings.MicPermStatus.Set(perms.Microphone)
@@ -1621,6 +1630,10 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 	}()
 
 	lb.OnStartLive = func() {
+		if app.aiNotConnected() {
+			app.showAINotConnected()
+			return
+		}
 		app.enqueueSessionAction(func() {
 			if err := app.Core.StartLiveSession(context.Background()); err != nil {
 				app.Logger.Warn("start live session failed", "err", err)
@@ -1690,6 +1703,11 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 		})
 	}
 	lb.OnTogglePTT = func(listening bool) {
+		if listening && app.aiNotConnected() {
+			lb.Listening.Set(false)
+			app.showAINotConnected()
+			return
+		}
 		app.handleLiveBarTogglePTT(lb, listening)
 	}
 	lb.OnLatchPTT = func() {
@@ -3134,12 +3152,16 @@ func (a *DesktopApp) SubmitSandboxPrompt(ctx context.Context, text string) (stri
 //   - Controlled Execution Mode -> dive-launcher RunExecTask (strictly via uiclient MsgUserIntent);
 //   - Active live desktop session -> Core.SubmitTextTurn (physical capture + cloud/mock provider);
 //   - Active offline sandbox -> Core.SubmitTextTurn (synthetic sandbox observation, zero inset);
+//   - No AI connected and no practice window open -> errAINotConnected, never a canned practice reply;
 //   - Stopped session -> starts configured live session if BYOK provider is active, else offline sandbox (Pi P1-3).
 func (a *DesktopApp) SubmitActivePrompt(ctx context.Context, text string) (string, error) {
 	return a.submitActivePromptWithOrigin(ctx, text, "")
 }
 
 func (a *DesktopApp) submitActivePromptWithOrigin(ctx context.Context, text, quickInputDraft string) (string, error) {
+	if a.aiNotConnected() {
+		return "", errAINotConnected
+	}
 	if a.isExecModeActive() {
 		prompt, _ := a.consumeClarifyResumePrompt(text)
 		return a.submitControlledExecTaskWithOrigin(ctx, prompt, nil, quickInputDraft)
@@ -3961,6 +3983,14 @@ func (a *DesktopApp) setExecStatus(enabled bool, tier string, permNeeded string,
 				}
 			})
 		}
+		if a.Onboarding != nil {
+			a.Dispatcher.Post(WindowRoleOnboarding, func() {
+				if a.Onboarding != nil {
+					a.Onboarding.ExecActive.Set(enabled)
+					a.Onboarding.ExecPermNeeded.Set(normPerm)
+				}
+			})
+		}
 		if a.Settings != nil {
 			a.Dispatcher.Post(WindowRoleSettings, func() {
 				if a.Settings == nil {
@@ -4135,7 +4165,7 @@ func (a *DesktopApp) syncExternalExecutionConfigOnce() bool {
 	if err != nil || len(raw) == 0 || len(raw) > maxExternalConfigBytes {
 		return false
 	}
-	loaded, err := config.ParseStrictJSON(raw)
+	loaded, _, err := config.ParseStoreJSON(raw)
 	if err != nil {
 		return false
 	}
@@ -4150,7 +4180,7 @@ func (a *DesktopApp) syncExternalExecutionConfigOnce() bool {
 	// Re-check latest on-disk content once execPolicyMu is held to avoid stale pre-lock snapshots.
 	if latestInfo, stErr := os.Stat(cfgPath); stErr == nil && !latestInfo.IsDir() && latestInfo.Size() > 0 && latestInfo.Size() <= maxExternalConfigBytes {
 		if latestRaw, rErr := os.ReadFile(cfgPath); rErr == nil && len(latestRaw) > 0 && len(latestRaw) <= maxExternalConfigBytes {
-			if latestCfg, pErr := config.ParseStrictJSON(latestRaw); pErr == nil {
+			if latestCfg, _, pErr := config.ParseStoreJSON(latestRaw); pErr == nil {
 				loaded = latestCfg
 				modTime = latestInfo.ModTime()
 				size = latestInfo.Size()
@@ -8916,8 +8946,9 @@ func (a *DesktopApp) handleTogglePTTHotkey(showLiveBar func(), openPrompt func()
 			}
 		})
 	}
-	// In text-only mode (MicEnabled == false), route summon hotkey directly to focusable prompt sheet.
-	if !a.Core.Config().Audio.MicEnabled {
+	// In text-only mode (MicEnabled == false), or with no AI to listen, route the summon hotkey
+	// directly to the focusable prompt sheet.
+	if !a.Core.Config().Audio.MicEnabled || a.aiNotConnected() {
 		if showLiveBar != nil {
 			showLiveBar()
 		}
@@ -11399,6 +11430,9 @@ func (a *DesktopApp) Run() error {
 					if a.QuickInput.StatusHint != nil {
 						a.QuickInput.StatusHint.Set("")
 					}
+					if a.QuickInput.AINotConnected != nil {
+						a.QuickInput.AINotConnected.Set(false)
+					}
 				}
 				if a.QuickInput.Mode != nil {
 					a.QuickInput.Mode.Set(initialMode)
@@ -12064,12 +12098,16 @@ func (a *DesktopApp) Run() error {
 			openControlCenter(TabAbout)
 		}
 		openOnboarding := func() {
-			a.onboardingVisible.Store(true)
+			alreadyOpen := a.onboardingVisible.Swap(true)
 			if a.Core != nil {
-				localCfg := a.Core.Config().LocalLLM
+				cfg := a.Core.Config()
+				localCfg := cfg.LocalLLM
 				a.Dispatcher.Post(WindowRoleOnboarding, func() {
 					if a.Onboarding != nil {
 						a.Onboarding.SyncLocalEndpointsFromConfig(localCfg)
+						if !alreadyOpen {
+							a.Onboarding.syncHelpModeFromConfig(cfg.Execution)
+						}
 					}
 				})
 			}
@@ -12144,11 +12182,10 @@ func (a *DesktopApp) Run() error {
 						Annotations: st.Annotations,
 					})
 				}
-				header := fmt.Sprintf("%s [%s]", latest.Title, latest.Status)
-				if page.HasMore {
-					header += " (+more)"
-				}
-				a.Dispatcher.Post(WindowRoleReplay, func() { showReplayOnUI(latest.ID, header, steps) })
+				a.Dispatcher.Post(WindowRoleReplay, func() {
+					header := formatReplayTaskHeader(a.Replay.Lang.Get(), latest.Title, latest.Status, page.HasMore)
+					showReplayOnUI(latest.ID, header, steps)
+				})
 			}(bc)
 		}
 		refreshPermissionsUI = func(explicitRecheck bool) {
@@ -12330,7 +12367,13 @@ func (a *DesktopApp) Run() error {
 				}
 				hideLiveBar()
 			},
-			OnStartLive: func() { a.enqueueSessionAction(func() { _ = a.Core.StartLiveSession(context.Background()) }) },
+			OnStartLive: func() {
+				if a.aiNotConnected() {
+					a.showAINotConnected()
+					return
+				}
+				a.enqueueSessionAction(func() { _ = a.Core.StartLiveSession(context.Background()) })
+			},
 			OnTogglePTT: runTogglePTT,
 			OnInterrupt: func() {
 				a.clearLastSubmittedDraftAndUI()
@@ -12520,7 +12563,7 @@ func (a *DesktopApp) Run() error {
 			wasActive := a.islandHandoff.IsActive()
 			openIslandSheet(initialMode)
 			if initialMode == IslandModePrompt && !wasActive && a.Core.Config().Audio.MicEnabled &&
-				!a.isExecTaskActiveOrSubmitting() && !a.islandBusy.Load() &&
+				!a.isExecTaskActiveOrSubmitting() && !a.islandBusy.Load() && !a.aiNotConnected() &&
 				!a.Core.PTTLeaseSnapshot().Active &&
 				(a.QuickInput.Draft == nil || strings.TrimSpace(a.QuickInput.Draft.Peek()) == "") {
 				a.handleQuickInputToggleMic()
@@ -12634,6 +12677,23 @@ func (a *DesktopApp) Run() error {
 		a.QuickInput.OnActionHint = func() {
 			if fn, ok := a.onOpenLocalVoiceSetupFunc.Load().(func()); ok && fn != nil {
 				fn()
+			}
+		}
+		a.onShowAINotConnectedFunc.Store(func() {
+			mygo.RunOnMain(func() {
+				openIslandSheetWithOptions(IslandModePrompt, false)
+				a.Dispatcher.Post(WindowRoleQuickInput, func() {
+					a.QuickInput.AINotConnected.Set(true)
+				})
+			})
+		})
+		a.QuickInput.OnConnectAI = func() {
+			closeIslandSheet()
+			openControlCenter(TabModels)
+		}
+		a.QuickInput.OnOpenPractice = func() {
+			if a.QuickInput.OnLocalCommand != nil {
+				a.QuickInput.OnLocalCommand(LocalCmdOpenSandbox)
 			}
 		}
 		a.LiveBar.OnOpenSetting = openSettings
@@ -13129,7 +13189,13 @@ func (a *DesktopApp) Run() error {
 			a.cancelIslandDoneTimer()
 			a.cancelPendingRealtimeVoiceExec()
 		}
-		a.QuickInput.OnToggleMic = a.handleQuickInputToggleMic
+		a.QuickInput.OnToggleMic = func() {
+			if a.aiNotConnected() {
+				a.showAINotConnected()
+				return
+			}
+			a.handleQuickInputToggleMic()
+		}
 		a.QuickInput.OnCancelMic = a.handleCancelUnifiedMic
 		a.QuickInput.OnLocalCommand = func(cmd LocalCommandAction) bool {
 			switch cmd {
@@ -13355,6 +13421,8 @@ func (a *DesktopApp) Run() error {
 							a.QuickInput.Draft.Set(origPrompt)
 						}
 						switch {
+						case errors.Is(err, errAINotConnected):
+							a.QuickInput.AINotConnected.Set(true)
 						case errors.Is(err, errExecNoLauncher):
 							a.QuickInput.ErrorText.Set(copyFor(a.QuickInput.Lang.Get()).ExecErrNoLauncher)
 						case errors.Is(err, errExecShareDisabled):
@@ -13442,6 +13510,9 @@ func (a *DesktopApp) Run() error {
 					if a.QuickInput.ExecPermNeeded != nil {
 						a.QuickInput.ExecPermNeeded.Set(execPerm)
 					}
+				}
+				if cfg.Provider.Active != config.ProviderMock && a.QuickInput.AINotConnected != nil {
+					a.QuickInput.AINotConnected.Set(false)
 				}
 				qs := a.QuickInput.QuickSettings
 				qs.AIConfigured.Set(ready)
@@ -13877,7 +13948,9 @@ func (a *DesktopApp) Run() error {
 		a.SandboxPreview.OnRerun = runVisualSandbox
 		a.Settings.OnRunSandbox = runVisualSandbox
 
+		a.Onboarding.OnOpenExecPermSettings = openExecPermSettings
 		a.Onboarding.OnStart = func() {
+			a.applyOnboardingHelpMode(a.Onboarding.HelpMode.Peek())
 			step := a.Core.AdvanceOnboardingFromWelcome()
 			a.Onboarding.StatusMessage.Set("")
 			a.Onboarding.Step.Set(step)
@@ -13893,7 +13966,10 @@ func (a *DesktopApp) Run() error {
 		}
 		a.Onboarding.OnOpenScreenSetting = func() { executeIssueAction(control.ActionOpenScreenSettings) }
 		a.Onboarding.OnOpenMicSetting = func() { executeIssueAction(control.ActionOpenMicSettings) }
-		a.Onboarding.OnRecheckPerms = func() { refreshPermissionsUI(true) }
+		a.Onboarding.OnRecheckPerms = func() {
+			refreshPermissionsUI(true)
+			a.retryOnboardingExecution()
+		}
 		a.Onboarding.OnRestartAfterTCC = func() { executeIssueAction(control.ActionRestartAfterTCC) }
 		a.Onboarding.OnSkipOffline = func() {
 			_, _ = a.Core.CheckAndAdvanceOnboardingPermissions(false, true)
@@ -13910,6 +13986,7 @@ func (a *DesktopApp) Run() error {
 				a.Onboarding.StatusMessage.Set(advisory.Summary(string(a.Onboarding.Lang.Get())))
 			}
 			refreshPermissionsUI(false)
+			a.retryOnboardingExecution()
 		}
 		a.Onboarding.OnOpenSettings = openSettings
 		a.Onboarding.OnContinueProvider = func() {
@@ -14057,9 +14134,11 @@ func (a *DesktopApp) Run() error {
 			a.localProbeSeq.Add(1)
 			a.onboardingLocalDLSeq.Store(0)
 			st := a.Core.ResetOnboarding()
+			execCfg := a.Core.Config().Execution
 			a.Dispatcher.Post(WindowRoleOnboarding, func() {
 				if a.Onboarding != nil {
 					a.Onboarding.ResetTransientForOnboarding()
+					a.Onboarding.syncHelpModeFromConfig(execCfg)
 					a.Onboarding.SetCompletedSandboxes(st.CompletedSandboxes)
 					a.Onboarding.Step.Set(st.Step)
 				}

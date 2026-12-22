@@ -83,7 +83,7 @@ func TestM15SecurityAndFaultMatrixS17ToS28(t *testing.T) {
 		}
 	})
 
-	t.Run("S19_ApprovalTiersRejectNeverBypassAndResetOnModelSwitch", func(t *testing.T) {
+	t.Run("S19_ApprovalTiersRejectNeverBypass", func(t *testing.T) {
 		ctrl := NewApprovalPolicyController()
 		if err := ctrl.SetTier("never"); !errors.Is(err, ErrInvalidApprovalTier) {
 			t.Fatalf("forbidden 'never' tier MUST fail closed, got %v", err)
@@ -101,10 +101,11 @@ func TestM15SecurityAndFaultMatrixS17ToS28(t *testing.T) {
 		if !payVerdict.HardFloor || !payVerdict.RequireApproval || !payVerdict.NeedsHand {
 			t.Fatalf("relaxed_safe MUST NOT bypass payment hard floor: %+v", payVerdict)
 		}
-		// Model switch resets policy back to standard.
-		ctrl.ResetOnModelSwitch()
+		if err := ctrl.SetTier(ApprovalTierStandard); err != nil {
+			t.Fatalf("SetTier standard failed: %v", err)
+		}
 		if ctrl.Tier() != ApprovalTierStandard {
-			t.Fatalf("expected reset to standard on model switch, got %s", ctrl.Tier())
+			t.Fatalf("expected standard tier, got %s", ctrl.Tier())
 		}
 	})
 
@@ -241,15 +242,136 @@ func TestM15SecurityAndFaultMatrixS17ToS28(t *testing.T) {
 		}
 	})
 
-	t.Run("S24_DualBrainBlindReviewFailsClosed", func(t *testing.T) {
-		if ok, _ := EvaluateDualBrainBlindReview(context.Background(), nil, "Terminal", "rm -rf /"); ok {
-			t.Fatalf("nil blind reviewer must fail closed")
+	t.Run("S24_RoleLauncherOnlySessionTaintReset", func(t *testing.T) {
+		epochs := domain.NewEpochController()
+		sb, err := NewSafetyBroker(Config{
+			SessionID: "s24-session",
+			Epochs:    epochs,
+			Ledger:    NewInputLedger("s24-session", epochs.Current(), ""),
+			Executor:  &fakeExecutor{},
+			Verifier: func(_ context.Context, _ domain.ActionProposal) (domain.ObservationSnapshot, error) {
+				return domain.ObservationSnapshot{
+					ActiveWindow: domain.WindowIdentity{WindowID: "win-lock-1", AppID: "Notes", PID: 4242},
+				}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewSafetyBroker: %v", err)
 		}
-		if ok, _ := EvaluateDualBrainBlindReview(context.Background(), failingDecisionEngine{mode: "refusal"}, "Safari", "Pay $500"); ok {
-			t.Fatalf("refusal from blind reviewer must fail closed")
+		sb.SetTakeoverMonitorHealthy(true)
+		d := &Daemon{broker: sb}
+
+		// Latch webTaint, repeat-click state, interrupted text guard, and windowLock.
+		sb.webTaint.ObserveWindow(domain.WindowIdentity{AppID: "Google Chrome", Title: "Untrusted"})
+		sb.retryGuard.MarkTextInterrupted("win-lock-1", "draft", epochs.Current(), 1, "obs-1", time.Now())
+		sb.mu.Lock()
+		sb.recentClicks = append(sb.recentClicks, lastClickRecord{TargetWindowID: "win-lock-1"})
+		sb.mu.Unlock()
+		if _, err := sb.SetWindowLock(context.Background(), true); err != nil {
+			t.Fatalf("SetWindowLock: %v", err)
 		}
-		if ok, _ := EvaluateDualBrainBlindReview(context.Background(), failingDecisionEngine{mode: "timeout"}, "Safari", "Pay $500"); ok {
-			t.Fatalf("timeout from blind reviewer must fail closed")
+		if !sb.webTaint.IsTainted() || !sb.WindowLock().Enabled {
+			t.Fatal("setup: expected tainted session and enabled windowLock")
+		}
+
+		// Reconnecting RoleMCP acquiring a write lease MUST NOT wash webTaint.
+		if err := sb.AcquireWriteLeaseForPrincipal(ipc.VerifiedPrincipal{
+			PrincipalID: "mcp-1",
+			Role:        domain.RoleMCP,
+			InstanceGen: 1,
+		}); err != nil {
+			t.Fatalf("AcquireWriteLeaseForPrincipal gen1: %v", err)
+		}
+		sb.OnPrincipalInstanceDisconnect("mcp-1", 1)
+		if err := sb.AcquireWriteLeaseForPrincipal(ipc.VerifiedPrincipal{
+			PrincipalID: "mcp-1",
+			Role:        domain.RoleMCP,
+			InstanceGen: 2,
+		}); err != nil {
+			t.Fatalf("AcquireWriteLeaseForPrincipal gen2: %v", err)
+		}
+		if !sb.webTaint.IsTainted() {
+			t.Fatal("reconnecting RoleMCP must NEVER wash webTaint")
+		}
+
+		// While RoleMCP actively holds the write lease, MsgResetSessionTaint from RoleLauncher
+		// MUST NOT clear RoleMCP's webTaint (nor retryGuard or windowLock).
+		auth := ipc.NewAuthenticator(30 * time.Second)
+		secL, err := auth.RegisterPrincipal("launcher-r", domain.RoleLauncher, ipc.PeerIdentity{PID: 501, BinaryPath: "/bin/dive-launcher"})
+		if err != nil {
+			t.Fatalf("RegisterPrincipal launcher: %v", err)
+		}
+		envL, _ := ipc.Sign("launcher-r", secL, ipc.MsgResetSessionTaint, []byte(`{}`), time.Now())
+		if _, err := auth.Verify(envL); err != nil {
+			t.Fatalf("RoleLauncher MsgResetSessionTaint must authenticate: %v", err)
+		}
+		mcpLeaseResp, err := d.handleIPC(context.Background(), ipc.VerifiedPrincipal{PrincipalID: "launcher-r", Role: domain.RoleLauncher}, ipc.MsgResetSessionTaint, []byte(`{}`))
+		if err != nil {
+			t.Fatalf("RoleLauncher MsgResetSessionTaint under MCP lease returned unexpected error: %v", err)
+		}
+		if m, ok := mcpLeaseResp.(map[string]any); !ok || m["ok"] != true || m["reset"] != false {
+			t.Fatalf("expected ok=true reset=false while RoleMCP holds write lease, got %#v", mcpLeaseResp)
+		}
+		if !sb.webTaint.IsTainted() {
+			t.Fatal("MsgResetSessionTaint MUST NOT clear webTaint while RoleMCP actively holds write lease")
+		}
+
+		// RoleMCP, RoleRuntime, and RoleUI MUST be rejected by both Authenticator and handleIPC.
+		for _, tc := range []struct {
+			id   string
+			role domain.PrincipalRole
+			bin  string
+		}{
+			{"mcp-r", domain.RoleMCP, "/bin/dive-mcp"},
+			{"rt-r", domain.RoleRuntime, "/bin/dive-runtime"},
+			{"ui-r", domain.RoleUI, "/bin/dive"},
+		} {
+			sec, err := auth.RegisterPrincipal(tc.id, tc.role, ipc.PeerIdentity{PID: 500, BinaryPath: tc.bin})
+			if err != nil {
+				t.Fatalf("RegisterPrincipal %s: %v", tc.id, err)
+			}
+			env, _ := ipc.Sign(tc.id, sec, ipc.MsgResetSessionTaint, []byte(`{}`), time.Now())
+			if _, err := auth.Verify(env); !errors.Is(err, ipc.ErrForbiddenRole) {
+				t.Fatalf("role %s must be forbidden at auth layer, got %v", tc.role, err)
+			}
+			if _, err := d.handleIPC(context.Background(), ipc.VerifiedPrincipal{PrincipalID: tc.id, Role: tc.role}, ipc.MsgResetSessionTaint, []byte(`{}`)); !errors.Is(err, ipc.ErrForbiddenRole) {
+				t.Fatalf("role %s must be forbidden at handler layer, got %v", tc.role, err)
+			}
+		}
+		if !sb.webTaint.IsTainted() {
+			t.Fatal("unauthorized callers must not clear webTaint")
+		}
+
+		// Once RoleMCP disconnects, RoleLauncher succeeds, clears webTaint ONLY, and PRESERVES
+		// windowLock, retryGuard (textInterrupts), and recentClicks on the active epoch.
+		sb.OnPrincipalInstanceDisconnect("mcp-1", 2)
+		activeEpoch := epochs.Current()
+		sb.retryGuard.MarkTextInterrupted("win-lock-1", "draft", activeEpoch, 1, "obs-post-disc", time.Now())
+		sb.mu.Lock()
+		sb.recentClicks = append(sb.recentClicks, lastClickRecord{TargetWindowID: "win-lock-1"})
+		sb.mu.Unlock()
+		resp, err := d.handleIPC(context.Background(), ipc.VerifiedPrincipal{PrincipalID: "launcher-r", Role: domain.RoleLauncher}, ipc.MsgResetSessionTaint, []byte(`{}`))
+		if err != nil {
+			t.Fatalf("RoleLauncher MsgResetSessionTaint handler failed: %v", err)
+		}
+		respMap, ok := resp.(map[string]any)
+		if !ok || respMap["ok"] != true || respMap["reset"] != true {
+			t.Fatalf("unexpected response: %#v", resp)
+		}
+		if sb.webTaint.IsTainted() {
+			t.Fatal("expected webTaint cleared by RoleLauncher MsgResetSessionTaint")
+		}
+		if err := sb.retryGuard.CheckTextRetryAllowed("win-lock-1", "draft", activeEpoch, 1, "obs-2", time.Now()); !errors.Is(err, ErrDispatchedNoAutoRetry) {
+			t.Fatalf("MsgResetSessionTaint MUST preserve retryGuard (textInterrupts), got %v", err)
+		}
+		sb.mu.Lock()
+		clicks := len(sb.recentClicks)
+		sb.mu.Unlock()
+		if clicks == 0 {
+			t.Fatal("MsgResetSessionTaint MUST preserve recentClicks")
+		}
+		if wl := sb.WindowLock(); !wl.Enabled || wl.WindowID != "win-lock-1" {
+			t.Fatalf("MsgResetSessionTaint MUST preserve windowLock, got %+v", wl)
 		}
 	})
 

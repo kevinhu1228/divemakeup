@@ -230,6 +230,7 @@ type SessionCore struct {
 	sessionSeq               atomic.Uint64
 	consentRev               atomic.Uint64
 	replayVisible            atomic.Bool
+	recoveredFromCorrupt     atomic.Bool
 	effectiveLang            atomic.Value // Stores concrete Language for AI Tutor response language (Issue #11).
 	closed                   bool
 	closeWg                  sync.WaitGroup
@@ -551,10 +552,12 @@ func NewSessionCore(opts SessionCoreOptions) *SessionCore {
 	}
 
 	cfg := config.DefaultConfig()
+	recoveredFromCorrupt := false
 	if opts.ConfigStore != nil {
-		if res, err := opts.ConfigStore.Load(); err == nil {
-			cfg = res.Config
-		} else {
+		res, err := opts.ConfigStore.Load()
+		cfg = res.Config // read-only on every error, so an unreadable file never loosens the mode
+		recoveredFromCorrupt = res.RecoveredFromCorrupt
+		if err != nil {
 			logger.Warn("config load failed, falling back to safe defaults", "err", err)
 		}
 	}
@@ -609,10 +612,17 @@ func NewSessionCore(opts SessionCoreOptions) *SessionCore {
 		onboarding:        onb,
 		decisionLog:       tutor.NewDecisionLogger(512, nowFn),
 	}
+	sc.recoveredFromCorrupt.Store(recoveredFromCorrupt)
 	sc.lastActivityNano.Store(nowFn().UnixNano())
 	sc.applyRuntimePreferences(cfg)
 	sc.rebuildDecisionRouterLocked()
 	return sc
+}
+
+// RecoveredFromCorrupt reports whether startup loaded a read-only fallback config after
+// quarantining a damaged or invalid config.json file.
+func (c *SessionCore) RecoveredFromCorrupt() bool {
+	return c != nil && c.recoveredFromCorrupt.Load()
 }
 
 // ActiveDecisionRouter returns the live L0/L1 tiered decision router synchronized with Config & SecretStore.

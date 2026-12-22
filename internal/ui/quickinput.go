@@ -21,6 +21,7 @@ const (
 	islandSheetBarHeight      = 44
 	islandSheetPadV           = 12
 	islandSheetPermStripH     = 136
+	islandSheetNoAICardH      = 140
 	islandSheetReplyMinH      = 128
 	islandSheetReplyMaxH      = 340
 	islandSheetOuterGap       = 6
@@ -63,6 +64,9 @@ type QuickInputState struct {
 	StatusHint             *ui.Signal[string]
 	ActionHintLabel        *ui.Signal[string]
 	OnActionHint           func()
+	AINotConnected         *ui.Signal[bool] // Real question asked while only the offline practice provider exists.
+	OnConnectAI            func()
+	OnOpenPractice         func()
 	PlaceholderOverride    *ui.Signal[string]
 	ReplyParagraphs        *ui.Signal[[]string]
 	LastSubmittedText      *ui.Signal[string]
@@ -120,6 +124,7 @@ func NewQuickInputStateWithLang(langSig *ui.Signal[Language]) *QuickInputState {
 		MicRMS:              ui.NewSignal(float32(0)),
 		StatusHint:          ui.NewSignal(""),
 		ActionHintLabel:     ui.NewSignal(""),
+		AINotConnected:      ui.NewSignal(false),
 		PlaceholderOverride: ui.NewSignal(""),
 		ReplyParagraphs:     ui.NewSignalFunc[[]string](nil, slices.Equal),
 		LastSubmittedText:   ui.NewSignal(""),
@@ -318,9 +323,18 @@ func (st *QuickInputState) desiredSize(reactive bool) (int, int) {
 			hasErr = strings.TrimSpace(st.ErrorText.Peek()) != ""
 		}
 	}
+	noAI := false
+	if st.AINotConnected != nil {
+		if reactive {
+			noAI = st.AINotConnected.Get()
+		} else {
+			noAI = st.AINotConnected.Peek()
+		}
+	}
 	showBadge := st.showExecModeBadge(reactive)
 	hasPermNeeded := st.hasExecPermNeeded(reactive)
 	showTopPermStrip := hasPermNeeded && mode != IslandModeSettings
+	showNoAICard := noAI && mode != IslandModeSettings
 
 	w := islandSheetCompactWidth
 	if showBadge {
@@ -385,6 +399,9 @@ func (st *QuickInputState) desiredSize(reactive bool) (int, int) {
 	}
 	if hasErr {
 		h += 34
+	}
+	if showNoAICard {
+		h += islandSheetNoAICardH
 	}
 	return w, h
 }
@@ -547,6 +564,9 @@ func RenderQuickInput(state *QuickInputState) {
 		if state.ErrorText != nil {
 			state.ErrorText.Set("")
 		}
+		if state.AINotConnected != nil {
+			state.AINotConnected.Set(false)
+		}
 		// 0ms deterministic M1-safe local command check before touching any cloud AI path.
 		if cmd, ok := MatchLocalCommand(raw); ok && state.OnLocalCommand != nil {
 			if state.OnLocalCommand(cmd) {
@@ -604,6 +624,9 @@ func RenderQuickInput(state *QuickInputState) {
 		}
 		if state.ErrorText != nil {
 			state.ErrorText.Set("")
+		}
+		if state.AINotConnected != nil {
+			state.AINotConnected.Set(false)
 		}
 		if state.OnClose != nil {
 			state.OnClose()
@@ -683,6 +706,9 @@ func RenderQuickInput(state *QuickInputState) {
 			return
 		}
 		state.lastNonSettings = cur
+		if state.AINotConnected != nil {
+			state.AINotConnected.Set(false)
+		}
 		if state.QuickSettings != nil && state.QuickSettings.Page != nil {
 			state.QuickSettings.Page.Set(QSRoot)
 		}
@@ -1016,6 +1042,17 @@ func RenderQuickInput(state *QuickInputState) {
 					})
 				}
 			})
+		})
+
+		// "No AI connected" card with the two ways forward, instead of a canned practice reply.
+		// Suppressed while IslandModeSettings drawer is open so drawers never double-stack.
+		ui.Dynamic(func() {
+			if state.Mode != nil && state.Mode.Get() == IslandModeSettings {
+				return
+			}
+			if state.AINotConnected != nil && state.AINotConnected.Get() {
+				renderAINotConnectedCard(state, rad)
+			}
 		})
 
 		// Inline error feedback pill.

@@ -179,30 +179,29 @@ type v070Copy struct {
 	OnbOpenTextPromptLabel  string
 
 	// --- Quick Settings: Root ---
-	QSBack                 string
-	QSYourAI               string
-	QSAINotSetUp           string
-	QSAIConnected          string
-	QSDesktopSkills        string
-	QSSkillsAvailFmt       string
-	QSVoiceSound           string
-	QSVoiceTextOnly        string
-	QSVoiceEnabled         string
-	QSSafety               string
-	QSSafetyRO             string
-	QSSafetyROCloud        string
-	QSAccess               string
-	QSAccessNeedsAttention string
-	QSAccessAllSet         string
-	QSShortcut             string
-	QSShowIn               string
-	QSShowInMenuBar        string
-	QSShowInDock           string
-	QSShowInTray           string
-	QSShowInTaskbar        string
-	QSShowInBoth           string
-	QSOpenAtLogin          string
-	QSMore                 string
+	QSBack           string
+	QSYourAI         string
+	QSAINotSetUp     string
+	QSAIConnected    string
+	QSDesktopSkills  string
+	QSSkillsAvailFmt string
+	QSVoiceSound     string
+	QSVoiceTextOnly  string
+	QSVoiceEnabled   string
+	QSSafety         string
+	QSSafetyRO       string
+	QSSafetyROCloud  string
+	QSAccess         string
+	QSAccessAllSet   string
+	QSShortcut       string
+	QSShowIn         string
+	QSShowInMenuBar  string
+	QSShowInDock     string
+	QSShowInTray     string
+	QSShowInTaskbar  string
+	QSShowInBoth     string
+	QSOpenAtLogin    string
+	QSMore           string
 
 	// --- Quick Settings: Subpages ---
 	QSAISwitchNote      string
@@ -226,8 +225,6 @@ type v070Copy struct {
 	QSMicReady          string
 	QSAutoListenLabel   string
 	QSEarconsLabel      string
-	QSSafetyFloorTitle  string
-	QSSafetyFloorBody   string
 	QSSafetyRevokeBtn   string
 	QSSafetyBudgetTitle string
 	QSSafetyBudgetDef   string
@@ -415,7 +412,6 @@ var v070Catalog = map[Language]v070Copy{
 		QSSafetyRO:                "M1 read-only guidance",
 		QSSafetyROCloud:           "M1 read-only · Cloud AI allowed",
 		QSAccess:                  "Access",
-		QSAccessNeedsAttention:    "Needs attention",
 		QSAccessAllSet:            "All set",
 		QSShortcut:                "Shortcut",
 		QSShowIn:                  "Show in",
@@ -447,8 +443,6 @@ var v070Catalog = map[Language]v070Copy{
 		QSMicReady:                "Ready",
 		QSAutoListenLabel:         "Auto-listen on wake",
 		QSEarconsLabel:            "Sound cues (Earcons)",
-		QSSafetyFloorTitle:        "M1 Hard Safety Floor",
-		QSSafetyFloorBody:         "Read-only guidance only. No OS clicks, typing, or focus injection are permitted in M1.",
 		QSSafetyRevokeBtn:         "Revoke 3rd-Party AI Consent",
 		QSSafetyBudgetTitle:       "Session budget",
 		QSSafetyBudgetDef:         "Tracked locally; zero cloud data retained.",
@@ -630,7 +624,6 @@ var v070Catalog = map[Language]v070Copy{
 		QSSafetyRO:                "M1 只读引导",
 		QSSafetyROCloud:           "M1 只读引导 · 已授权云端 AI",
 		QSAccess:                  "权限",
-		QSAccessNeedsAttention:    "有项目未打开",
 		QSAccessAllSet:            "已全部开启",
 		QSShortcut:                "快捷键",
 		QSShowIn:                  "显示在",
@@ -662,8 +655,6 @@ var v070Catalog = map[Language]v070Copy{
 		QSMicReady:                "已就绪",
 		QSAutoListenLabel:         "唤醒时自动监听",
 		QSEarconsLabel:            "轻柔提示音",
-		QSSafetyFloorTitle:        "M1 只读安全底线",
-		QSSafetyFloorBody:         "仅在屏幕上绘制高亮与语音引导，不会执行任何系统点击、输入或抢夺焦点操作。",
 		QSSafetyRevokeBtn:         "撤回第三方 AI 数据授权",
 		QSSafetyBudgetTitle:       "会话预算",
 		QSSafetyBudgetDef:         "仅在本地统计用量与预算。",
@@ -845,7 +836,6 @@ var v070Catalog = map[Language]v070Copy{
 		QSSafetyRO:                "M1 唯讀引導",
 		QSSafetyROCloud:           "M1 唯讀引導 · 已授權雲端 AI",
 		QSAccess:                  "權限",
-		QSAccessNeedsAttention:    "有項目未開啟",
 		QSAccessAllSet:            "已全部開啟",
 		QSShortcut:                "快捷鍵",
 		QSShowIn:                  "顯示在",
@@ -877,8 +867,6 @@ var v070Catalog = map[Language]v070Copy{
 		QSMicReady:                "已就緒",
 		QSAutoListenLabel:         "喚醒時自動監聽",
 		QSEarconsLabel:            "輕柔提示音",
-		QSSafetyFloorTitle:        "M1 唯讀安全底線",
-		QSSafetyFloorBody:         "僅在螢幕上繪製高亮與語音引導，不會執行任何系統點擊、輸入或搶奪焦點操作。",
 		QSSafetyRevokeBtn:         "撤回第三方 AI 資料授權",
 		QSSafetyBudgetTitle:       "工作階段預算",
 		QSSafetyBudgetDef:         "僅在本機統計用量與預算。",
@@ -1060,7 +1048,6 @@ var v070Catalog = map[Language]v070Copy{
 		QSSafetyRO:                "M1 読み取り専用ガイド",
 		QSSafetyROCloud:           "M1 読み取り専用 · クラウド AI 許可",
 		QSAccess:                  "アクセス権限",
-		QSAccessNeedsAttention:    "確認が必要です",
 		QSAccessAllSet:            "すべて許可済み",
 		QSShortcut:                "ショートカット",
 		QSShowIn:                  "表示先",
@@ -1092,8 +1079,6 @@ var v070Catalog = map[Language]v070Copy{
 		QSMicReady:                "準備完了",
 		QSAutoListenLabel:         "起動時に自動リスニング",
 		QSEarconsLabel:            "効果音 (Earcons)",
-		QSSafetyFloorTitle:        "M1 読み取り専用セーフティ",
-		QSSafetyFloorBody:         "M1 では案内のみを行います。クリック・入力・フォーカス奪取は一切許可されていません。",
 		QSSafetyRevokeBtn:         "サードパーティ AI の同意を取り消す",
 		QSSafetyBudgetTitle:       "セッション予算",
 		QSSafetyBudgetDef:         "ローカルでのみ集計し、クラウドに保存しません。",
@@ -1275,7 +1260,6 @@ var v070Catalog = map[Language]v070Copy{
 		QSSafetyRO:                "M1 Nur-Lesen-Hilfe",
 		QSSafetyROCloud:           "M1 Nur-Lesen · Cloud-KI erlaubt",
 		QSAccess:                  "Zugriff",
-		QSAccessNeedsAttention:    "Prüfung erforderlich",
 		QSAccessAllSet:            "Alles bereit",
 		QSShortcut:                "Tastenkürzel",
 		QSShowIn:                  "Anzeigen in",
@@ -1307,8 +1291,6 @@ var v070Catalog = map[Language]v070Copy{
 		QSMicReady:                "Bereit",
 		QSAutoListenLabel:         "Bei Aufruf automatisch zuhören",
 		QSEarconsLabel:            "Hinweistöne (Earcons)",
-		QSSafetyFloorTitle:        "M1 Sicherheitsuntergrenze",
-		QSSafetyFloorBody:         "Nur schreibgeschützte Anleitung. In M1 sind keine Klicks, Eingaben oder Fokuswechsel erlaubt.",
 		QSSafetyRevokeBtn:         "Drittanbieter-KI-Einwilligung widerrufen",
 		QSSafetyBudgetTitle:       "Sitzungsbudget",
 		QSSafetyBudgetDef:         "Nur lokal erfasst; keine Cloud-Speicherung.",
@@ -1490,7 +1472,6 @@ var v070Catalog = map[Language]v070Copy{
 		QSSafetyRO:                "M1 읽기 전용 안내",
 		QSSafetyROCloud:           "M1 읽기 전용 · 클라우드 AI 허용",
 		QSAccess:                  "권한",
-		QSAccessNeedsAttention:    "확인 필요",
 		QSAccessAllSet:            "모두 허용됨",
 		QSShortcut:                "단축키",
 		QSShowIn:                  "표시 위치",
@@ -1522,8 +1503,6 @@ var v070Catalog = map[Language]v070Copy{
 		QSMicReady:                "준비됨",
 		QSAutoListenLabel:         "호출 시 자동 듣기",
 		QSEarconsLabel:            "알림음 (Earcons)",
-		QSSafetyFloorTitle:        "M1 읽기 전용 안전 기준",
-		QSSafetyFloorBody:         "M1에서는 안내만 제공합니다. 클릭, 입력, 포커스 가로채기는 허용되지 않습니다.",
 		QSSafetyRevokeBtn:         "타사 AI 데이터 동의 철회",
 		QSSafetyBudgetTitle:       "세션 예산",
 		QSSafetyBudgetDef:         "로컬에서만 집계되며 클라우드에 저장되지 않습니다.",
@@ -1705,7 +1684,6 @@ var v070Catalog = map[Language]v070Copy{
 		QSSafetyRO:                "Guía M1 de solo lectura",
 		QSSafetyROCloud:           "M1 solo lectura · IA en nube permitida",
 		QSAccess:                  "Acceso",
-		QSAccessNeedsAttention:    "Requiere atención",
 		QSAccessAllSet:            "Todo listo",
 		QSShortcut:                "Atajo",
 		QSShowIn:                  "Mostrar en",
@@ -1737,8 +1715,6 @@ var v070Catalog = map[Language]v070Copy{
 		QSMicReady:                "Listo",
 		QSAutoListenLabel:         "Escuchar al activar",
 		QSEarconsLabel:            "Sonidos guía (Earcons)",
-		QSSafetyFloorTitle:        "Base de seguridad M1",
-		QSSafetyFloorBody:         "Solo guía de lectura. M1 no permite clics, escritura ni robo de foco.",
 		QSSafetyRevokeBtn:         "Revocar consentimiento de IA externa",
 		QSSafetyBudgetTitle:       "Presupuesto de sesión",
 		QSSafetyBudgetDef:         "Medido localmente; sin datos retenidos en la nube.",
@@ -1920,7 +1896,6 @@ var v070Catalog = map[Language]v070Copy{
 		QSSafetyRO:                "Guidage M1 lecture seule",
 		QSSafetyROCloud:           "M1 lecture seule · IA cloud autorisée",
 		QSAccess:                  "Accès",
-		QSAccessNeedsAttention:    "Action requise",
 		QSAccessAllSet:            "Tout est prêt",
 		QSShortcut:                "Raccourci",
 		QSShowIn:                  "Afficher dans",
@@ -1952,8 +1927,6 @@ var v070Catalog = map[Language]v070Copy{
 		QSMicReady:                "Prêt",
 		QSAutoListenLabel:         "Écoute auto à l'activation",
 		QSEarconsLabel:            "Sons de repère (Earcons)",
-		QSSafetyFloorTitle:        "Socle de sécurité M1",
-		QSSafetyFloorBody:         "Guidage en lecture seule uniquement. Aucun clic, saisie ou prise de focus en M1.",
 		QSSafetyRevokeBtn:         "Révoquer le consentement IA tiers",
 		QSSafetyBudgetTitle:       "Budget de session",
 		QSSafetyBudgetDef:         "Suivi en local ; aucune donnée conservée dans le cloud.",

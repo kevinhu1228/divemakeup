@@ -1094,13 +1094,13 @@ func modelsV042Label(lang Language, key string) string {
 			fr: "Brouillons de clé en conflit pour le même fournisseur ; veuillez ressaisir.",
 		},
 		"key_saved_placeholder": {
-			zh: "已安全保存（留空保持不变，输入新密钥可覆盖）", tw: "已安全儲存（留空保持不變，輸入新金鑰可覆蓋）",
-			en: "Saved securely (blank to keep, type to replace)",
-			ja: "安全に保存済み（空欄で維持、新しいキーで上書き）",
-			de: "Sicher gespeichert (leer lassen zum Behalten oder neu eingeben)",
-			ko: "안전하게 저장됨 (비워두면 유지, 새 키 입력 시 덮어쓰기)",
-			es: "Guardada de forma segura (déjalo vacío para mantenerla)",
-			fr: "Enregistrée en sécurité (laissez vide pour conserver)",
+			zh: "输入新密钥可替换", tw: "輸入新金鑰可替換",
+			en: "Type a new key to replace",
+			ja: "新しいキーで上書き",
+			de: "Neuen Schlüssel eingeben",
+			ko: "새 키를 입력하면 교체",
+			es: "Escribe otra para reemplazarla",
+			fr: "Saisir une clé pour remplacer",
 		},
 		"key_reused_placeholder": {
 			zh: "已自动复用厂商密钥（可选单独覆盖）", tw: "已自動複用廠商金鑰（可選單獨覆蓋）",
@@ -1295,8 +1295,8 @@ func modelsV042Label(lang Language, key string) string {
 			de: "Nur lokal", ko: "로컬 전용", es: "Solo local", fr: "Local seul",
 		},
 		"status_os_ax": {
-			zh: "OS AX", tw: "OS AX", en: "OS AX", ja: "OS AX",
-			de: "OS AX", ko: "OS AX", es: "OS AX", fr: "OS AX",
+			zh: "系统内置", tw: "系統內建", en: "Built-in", ja: "OS 標準",
+			de: "Integriert", ko: "기본 제공", es: "Integrado", fr: "Intégré",
 		},
 	}
 	if e, ok := dict[key]; ok {
@@ -1403,7 +1403,7 @@ func renderModelsTabV042(ctx *ui.Context, state *SettingsState, c Copy, openURL 
 	ui.Dynamic(func() {
 		activeProf := detectedProfileID(state)
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(5)).Children(func() {
-			ui.Text(profileLabel(lang, "title")+":").Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(tokInkMuted), s.NoWrap(true))
+			ui.Text(profileLabel(lang, "title")+":").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokInkMuted), s.NoWrap(true))
 			for _, pid := range []config.ProfileID{
 				config.ProfileFreeCloud,
 				config.ProfileHybridValue,
@@ -1458,7 +1458,7 @@ func renderModelsTabV042(ctx *ui.Context, state *SettingsState, c Copy, openURL 
 func renderMasterRail(ctx *ui.Context, state *SettingsState, lang Language, c Copy, active ModelsSubTab) {
 	railSectionHeader := func(title string) {
 		ui.Text(title).Style(
-			s.FontSize(10.5),
+			s.FontSize(12),
 			s.FontWeight(s.Semibold),
 			s.TextColor(tokInkMuted),
 			s.Padding(s.Pad(1, 4, 0, 4)),
@@ -1492,7 +1492,7 @@ func renderMasterRail(ctx *ui.Context, state *SettingsState, lang Language, c Co
 	decActive := state.isCloudDecisionActive()
 	decBadge := modelsV042Label(lang, "status_local_rules")
 	decTone := "muted"
-	decSub := "L0 (<1 ms)"
+	decSub := decBadge
 	if decActive {
 		if config.DecisionStrategy(signalStr(state.DecisionStrategy)) == config.DecisionStrategyHybrid {
 			decBadge = v050Label(lang, "strategy_hybrid_title")
@@ -1506,7 +1506,7 @@ func renderMasterRail(ctx *ui.Context, state *SettingsState, lang Language, c Co
 	planOn := state.PlannerEnabled != nil && state.PlannerEnabled.Get()
 	planBadge := modelsV042Label(lang, "status_off")
 	planTone := "muted"
-	planSub := v050Label(lang, "badge_optional")
+	planSub := modelsV042Label(lang, "status_off")
 	if planOn {
 		planBadge = modelsV042Label(lang, "status_on")
 		planTone = "ok"
@@ -1516,7 +1516,7 @@ func renderMasterRail(ctx *ui.Context, state *SettingsState, lang Language, c Co
 	grdOn := state.V030 != nil && state.V030.GroundingEnabled.Get()
 	grdBadge := modelsV042Label(lang, "status_os_ax")
 	grdTone := "muted"
-	grdSub := v050Label(lang, "badge_optional")
+	grdSub := modelsV042Label(lang, "status_os_ax")
 	if grdOn {
 		grdBadge = modelsV042Label(lang, "status_on")
 		grdTone = "ok"
@@ -1527,7 +1527,7 @@ func renderMasterRail(ctx *ui.Context, state *SettingsState, lang Language, c Co
 	ttsOn := state.V030 != nil && state.V030.TTSEnabled.Get()
 	spBadge := modelsV042Label(lang, "status_off")
 	spTone := "muted"
-	spSub := v050Label(lang, "badge_optional")
+	spSub := modelsV042Label(lang, "status_off")
 	if sttOn || ttsOn {
 		spBadge = modelsV042Label(lang, "status_on")
 		spTone = "ok"
@@ -1561,33 +1561,25 @@ func renderMasterRail(ctx *ui.Context, state *SettingsState, lang Language, c Co
 
 	renderItem := func(it railItem) {
 		isSel := active == it.tab
-		bg := tokSurface
-		borderCol := tokBorder
-		borderW := float32(1)
-		if isSel {
-			bg = s.LightDark(s.Hex("#F5F9FF"), s.RGBA(37, 99, 235, 0.16))
-			borderCol = tokAccent
-			borderW = 1.5
-		}
 		cardSt := s.Of(
 			s.Width(s.Fill),
-			s.Padding(s.Pad(4, 9)),
-			s.Gap(1),
-			s.Radius(10),
-			s.Background(bg),
-			s.BorderWidth(borderW),
-			s.BorderColor(borderCol),
+			s.Padding(s.Pad(7, 9)),
+			s.Gap(9),
+			s.Radius(9),
+			s.Align(s.Center),
 			s.Cursor(s.CursorPointer),
-			s.Hover(s.BorderColor(tokAccent)),
+			motionState,
 		)
 		if isSel {
-			cardSt = s.Of(cardSt, s.Shadow(shadowCard))
+			cardSt = s.Of(cardSt, s.Background(tokAccentSoft))
+		} else {
+			cardSt = s.Of(cardSt, s.Background(s.Transparent), s.Hover(s.Background(tokSurfaceHover)))
 		}
 		lbl := it.accessLbl
 		if lbl == "" {
 			lbl = it.title
 		}
-		ui.Column().Style(cardSt).Label(lbl).AccessSelected(isSel).OnClick(func() {
+		ui.Row().Style(cardSt).Label(lbl).AccessSelected(isSel).OnClick(func() {
 			if state.ModelsSub != nil {
 				state.ModelsSub.Set(it.tab)
 			}
@@ -1636,113 +1628,140 @@ func renderMasterRail(ctx *ui.Context, state *SettingsState, lang Language, c Co
 				}()
 			}
 		}).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+			// State reads as a quiet dot plus words beside it, never as colour alone.
+			dot := s.LightDark(s.Hex("#C3D2E5"), s.Hex("#34486B"))
+			switch it.badgeTone {
+			case "ok", "accent":
+				dot = tokStatusOKFg
+			case "required", "warn":
+				dot = tokStatusDangerFg
+			}
+			ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.NoShrink(true), s.Background(dot))
+			ui.Column().Style(s.NoShrink(it.tab != ModelsSubRealtime), s.MinWidth(0), s.Gap(1)).Children(func() {
 				titleCol := tokInkPrimary
 				if isSel {
-					titleCol = tokAccent
+					titleCol = tokAccentInk
 				}
-				ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip)).Children(func() {
-					ui.Text(it.title).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(titleCol), s.NoWrap(true))
-				})
-				if it.badge != "" {
-					renderTinyBadge(it.badge, it.badgeTone)
+				ui.Text(it.title).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(titleCol), s.SingleLine(true), s.Ellipsis("…"))
+				if it.tab == ModelsSubRealtime {
+					ui.Text(it.subtext).Style(s.FontSize(12), s.TextColor(tokInkMuted), s.SingleLine(true), s.Ellipsis("…"))
 				}
 			})
-			ui.Box().Style(s.Width(s.Fill), s.Overflow(s.Clip)).Children(func() {
-				ui.Text(it.subtext).Style(s.FontSize(11), s.TextColor(tokInkMuted), s.NoWrap(true))
-			})
+			if it.tab != ModelsSubRealtime {
+				ui.Text(it.badge).Style(s.FontSize(12), s.TextColor(tokInkMuted), s.Grow(1), s.Width(0), s.MinWidth(0), s.TextAlign(s.End), s.SingleLine(true), s.Ellipsis("…"))
+			} else if !primaryModelReady(state) {
+				ui.Spacer()
+				ui.Text(it.badge).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokStatusDangerFg), s.NoShrink(true), s.TextAlign(s.End), s.NoWrap(true))
+			}
 		})
 	}
 
-	ui.Column().Style(s.Width(212), s.NoShrink(true), s.Gap(3)).Children(func() {
+	railGroup := func(children func()) {
+		ui.Column().Style(
+			s.Width(s.Fill), s.Padding(4), s.Gap(1), s.Radius(13),
+			s.Background(tokSurface), s.BorderWidth(1), s.BorderColor(tokBorder),
+		).Children(children)
+	}
+
+	ui.Column().Style(s.Width(226), s.NoShrink(true), s.Gap(6)).Children(func() {
+		primTone := "required"
+		if primaryModelReady(state) {
+			primTone = "ok"
+		}
 		railSectionHeader(v050Label(lang, "sec_required"))
-		renderItem(railItem{
-			tab:       ModelsSubRealtime,
-			title:     v050Label(lang, "rail_primary"),
-			accessLbl: modelsV042Label(lang, "tab_primary"),
-			subtext:   primModel,
-			badge:     v050Label(lang, "badge_required"),
-			badgeTone: "required",
+		railGroup(func() {
+			renderItem(railItem{
+				tab:       ModelsSubRealtime,
+				title:     v050Label(lang, "rail_primary"),
+				accessLbl: modelsV042Label(lang, "tab_primary"),
+				subtext:   primModel,
+				badge:     v050Label(lang, "badge_required"),
+				badgeTone: primTone,
+			})
 		})
 
 		railSectionHeader(v050Label(lang, "sec_optional"))
-		renderItem(railItem{
-			tab:       ModelsSubDecision,
-			title:     v050Label(lang, "rail_decision"),
-			accessLbl: modelsV042Label(lang, "tab_routing"),
-			subtext:   decSub,
-			badge:     decBadge,
-			badgeTone: decTone,
-		})
-		renderItem(railItem{
-			tab:       ModelsSubPlanner,
-			title:     v050Label(lang, "rail_planner"),
-			accessLbl: v050Label(lang, "rail_planner"),
-			subtext:   planSub,
-			badge:     planBadge,
-			badgeTone: planTone,
-		})
-		renderItem(railItem{
-			tab:       ModelsSubGrounding,
-			title:     v050Label(lang, "rail_grounding"),
-			accessLbl: v050Label(lang, "rail_grounding"),
-			subtext:   grdSub,
-			badge:     grdBadge,
-			badgeTone: grdTone,
-		})
-		renderItem(railItem{
-			tab:       ModelsSubSpeech,
-			title:     v050Label(lang, "rail_speech"),
-			accessLbl: v050Label(lang, "rail_speech"),
-			subtext:   spSub,
-			badge:     spBadge,
-			badgeTone: spTone,
-		})
-		if !buildflags.IsStoreBuild() {
-			cliBadge := modelsV042Label(lang, "status_off")
-			cliTone := "muted"
-			cliSub := v050Label(lang, "badge_optional")
-			if state.V030 != nil {
-				cliID := strings.TrimSpace(signalStr(state.V030.PlannerCLIBridge))
-				if cliID != "" && cliID != string(config.CLIBridgeNone) {
-					cliBadge = modelsV042Label(lang, "status_on")
-					cliTone = "ok"
-					cliSub = cliID
-					if cliMod := strings.TrimSpace(signalStr(state.V030.PlannerCLIBridgeModel)); cliMod != "" {
-						cliSub = cliSub + " · " + cliMod
+		railGroup(func() {
+			renderItem(railItem{
+				tab:       ModelsSubDecision,
+				title:     v050Label(lang, "rail_decision"),
+				accessLbl: modelsV042Label(lang, "tab_routing"),
+				subtext:   decSub,
+				badge:     decBadge,
+				badgeTone: decTone,
+			})
+			renderItem(railItem{
+				tab:       ModelsSubGrounding,
+				title:     v050Label(lang, "rail_grounding"),
+				accessLbl: v050Label(lang, "rail_grounding"),
+				subtext:   grdSub,
+				badge:     grdBadge,
+				badgeTone: grdTone,
+			})
+			renderItem(railItem{
+				tab:       ModelsSubPlanner,
+				title:     v050Label(lang, "rail_planner"),
+				accessLbl: v050Label(lang, "rail_planner"),
+				subtext:   planSub,
+				badge:     planBadge,
+				badgeTone: planTone,
+			})
+			renderItem(railItem{
+				tab:       ModelsSubSpeech,
+				title:     v050Label(lang, "rail_speech"),
+				accessLbl: v050Label(lang, "rail_speech"),
+				subtext:   spSub,
+				badge:     spBadge,
+				badgeTone: spTone,
+			})
+			if !buildflags.IsStoreBuild() {
+				cliBadge := modelsV042Label(lang, "status_off")
+				cliTone := "muted"
+				cliSub := modelsV042Label(lang, "status_off")
+				if state.V030 != nil {
+					cliID := strings.TrimSpace(signalStr(state.V030.PlannerCLIBridge))
+					if cliID != "" && cliID != string(config.CLIBridgeNone) {
+						cliBadge = modelsV042Label(lang, "status_on")
+						cliTone = "ok"
+						cliSub = cliID
+						if cliMod := strings.TrimSpace(signalStr(state.V030.PlannerCLIBridgeModel)); cliMod != "" {
+							cliSub = cliSub + " · " + cliMod
+						}
 					}
 				}
+				renderItem(railItem{
+					tab:       DetailPaneCLIBridge,
+					title:     v050Label(lang, "rail_cli_bridge"),
+					accessLbl: v050Label(lang, "rail_cli_bridge"),
+					subtext:   cliSub,
+					badge:     cliBadge,
+					badgeTone: cliTone,
+				})
 			}
-			renderItem(railItem{
-				tab:       DetailPaneCLIBridge,
-				title:     v050Label(lang, "rail_cli_bridge"),
-				accessLbl: v050Label(lang, "rail_cli_bridge"),
-				subtext:   cliSub,
-				badge:     cliBadge,
-				badgeTone: cliTone,
-			})
-		}
+		})
 
 		railSectionHeader(v050Label(lang, "sec_engine_keys"))
-		renderItem(railItem{
-			tab:       ModelsSubLocalEngine,
-			title:     v050Label(lang, "rail_local_engine"),
-			accessLbl: v050Label(lang, "rail_local_engine"),
-			subtext:   locSub,
-			badge:     locBadge,
-			badgeTone: locTone,
-		})
-		keyBadgeTone := "muted"
-		if savedCnt > 0 {
-			keyBadgeTone = "ok"
-		}
-		renderItem(railItem{
-			tab:       ModelsSubKeys,
-			title:     v050Label(lang, "rail_key_vault"),
-			accessLbl: modelsV042Label(lang, "tab_keys"),
-			subtext:   v050Label(lang, "rail_key_vault_sub"),
-			badge:     fmt.Sprintf(v050Label(lang, "key_count_fmt"), savedCnt),
-			badgeTone: keyBadgeTone,
+		railGroup(func() {
+			renderItem(railItem{
+				tab:       ModelsSubLocalEngine,
+				title:     v050Label(lang, "rail_local_engine"),
+				accessLbl: v050Label(lang, "rail_local_engine"),
+				subtext:   locSub,
+				badge:     locBadge,
+				badgeTone: locTone,
+			})
+			keyBadgeTone := "muted"
+			if savedCnt > 0 {
+				keyBadgeTone = "ok"
+			}
+			renderItem(railItem{
+				tab:       ModelsSubKeys,
+				title:     v050Label(lang, "rail_key_vault"),
+				accessLbl: modelsV042Label(lang, "tab_keys"),
+				subtext:   fmt.Sprintf(v050Label(lang, "key_count_fmt"), savedCnt),
+				badge:     fmt.Sprintf(v050Label(lang, "key_count_fmt"), savedCnt),
+				badgeTone: keyBadgeTone,
+			})
 		})
 	})
 }
@@ -1847,8 +1866,21 @@ func renderTinyBadge(text, tone string) {
 		s.BorderColor(bd),
 		s.NoShrink(true),
 	).Children(func() {
-		ui.Text(text).Style(s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextColor(fg), s.NoWrap(true))
+		ui.Text(text).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(fg), s.NoWrap(true))
 	})
+}
+
+// primaryModelReady reports whether the primary model can start a session with a real AI provider
+// (key present, or local loopback endpoint). Offline practice (ProviderMock) is never ready.
+func primaryModelReady(st *SettingsState) bool {
+	prov := config.ProviderID(signalStr(st.Provider))
+	if prov == config.ProviderMock {
+		return false
+	}
+	if prov == config.ProviderCustom && config.IsLoopbackEndpoint(signalStr(st.CustomBaseURL)) {
+		return true
+	}
+	return st.effectivePrimaryKeyStatus().HasKey()
 }
 
 func primaryActiveModelSummary(st *SettingsState, c Copy) string {
@@ -1895,14 +1927,18 @@ func decisionActiveModelSummary(st *SettingsState) string {
 // Detail Pane 1: Primary Model (REQUIRED)
 // ============================================================================
 func renderPrimaryDetailPane(ctx *ui.Context, state *SettingsState, lang Language, c Copy) {
-	ui.Column().Style(styleCard, s.Padding(s.Pad(10, 14)), s.Gap(6)).Children(func() {
+	ui.Column().Style(styleCard, s.Padding(s.Pad(14, 16)), s.Gap(9)).Children(func() {
 		// Header with explicit REQUIRED badge
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 			ui.Text(v050Label(lang, "rail_primary")).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary))
-			renderTinyBadge(v050Label(lang, "badge_required"), "required")
+			reqTone := "required"
+			if primaryModelReady(state) {
+				reqTone = "muted"
+			}
+			renderTinyBadge(v050Label(lang, "badge_required"), reqTone)
 			ui.Spacer()
 		})
-		ui.Text(v050Label(lang, "primary_desc")).Style(s.FontSize(11.5), s.TextColor(tokInkMuted))
+		ui.Text(v050Label(lang, "primary_desc")).Style(s.FontSize(12), s.TextColor(tokInkMuted))
 
 		// Unified Tier-1 Provider Selector Row (first-class Local Engine + consistent chip heights)
 		activeProv := config.ProviderID(signalStr(state.Provider))
@@ -2138,14 +2174,14 @@ func renderPrimaryDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 				ui.Row().Style(stylePrimaryPillBtn, s.NoShrink(true)).Label(v050Label(lang, "beginner_try_free_cloud")).OnClick(func() {
 					state.ApplyProfilePreset(config.ProfileFreeCloud)
 				}).Children(func() {
-					ui.Text(v050Label(lang, "beginner_try_free_cloud")).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+					ui.Text(v050Label(lang, "beginner_try_free_cloud")).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
 				})
 				ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(v050Label(lang, "beginner_try_local")).OnClick(func() {
 					if state.ModelsSub != nil {
 						state.ModelsSub.Set(ModelsSubLocalEngine)
 					}
 				}).Children(func() {
-					ui.Text(v050Label(lang, "beginner_try_local")).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(tokAccent), s.NoWrap(true))
+					ui.Text(v050Label(lang, "beginner_try_local")).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(tokAccent), s.NoWrap(true))
 				})
 			})
 		}
@@ -2223,13 +2259,13 @@ func renderDecisionDetailPane(ctx *ui.Context, state *SettingsState, lang Langua
 				})
 			}
 		})
-		ui.Text(v050Label(lang, "decision_desc")).Style(s.FontSize(11.5), s.TextColor(tokInkMuted))
+		ui.Text(v050Label(lang, "decision_desc")).Style(s.FontSize(12), s.TextColor(tokInkMuted))
 
 		if !state.isCloudDecisionActive() {
 			renderGlacierDivider()
 			ui.Row().Style(s.Width(s.Fill), s.Padding(s.Pad(10, 12)), s.Radius(11), s.Background(tokSurfaceSubtle), s.BorderWidth(1), s.BorderColor(tokBorder), s.Gap(10), s.Align(s.Center)).Children(func() {
 				renderIconTile(iconShield, tokStatusOKBg, tokStatusOKFg)
-				ui.Text(modelsV042Label(lang, "role_decision_off")).Style(s.FontSize(12.5), s.TextColor(tokInkSecondary), s.Grow(1))
+				ui.Text(modelsV042Label(lang, "role_decision_off")).Style(s.FontSize(13), s.TextColor(tokInkSecondary), s.Grow(1))
 			})
 			return
 		}
@@ -2483,10 +2519,10 @@ func renderStrategyExplainCard(title, tag, desc string, selected bool, tagTone s
 	)
 	ui.Column().Style(st).Label(title).AccessSelected(selected).OnClick(onClick).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-			ui.Text(prefix+title).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary), s.Grow(1), s.MinWidth(0), s.NoWrap(true))
+			ui.Text(prefix+title).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary), s.Grow(1), s.MinWidth(0), s.NoWrap(true))
 			renderTinyBadge(tag, tagTone)
 		})
-		ui.Text(desc).Style(s.FontSize(11.5), s.TextColor(tokInkSecondary))
+		ui.Text(desc).Style(s.FontSize(12), s.TextColor(tokInkSecondary))
 	})
 }
 
@@ -2502,7 +2538,7 @@ func renderPlannerDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 			ui.Spacer()
 			ui.Switch(state.PlannerEnabled, "").Label(plannerRole)
 		})
-		ui.Text(v050Label(lang, "planner_desc")).Style(s.FontSize(11.5), s.TextColor(tokInkMuted))
+		ui.Text(v050Label(lang, "planner_desc")).Style(s.FontSize(12), s.TextColor(tokInkMuted))
 
 		if state.PlannerEnabled == nil || !state.PlannerEnabled.Get() {
 			renderGlacierDivider()
@@ -2520,9 +2556,16 @@ func renderPlannerDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 			renderPresetChipLabeled(v050Label(lang, "provider_local_engine"), plannerRole+" · "+v050Label(lang, "provider_local_engine"), isLocalPlanner, false, func() {
 				state.ApplyLocalEngineToRole("planner", state.LocalLLM.EffectiveMode())
 			})
-			for _, pr := range config.PlannerCloudPresets() {
+			const collapsedLimit = 4
+			hidden := 0
+			expanded := state.ShowMorePlannerPresets != nil && state.ShowMorePlannerPresets.Get()
+			for i, pr := range config.PlannerCloudPresets() {
 				p := pr
 				sel := !isLocalPlanner && strings.EqualFold(curURL, p.BaseURL) && strings.EqualFold(curMod, p.Model)
+				if !expanded && !sel && i >= collapsedLimit {
+					hidden++
+					continue
+				}
 				lbl := p.Label
 				if p.FreeTier {
 					lbl = p.Label + " · " + v050Label(lang, "badge_free")
@@ -2536,6 +2579,17 @@ func renderPlannerDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 						Model:    p.Model,
 					})
 				})
+			}
+			if state.ShowMorePlannerPresets != nil {
+				if hidden > 0 {
+					renderPresetChipStyled(fmt.Sprintf("%s (+%d)", v050Label(lang, "more_presets"), hidden), false, false, func() {
+						state.ShowMorePlannerPresets.Set(true)
+					})
+				} else if expanded {
+					renderPresetChipStyled(v050Label(lang, "less_presets"), false, false, func() {
+						state.ShowMorePlannerPresets.Set(false)
+					})
+				}
 			}
 		})
 
@@ -2603,7 +2657,7 @@ func renderGroundingDetailPane(ctx *ui.Context, state *SettingsState, lang Langu
 			ui.Spacer()
 			ui.Switch(state.V030.GroundingEnabled, "").Label(grdRole)
 		})
-		ui.Text(v050Label(lang, "grounding_desc")).Style(s.FontSize(11.5), s.TextColor(tokInkMuted))
+		ui.Text(v050Label(lang, "grounding_desc")).Style(s.FontSize(12), s.TextColor(tokInkMuted))
 
 		if !state.V030.GroundingEnabled.Get() {
 			renderGlacierDivider()
@@ -2709,7 +2763,7 @@ func renderSpeechDetailPane(ctx *ui.Context, state *SettingsState, lang Language
 			ui.Text(v050Label(lang, "rail_speech")).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary))
 			renderTinyBadge(v050Label(lang, "badge_optional"), "muted")
 		})
-		ui.Text(v050Label(lang, "speech_desc")).Style(s.FontSize(11.5), s.TextColor(tokInkMuted))
+		ui.Text(v050Label(lang, "speech_desc")).Style(s.FontSize(12), s.TextColor(tokInkMuted))
 
 		renderGlacierDivider()
 
@@ -3029,7 +3083,7 @@ func renderCLIBridgeDetailPane(ctx *ui.Context, state *SettingsState, lang Langu
 			}
 		})
 
-		ui.Text(v050Label(lang, "cli_bridge_desc")).Style(s.FontSize(11.5), s.TextColor(tokInkMuted))
+		ui.Text(v050Label(lang, "cli_bridge_desc")).Style(s.FontSize(12), s.TextColor(tokInkMuted))
 
 		renderGlacierDivider()
 
@@ -3075,7 +3129,7 @@ func renderCLIBridgeDetailPane(ctx *ui.Context, state *SettingsState, lang Langu
 						statusLbl = v050Label(lang, "cli_bridge_installed")
 						statusCol = tokAccentInk
 					}
-					ui.Text(statusLbl).Style(s.FontSize(11.5), s.TextColor(statusCol), s.SingleLine(true))
+					ui.Text(statusLbl).Style(s.FontSize(12), s.TextColor(statusCol), s.SingleLine(true))
 				})
 				if isActive {
 					ui.Icon(iconCheck).Style(s.Width(15), s.Height(15), s.TextColor(tokAccent), s.NoShrink(true))
@@ -3165,7 +3219,7 @@ func renderCLIBridgeDetailPane(ctx *ui.Context, state *SettingsState, lang Langu
 						if agent.Installed || agent.ReadOnlyVerified {
 							ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(tokStatusOKFg), s.NoShrink(true))
 						}
-						ui.Text(agent.DisplayName).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
+						ui.Text(agent.DisplayName).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
 					})
 				}
 			})
@@ -3176,7 +3230,7 @@ func renderCLIBridgeDetailPane(ctx *ui.Context, state *SettingsState, lang Langu
 			renderGlacierDivider()
 			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 				if isPendingView {
-					ui.Text(v071Label(lang, "cli_bridge_pending_hint")).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(tokStatusWarnFg))
+					ui.Text(v071Label(lang, "cli_bridge_pending_hint")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokStatusWarnFg))
 				}
 				ui.Text(v050Label(lang, "cli_bridge_model_label")).Style(styleBodyLabel)
 				ui.Text(v050Label(lang, "cli_bridge_model_hint")).Style(styleMutedCaption)
@@ -3233,7 +3287,7 @@ func renderCLIBridgeDetailPane(ctx *ui.Context, state *SettingsState, lang Langu
 					})
 				})
 				if modelErr != nil {
-					ui.Text(v050Label(lang, "cli_bridge_model_invalid")).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(tokStatusDangerFg))
+					ui.Text(v050Label(lang, "cli_bridge_model_invalid")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokStatusDangerFg))
 				}
 			})
 		}
@@ -3616,7 +3670,7 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 						port := sec.Port
 						ctxSize := sec.ContextSize
 						go func() {
-							reqCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+							reqCtx, cancel := context.WithTimeout(context.Background(), 130*time.Second)
 							defer cancel()
 							next, err := sec.OnStartEngine(reqCtx, modelID, customGGUF, customMM, accel, port, ctxSize)
 							post(func() {
@@ -3660,8 +3714,8 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 					s.BorderColor(tokBorder),
 					s.Gap(4),
 				).Children(func() {
-					ui.Text(storeLabel(lang, "local_store_guide_title")).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(tokAccentInk))
-					ui.Text(storeLabel(lang, "local_store_guide_desc")).Style(s.FontSize(11.5), s.TextColor(tokInkSecondary))
+					ui.Text(storeLabel(lang, "local_store_guide_title")).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(tokAccentInk))
+					ui.Text(storeLabel(lang, "local_store_guide_desc")).Style(s.FontSize(12), s.TextColor(tokInkSecondary))
 				})
 			} else if !config.HasCuratedLlamaRuntime(runtime.GOOS, runtime.GOARCH) && !snap.RuntimeInstalled {
 				ui.Text(v050Label(lang, "local_intel_mac_hint")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokStatusWarnFg))
@@ -3721,14 +3775,14 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
 						ui.Text(sp.DisplayName).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary), s.NoWrap(true))
 						ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-							ui.Text(sp.SizeGB+" · "+sp.License).Style(s.FontSize(11), s.TextColor(tokInkMuted), s.NoWrap(true))
+							ui.Text(sp.SizeGB+" · "+sp.License).Style(s.FontSize(12), s.TextColor(tokInkMuted), s.NoWrap(true))
 							if isDownloaded {
 								renderTinyBadge(v050Label(lang, "local_downloaded"), "ok")
 							} else if isDownloading {
 								renderTinyBadge(fmt.Sprintf("%d%%", snap.DownloadPercent), "warn")
 							}
 						})
-						ui.Text(summary).Style(s.FontSize(11.5), s.TextColor(tokInkSecondary))
+						ui.Text(summary).Style(s.FontSize(12), s.TextColor(tokInkSecondary))
 					})
 					if isDownloading && sec.OnCancelDownload != nil {
 						ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_cancel_btn")).OnClick(func() {
@@ -3827,7 +3881,7 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 						sec.ShowAdvanced.Set(!advOpen)
 					}
 				}).Children(func() {
-					ui.Text(prefix+advLbl).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(tokInkMuted))
+					ui.Text(prefix+advLbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkMuted))
 				})
 			})
 			if advOpen {
@@ -4025,7 +4079,7 @@ func renderRoleKeyBlock(ctx *ui.Context, state *SettingsState, lang Language, c 
 		// Clean compact single-row strip for local loopback endpoints (no useless password input or repeated notices).
 		if opt.loopbackNoKey {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Text("✓ "+v050Label(lang, "local_no_key_needed")).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(tokInkSecondary), s.Grow(1), s.MinWidth(0))
+				ui.Text("✓ "+v050Label(lang, "local_no_key_needed")).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(tokInkSecondary), s.Grow(1), s.MinWidth(0))
 				if opt.onTestConn != nil {
 					ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(opt.testBtnLabel).Disabled(func() bool {
 						return opt.testingSig != nil && opt.testingSig.Get()
@@ -4202,7 +4256,7 @@ func renderPresetChipLabeled(text, accessLabel string, selected bool, freeTier b
 		if selected {
 			wt = s.Semibold
 		}
-		ui.Text(text).Style(s.FontSize(11), s.FontWeight(wt), s.TextColor(fg), s.NoWrap(true))
+		ui.Text(text).Style(s.FontSize(12), s.FontWeight(wt), s.TextColor(fg), s.NoWrap(true))
 	})
 }
 

@@ -1,7 +1,21 @@
 # Changelog
 
 All notable changes to **Dive Makeup** are documented in this file.
-All Dive Makeup releases (including `v0.7.8`–`v0.7.12`, retroactively re-licensed by the copyright holder) are licensed under **Apache-2.0**.
+All Dive Makeup releases (including `v0.7.8`–`v0.7.13`, retroactively re-licensed by the copyright holder) are licensed under **Apache-2.0**.
+
+## [v0.7.13] — 2026-12-22
+
+### First-Run UX, Models & Keys, Replay & Language Polish
+- **Direct-install `AI Auto` preselection with honest copy**: Welcome onboarding preselects **"Do it for me"** (`HelpModeOperate`, placed on the left primary card) on direct installs while App Store builds remain read-only (`HelpModeGuide`). Clicking **"Just show me"** switches cleanly to read-only and hides Accessibility / Input Monitoring rows. `ExecCardDesc` across all 8 locales honestly states that direct installs start in `AI Auto` mode.
+- **Friendly "No AI connected" guard in both Read-Only & `AI Auto` modes**: `submitActivePromptWithOrigin` checks `aiNotConnected()` before dispatching controlled execution, so a fresh install with unconfigured `ProviderMock` (no Planner, no CLI Bridge) shows the **"No AI connected"** (`Connect AI` / `Open practice`) card instead of silently failing or answering with canned practice text.
+- **De-jargoned Models & Keys, Replay & General settings**: Adds an explicit right-aligned `Required` / `必填` warning badge on the primary model rail row when unconfigured, separates `ShowMorePlannerPresets` from `ShowMoreCustomPresets`, ships the 2-pane clickable Replay timeline and single-row language selector, and fixes the stale-closure bug in the General language dropdown (`system` -> `zh-CN` -> `system` when the OS locale is already Chinese).
+- **Accurate Safety, Access & Corrupt-Config Recovery Notice**: Safety describes the mode actually in use, Access names every missing permission, and recovering a damaged `config.json` surfaces a localized non-blocking read-only protection banner across all 8 languages.
+
+### Safety, Privacy & Local Engine Hardening
+- **Fail-closed corrupt `config.json` recovery & non-security unknown-field tolerance**: Damaged configs are quarantined and replaced with a read-only (`standard` approval tier) config; the running broker keeps its current mode if the file disappears. Non-security unknown fields are tolerated safely for forward compatibility while inline secrets and invalid security fields remain strictly rejected.
+- **Physical SQLite & WAL erase on data clear**: Clearing history, notes, memory, or logs removes text from `dive.db` and its WAL (including residual bytes from earlier versions) via `VACUUM` / checkpointing with `PRAGMA secure_delete = ON` on every connection.
+- **Cross-platform `llama.cpp` Lite packaging & resilient local startup**: Linux and macOS extraction materializes multi-hop archive symlinks (such as `libllama.so.1`) as regular files, performs in-place SONAME repair and `--version` self-heal for already-downloaded engines, adds HTTP `Range` resumable downloads and disk-space preflight checks (with localized `local_disk_full` errors across all 8 locales), and extends local engine startup timeout to `120s` (UI request timeout `130s`).
+- **Classic Planner retry, `webTaint` reset & CI SHA pinning**: Adds transient retry support via `Fallback.MaxRetries` in the Classic planner, resets per-task `RoleLauncher` `webTaint` while preserving single-window lock enforcement, and pins native `node24` GitHub Actions workflows to full 40-char commit SHAs.
 
 ## [v0.7.12] — 2026-12-22
 

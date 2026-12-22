@@ -750,10 +750,11 @@ func (b *SafetyBroker) IsReadOnlyLocked() bool {
 	return b.readOnlyLocked.Load()
 }
 
-// SetApprovalTier updates the active approval tier (rejecting forbidden "never" tier fail-closed
-// and rejecting updates while draining), clears any read-only lock, and bumps policyRevision so
-// pending or in-flight verifications cannot bypass the updated policy.
-func (b *SafetyBroker) SetApprovalTier(tier ApprovalTier) error {
+// SetPolicyState atomically updates the approval tier, conservative mode, and read-only lock
+// under a single lock acquisition so locking to read_only + standard never transiently unlocks
+// write execution, then bumps policyRevision so pending or in-flight verifications cannot bypass
+// the updated policy.
+func (b *SafetyBroker) SetPolicyState(tier ApprovalTier, readOnlyLocked bool) error {
 	if b.draining.Load() {
 		return ErrBrokerDraining
 	}
@@ -770,26 +771,38 @@ func (b *SafetyBroker) SetApprovalTier(tier ApprovalTier) error {
 		return err
 	}
 	b.conservativeMode.Store(tier != ApprovalTierRelaxedSafe && tier != ApprovalTierFullAuto)
-	b.readOnlyLocked.Store(false)
+	b.readOnlyLocked.Store(readOnlyLocked)
 	b.mu.Unlock()
 	b.BumpPolicyRevision()
 	return nil
 }
 
-// ResetApprovalPolicyOnModelSwitch restores standard approval tier whenever the model changes.
-func (b *SafetyBroker) ResetApprovalPolicyOnModelSwitch() {
-	b.mu.Lock()
-	if b.approvalPolicy != nil {
-		b.approvalPolicy.ResetOnModelSwitch()
-	}
-	b.conservativeMode.Store(true)
-	b.mu.Unlock()
-	b.BumpPolicyRevision()
+// SetApprovalTier updates the active approval tier (rejecting forbidden "never" tier fail-closed
+// and rejecting updates while draining), clears any read-only lock, and bumps policyRevision so
+// pending or in-flight verifications cannot bypass the updated policy.
+func (b *SafetyBroker) SetApprovalTier(tier ApprovalTier) error {
+	return b.SetPolicyState(tier, false)
 }
 
-// ResetWebTaint clears session web taint, repeat-click history, interrupted-typing guards,
-// and single-window lock on explicit fresh user session reset.
-func (b *SafetyBroker) ResetWebTaint() {
+// ResetHumanSessionTaint clears only web taint for a human session reset when no RoleMCP
+// principal actively holds the write lease. It never clears retryGuard (textInterrupts),
+// recentClicks, or windowLock.
+func (b *SafetyBroker) ResetHumanSessionTaint() bool {
+	b.mu.Lock()
+	if b.writeOwnerID != "" && b.writeOwnerRole == domain.RoleMCP {
+		b.mu.Unlock()
+		return false
+	}
+	if b.webTaint != nil {
+		b.webTaint.Reset()
+	}
+	b.mu.Unlock()
+	return true
+}
+
+// ResetTransientSessionGuards clears session web taint, repeat-click history, and
+// interrupted-typing guards on explicit RoleLauncher session reset WITHOUT clearing windowLock.
+func (b *SafetyBroker) ResetTransientSessionGuards() {
 	if b.webTaint != nil {
 		b.webTaint.Reset()
 	}
@@ -798,6 +811,14 @@ func (b *SafetyBroker) ResetWebTaint() {
 	}
 	b.mu.Lock()
 	b.recentClicks = nil
+	b.mu.Unlock()
+}
+
+// ResetWebTaint clears session web taint, repeat-click history, interrupted-typing guards,
+// and single-window lock on explicit fresh user session reset.
+func (b *SafetyBroker) ResetWebTaint() {
+	b.ResetTransientSessionGuards()
+	b.mu.Lock()
 	b.windowLock = LockedWindowScope{}
 	b.mu.Unlock()
 }

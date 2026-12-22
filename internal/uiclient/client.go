@@ -424,6 +424,11 @@ func (lc *LauncherClient) LocalLLMCancelDownload(ctx context.Context) (LocalLLMS
 
 // LocalLLMStart requests dive-launcher to launch the managed loopback-only llama-server process.
 func (lc *LauncherClient) LocalLLMStart(ctx context.Context, modelID, customGGUF, customMMProj, accelerator string, port, contextSize int) (LocalLLMStatus, error) {
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 130*time.Second)
+		defer cancel()
+	}
 	st, err := lc.sendIntent(ctx, ipc.UserIntentRequest{
 		Action:           "local_llm_start",
 		ModelID:          strings.TrimSpace(modelID),

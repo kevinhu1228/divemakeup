@@ -227,6 +227,8 @@ echo '{"TaskID":"task-stub","Status":"completed","StepsRun":2,"Summary":"Done st
 			case ipc.MsgEmergencyStop:
 				stopCalls.Add(1)
 				return ipc.EmergencyStopResponse{OldEpoch: 1, NewEpoch: 2}, nil
+			case ipc.MsgResetSessionTaint:
+				return map[string]any{"ok": true}, nil
 			default:
 				return nil, ipc.ErrForbiddenRole
 			}
@@ -615,6 +617,8 @@ func TestOrchestratorApprovalTierOpenSettingsAndStatusTicket(t *testing.T) {
 				tPath := filepath.Join(rtDir, "ui-read.ticket")
 				_ = os.WriteFile(tPath, []byte("{}"), 0o600)
 				return ipc.ProvisionPeerResponse{PrincipalID: "ui-read-1", TicketPath: tPath}, nil
+			case ipc.MsgResetSessionTaint:
+				return map[string]any{"ok": true}, nil
 			default:
 				return nil, ipc.ErrForbiddenRole
 			}

@@ -97,7 +97,12 @@ MIN_NODE24_MAJORS = {
 }
 
 # Explicit allowlist for SHA-pinned external actions verified to run native node24.
-APPROVED_SHAS = {}
+APPROVED_SHAS = {
+    "actions/checkout": {"3d3c42e5aac5ba805825da76410c181273ba90b1"},
+    "actions/setup-go": {"d8cbb8045d7f43706b9177cceb36c1f91a6644d5"},
+    "actions/upload-artifact": {"cf430e030ddbb5b0abf93d22962f4752f3646cd9"},
+    "actions/download-artifact": {"9000827ccba6bdab643e8b6fd33ac0654aef8333"},
+}
 
 VERSION_TAG_RE = re.compile(r"^v([0-9]+)(?:\.[0-9]+)*$")
 
@@ -273,6 +278,10 @@ jobs:
       - uses: actions/upload-artifact@v7.0.1
       - uses: actions/upload-artifact/merge@v7
       - uses: actions/download-artifact@v08
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
       - uses: ./good-node24
       - uses: ./good-composite
       - name: Shell script containing misleading uses line
@@ -293,6 +302,7 @@ jobs:
             ("unversioned", "jobs:\n  b:\n    steps:\n      - uses: actions/checkout\n"),
             ("branch-ref", "jobs:\n  b:\n    steps:\n      - uses: actions/checkout@main\n"),
             ("unapproved-sha", "jobs:\n  b:\n    steps:\n      - uses: actions/checkout@deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n"),
+            ("cross-repo-approved-sha", "jobs:\n  b:\n    steps:\n      - uses: actions/checkout@d8cbb8045d7f43706b9177cceb36c1f91a6644d5\n"),
             ("reusable-old-major", "jobs:\n  b:\n    uses: actions/checkout@v4\n"),
             ("local-node20", "jobs:\n  b:\n    steps:\n      - uses: ./bad-node20\n"),
             ("local-node16", "jobs:\n  b:\n    steps:\n      - uses: ./bad-node16\n"),

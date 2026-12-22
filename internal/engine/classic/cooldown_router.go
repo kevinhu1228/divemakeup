@@ -6,14 +6,18 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	defaultCooldownBase = 30 * time.Second
-	maxCooldownCap      = 5 * time.Minute
+	defaultCooldownBase     = 30 * time.Second
+	maxCooldownCap          = 5 * time.Minute
+	defaultRetryBaseBackoff = 400 * time.Millisecond
+	maxRetryAfterCap        = 5 * time.Second
+	maxPlannerRetriesCap    = 5
 )
 
 // PlannerHTTPError records an upstream HTTP status code without ever embedding secrets
@@ -21,10 +25,64 @@ const (
 type PlannerHTTPError struct {
 	Provider   string
 	StatusCode int
+	RetryAfter time.Duration
 }
 
 func (e *PlannerHTTPError) Error() string {
 	return fmt.Sprintf("classic %s: HTTP %d", e.Provider, e.StatusCode)
+}
+
+func parseRetryAfterHeader(h http.Header) time.Duration {
+	if h == nil {
+		return 0
+	}
+	raw := strings.TrimSpace(h.Get("Retry-After"))
+	if raw == "" {
+		return 0
+	}
+	secs, err := strconv.Atoi(raw)
+	if err != nil || secs <= 0 {
+		return 0
+	}
+	d := time.Duration(secs) * time.Second
+	if d > maxRetryAfterCap {
+		return maxRetryAfterCap
+	}
+	return d
+}
+
+func defaultSleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func computeRetryBackoff(attempt int, err error) time.Duration {
+	delay := defaultRetryBaseBackoff
+	for i := 0; i < attempt; i++ {
+		if delay >= maxRetryAfterCap/2 {
+			delay = maxRetryAfterCap
+			break
+		}
+		delay *= 2
+	}
+	delay += time.Duration(time.Now().UnixNano()%100) * time.Millisecond
+	var httpErr *PlannerHTTPError
+	if errors.As(err, &httpErr) && httpErr.RetryAfter > delay {
+		delay = httpErr.RetryAfter
+	}
+	if delay > maxRetryAfterCap {
+		delay = maxRetryAfterCap
+	}
+	return delay
 }
 
 // IsTransientPlannerError reports whether err is a transient LLM transport/availability failure
@@ -173,19 +231,23 @@ type PlannerRoute struct {
 
 // CooldownRouterConfig configures a multi-model transient-error fallback router.
 type CooldownRouterConfig struct {
-	Primary   PlannerRoute
-	Fallbacks []PlannerRoute
-	Cooldown  time.Duration // Defaults to 30s (e.g. from FallbackConfig.CooldownSeconds).
-	Registry  *CooldownRegistry
-	Now       func() time.Time
+	Primary    PlannerRoute
+	Fallbacks  []PlannerRoute
+	Cooldown   time.Duration // Defaults to 30s (e.g. from FallbackConfig.CooldownSeconds).
+	MaxRetries int           // Per-route transient error retries (clamped to [0, 5]).
+	Sleep      func(context.Context, time.Duration) error
+	Registry   *CooldownRegistry
+	Now        func() time.Time
 }
 
 // CooldownRouter routes Plan calls across primary and fallback planners strictly on transient
 // LLM errors (429/502/503/504/529/timeout). It NEVER retries 401/403 auth failures and NEVER
 // sits in front of desktop ActionProposer execution.
 type CooldownRouter struct {
-	routes   []PlannerRoute
-	registry *CooldownRegistry
+	routes     []PlannerRoute
+	registry   *CooldownRegistry
+	maxRetries int
+	sleep      func(context.Context, time.Duration) error
 }
 
 // NewCooldownRouter constructs a validated CooldownRouter.
@@ -211,9 +273,22 @@ func NewCooldownRouter(cfg CooldownRouterConfig) (*CooldownRouter, error) {
 	if reg == nil {
 		reg = NewCooldownRegistry(cfg.Cooldown, cfg.Now)
 	}
+	maxRetries := cfg.MaxRetries
+	if maxRetries < 0 {
+		maxRetries = 0
+	}
+	if maxRetries > maxPlannerRetriesCap {
+		maxRetries = maxPlannerRetriesCap
+	}
+	sleepFn := cfg.Sleep
+	if sleepFn == nil {
+		sleepFn = defaultSleepWithContext
+	}
 	return &CooldownRouter{
-		routes:   routes,
-		registry: reg,
+		routes:     routes,
+		registry:   reg,
+		maxRetries: maxRetries,
+		sleep:      sleepFn,
 	}, nil
 }
 
@@ -248,17 +323,27 @@ func (r *CooldownRouter) Plan(ctx context.Context, req PlanRequest) (PlanDecisio
 			continue
 		}
 		tried++
-		dec, err := rt.Planner.Plan(ctx, req)
-		if err == nil {
-			r.registry.RecordSuccess(rt.Key)
-			return dec, nil
-		}
-		// Never fall back when caller context was cancelled or when the error is non-transient (e.g. 401/403).
-		if ctx.Err() != nil || !IsTransientPlannerError(err) {
-			return PlanDecision{}, err
+		var routeErr error
+		for attempt := 0; attempt <= r.maxRetries; attempt++ {
+			dec, err := rt.Planner.Plan(ctx, req)
+			if err == nil {
+				r.registry.RecordSuccess(rt.Key)
+				return dec, nil
+			}
+			// Never retry or fall back when caller context was cancelled or when the error is non-transient (e.g. 401/403).
+			if ctx.Err() != nil || !IsTransientPlannerError(err) {
+				return PlanDecision{}, err
+			}
+			routeErr = err
+			if attempt < r.maxRetries {
+				delay := computeRetryBackoff(attempt, err)
+				if serr := r.sleep(ctx, delay); serr != nil {
+					return PlanDecision{}, serr
+				}
+			}
 		}
 		r.registry.RecordFailure(rt.Key)
-		lastErr = err
+		lastErr = routeErr
 	}
 
 	if tried == 0 {

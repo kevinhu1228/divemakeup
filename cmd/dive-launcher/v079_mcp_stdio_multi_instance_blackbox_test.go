@@ -369,8 +369,8 @@ func verifyMCPStdioRoundTrip(stdin io.Writer, stdout io.Reader, instanceID int) 
 	resObj, _ := initResp["result"].(map[string]any)
 	srvInfo, _ := resObj["serverInfo"].(map[string]any)
 	gotVer, _ := srvInfo["version"].(string)
-	if gotVer != "0.7.12" {
-		return fmt.Errorf("instance %d expected serverInfo.version=0.7.12, got %q (resp=%v)", instanceID, gotVer, initResp)
+	if gotVer != "0.7.13" {
+		return fmt.Errorf("instance %d expected serverInfo.version=0.7.13, got %q (resp=%v)", instanceID, gotVer, initResp)
 	}
 
 	if err := sendLine(`{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`); err != nil {

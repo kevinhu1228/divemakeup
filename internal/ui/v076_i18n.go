@@ -52,7 +52,7 @@ var v076Catalog = map[Language]v076Copy{
 		ModeBadgeReadOnly: "只读",
 
 		ExecCardTitle:        "操作模式与安全审批",
-		ExecCardDesc:         "直发版默认以 AI 自动操作模式启动，常规步骤顺畅执行，敏感操作仍严格触发安全底线。",
+		ExecCardDesc:         "选择 AI 能做到哪一步。直装版默认开启 AI 自动操作，随时可以切换为每次询问或只读。",
 		ExecModeLabel:        "启动与运行模式",
 		ExecModeAuto:         "AI 自动操作",
 		ExecModeAutoDesc:     "常规点击与输入免确认，敏感动作仍触发审批",
@@ -89,7 +89,7 @@ var v076Catalog = map[Language]v076Copy{
 		ModeBadgeReadOnly: "Read-Only",
 
 		ExecCardTitle:        "Execution Mode & Safety",
-		ExecCardDesc:         "Direct builds launch into AI Auto mode so routine steps run smoothly while hard safety floors stay active.",
+		ExecCardDesc:         "Choose how far the AI may go. Direct installs start in AI Auto mode; change it anytime.",
 		ExecModeLabel:        "Operating Mode",
 		ExecModeAuto:         "AI Auto-Operate",
 		ExecModeAutoDesc:     "Normal clicks & typing run automatically; sensitive actions still ask",
@@ -126,7 +126,7 @@ var v076Catalog = map[Language]v076Copy{
 		ModeBadgeReadOnly: "唯讀",
 
 		ExecCardTitle:        "操作模式與安全審批",
-		ExecCardDesc:         "直發版預設以 AI 自動操作模式啟動，一般步驟流暢執行，敏感操作仍嚴格觸發安全底線。",
+		ExecCardDesc:         "選擇 AI 能做到哪一步。直裝版預設開啟 AI 自動操作，隨時可以切換為每次詢問或唯讀。",
 		ExecModeLabel:        "啟動與執行模式",
 		ExecModeAuto:         "AI 自動操作",
 		ExecModeAutoDesc:     "一般點擊與輸入免確認，敏感動作仍觸發審批",
@@ -163,7 +163,7 @@ var v076Catalog = map[Language]v076Copy{
 		ModeBadgeReadOnly: "読取専用",
 
 		ExecCardTitle:        "操作モードと安全承認",
-		ExecCardDesc:         "直接配布版は AI 自動操作モードで起動し、通常の操作は自動実行しつつ厳格な安全ガードを維持します。",
+		ExecCardDesc:         "AI に任せる範囲を選びます。直接インストール版は AI 自動操作で始まり、いつでも確認ありや読み取り専用に変更できます。",
 		ExecModeLabel:        "起動・実行モード",
 		ExecModeAuto:         "AI 自動操作",
 		ExecModeAutoDesc:     "通常のクリックや入力は自動実行し、機密操作のみ承認を求めます",
@@ -200,7 +200,7 @@ var v076Catalog = map[Language]v076Copy{
 		ModeBadgeReadOnly: "Nur Lesen",
 
 		ExecCardTitle:        "Ausführungsmodus & Sicherheit",
-		ExecCardDesc:         "Direkt-Builds starten im KI-Auto-Modus für reibungslose Routineschritte bei aktivem Sicherheitsnetz.",
+		ExecCardDesc:         "Lege fest, wie weit die KI gehen darf. Direkte Installationen starten im KI-Auto-Modus; jederzeit änderbar.",
 		ExecModeLabel:        "Betriebsmodus",
 		ExecModeAuto:         "KI-Automatik",
 		ExecModeAutoDesc:     "Normale Klicks & Eingaben laufen automatisch; sensible Aktionen fragen nach",
@@ -237,7 +237,7 @@ var v076Catalog = map[Language]v076Copy{
 		ModeBadgeReadOnly: "읽기 전용",
 
 		ExecCardTitle:        "작업 모드 및 안전 승인",
-		ExecCardDesc:         "직접 배포판은 AI 자동 모드로 시작하며, 일반 작업은 원활히 실행하고 핵심 안전선은 항상 유지합니다.",
+		ExecCardDesc:         "AI가 어디까지 할 수 있는지 선택하세요. 직접 설치 버전은 AI 자동 조작으로 시작하며 언제든 바꿀 수 있습니다.",
 		ExecModeLabel:        "실행 모드",
 		ExecModeAuto:         "AI 자동 조작",
 		ExecModeAutoDesc:     "일반 클릭과 입력은 자동 실행하며, 민감한 작업은 승인을 요청합니다",
@@ -274,7 +274,7 @@ var v076Catalog = map[Language]v076Copy{
 		ModeBadgeReadOnly: "Solo lectura",
 
 		ExecCardTitle:        "Modo de ejecución y seguridad",
-		ExecCardDesc:         "Las compilaciones directas inician en modo IA Auto para agilizar tareas rutinarias manteniendo activas las salvaguardas críticas.",
+		ExecCardDesc:         "Elige hasta dónde puede llegar la IA. Las instalaciones directas empiezan en modo IA Auto; cámbialo cuando quieras.",
 		ExecModeLabel:        "Modo operativo",
 		ExecModeAuto:         "Auto-operación IA",
 		ExecModeAutoDesc:     "Los clics y escrituras normales se ejecutan solos; las acciones sensibles piden confirmación",
@@ -311,7 +311,7 @@ var v076Catalog = map[Language]v076Copy{
 		ModeBadgeReadOnly: "Lecture seule",
 
 		ExecCardTitle:        "Mode d'exécution et sécurité",
-		ExecCardDesc:         "Les versions directes démarrent en mode IA Auto pour fluidifier les actions courantes tout en maintenant les garde-fous stricts.",
+		ExecCardDesc:         "Choisissez jusqu'où l'IA peut aller. Les installations directes démarrent en mode IA Auto ; modifiable à tout moment.",
 		ExecModeLabel:        "Mode de fonctionnement",
 		ExecModeAuto:         "Auto-pilotage IA",
 		ExecModeAutoDesc:     "Clics et saisies courants automatiques ; les actions sensibles demandent validation",

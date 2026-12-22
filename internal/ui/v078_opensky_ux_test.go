@@ -422,7 +422,9 @@ func TestV078Opensky_UnifiedSummonOpensPromptAndCommitsOnSecondPress(t *testing.
 
 func TestV078Opensky_SettingsMouseTakeoverToggle(t *testing.T) {
 	langSig := mygoui.NewSignal(LangZH)
-	st := NewSettingsState(langSig, config.DefaultConfig(), false, nil)
+	cfg := config.DefaultConfig()
+	cfg.Execution.StartupMode = config.ExecutionModeAuto // The takeover row only matters when AI may act.
+	st := NewSettingsState(langSig, cfg, false, nil)
 	if st.MouseTakeoverMode.Get() != "coexist" {
 		t.Fatalf("expected default MouseTakeoverMode=coexist, got %q", st.MouseTakeoverMode.Get())
 	}

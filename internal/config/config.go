@@ -828,7 +828,8 @@ type Config struct {
 
 // DefaultConfig returns a safe-by-default configuration:
 // offline Mock provider until BYOK is configured, SharePinnedDisplay, PTT (hands-free off),
-// terminal protection enabled, bounded JPEG/cost defaults, and channel-appropriate execution defaults.
+// terminal protection enabled, bounded JPEG/cost defaults, and auto execution with relaxed_safe
+// approval policy (or read-only/standard when DisableControlledExecution is set, e.g. MAS).
 func DefaultConfig() Config {
 	execCfg := ExecutionConfig{
 		StartupMode:  ExecutionModeAuto,

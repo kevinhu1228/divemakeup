@@ -265,6 +265,9 @@ func TestV075_SubmitActivePromptExecModeLifecycleAndCancel(t *testing.T) {
 		t.Fatalf("NewStore: %v", err)
 	}
 	cfg := config.DefaultConfig()
+	cfg.Planner.Enabled = true
+	cfg.Planner.BaseURL = "http://127.0.0.1:11434/v1"
+	cfg.Planner.Model = "qwen2.5-vl"
 	cfg.Share.DefaultShareMode = domain.SharePinnedDisplay
 	cfg.Share.AuthorizedDisplayIDs = []string{"disp-main"}
 	if err := cfgStore.Save(cfg); err != nil {
@@ -441,6 +444,9 @@ func TestV075_StopTriggersEmergencyStopWithoutWaitingForCancel(t *testing.T) {
 		t.Fatalf("NewStore: %v", err)
 	}
 	cfg := config.DefaultConfig()
+	cfg.Planner.Enabled = true
+	cfg.Planner.BaseURL = "http://127.0.0.1:11434/v1"
+	cfg.Planner.Model = "qwen2.5-vl"
 	cfg.Share.DefaultShareMode = domain.SharePinnedDisplay
 	cfg.Share.AuthorizedDisplayIDs = []string{"disp-main"}
 	if err := cfgStore.Save(cfg); err != nil {
@@ -925,7 +931,8 @@ func TestV075_SandboxZeroInsetAndActiveLanguageProviderBuilder(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if res := core.GradeSandbox(tutor.SandboxFlyerAnnotateID, domain.Point{}); res.Passed {
-			// Verify SubmitActivePrompt also routes sandbox with zero inset.
+			// Verify SubmitActivePrompt also routes sandbox with zero inset while the practice window is open.
+			app.sandboxVisible.Store(true)
 			if _, err := app.SubmitActivePrompt(context.Background(), "check flyer again"); err != nil {
 				t.Fatalf("SubmitActivePrompt (sandbox): %v", err)
 			}
@@ -951,6 +958,9 @@ func newV075ExecTestApp(t *testing.T, shareCfg config.ShareConfig) (*DesktopApp,
 		t.Fatalf("NewStore: %v", err)
 	}
 	cfg := config.DefaultConfig()
+	cfg.Planner.Enabled = true
+	cfg.Planner.BaseURL = "http://127.0.0.1:11434/v1"
+	cfg.Planner.Model = "qwen2.5-vl"
 	cfg.Share = shareCfg
 	if err := cfgStore.Save(cfg); err != nil {
 		t.Fatalf("cfgStore.Save: %v", err)

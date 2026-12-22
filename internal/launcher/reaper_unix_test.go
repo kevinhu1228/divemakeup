@@ -165,6 +165,7 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
 	}
 
 	mgr := NewLocalLLMManager(t.TempDir(), cacheDir, nil, nil)
+	mgr.probeFn = func(context.Context, string) error { return nil }
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 

@@ -56,6 +56,7 @@ const (
 	MsgBrokerObserve        = "broker.observe"
 	MsgSetApprovalTier      = "broker.set_approval_tier"
 	MsgSetWindowLock        = "broker.set_window_lock"
+	MsgResetSessionTaint    = "broker.reset_session_taint"
 	MsgProvisionPeer        = "peer.provision"
 	MsgTaskList             = "task.list"
 	MsgTaskSteps            = "task.steps"
@@ -534,8 +535,8 @@ func roleAllowsMessage(role domain.PrincipalRole, msgType string) bool {
 	case MsgApprovalDecision, MsgApprovalSubscribe, MsgApprovalWindowBounds:
 		// ONLY the isolated minimal approval process may subscribe to challenges, report its window bounds, or submit approval decisions.
 		return role == domain.RoleApproval
-	case MsgProvisionPeer, MsgBrokerShutdown, MsgSetApprovalTier, MsgSetWindowLock:
-		// ONLY the verified parent launcher orchestrator may provision sibling peers, request graceful drain, switch approval tier, or toggle window lock.
+	case MsgProvisionPeer, MsgBrokerShutdown, MsgSetApprovalTier, MsgSetWindowLock, MsgResetSessionTaint:
+		// ONLY the verified parent launcher orchestrator may provision sibling peers, request graceful drain, switch approval tier, toggle window lock, or reset transient session web taint at a fresh human task boundary.
 		return role == domain.RoleLauncher
 	case MsgBrokerObserve:
 		// Read-only broker observation is permitted strictly for RoleMCP and RoleRuntime (never RoleUI, RoleApproval, or RoleSupervisor).

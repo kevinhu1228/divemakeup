@@ -759,6 +759,17 @@ func (d *Daemon) handleIPC(ctx context.Context, vp ipc.VerifiedPrincipal, msgTyp
 		}
 		return d.broker.SetWindowLock(ctx, req.Enabled)
 
+	case ipc.MsgResetSessionTaint:
+		if vp.Role != domain.RoleLauncher {
+			return nil, ipc.ErrForbiddenRole
+		}
+		reset := d.broker.ResetHumanSessionTaint()
+		return map[string]any{
+			"ok":    true,
+			"reset": reset,
+			"epoch": d.broker.epochs.Current(),
+		}, nil
+
 	case ipc.MsgBrokerObserve:
 		if vp.Role != domain.RoleMCP && vp.Role != domain.RoleRuntime {
 			return nil, ipc.ErrForbiddenRole

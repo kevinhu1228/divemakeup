@@ -563,6 +563,7 @@ func runClassicTask(
 		defer closePrimary()
 		planner = primaryPlanner
 
+		cooldown := time.Duration(persistedCfg.Fallback.CooldownSeconds) * time.Second
 		if fbResolved, ok := resolveClassicFallbackPlanner(persistedCfg, resolved, secReader); ok {
 			defer config.ZeroBytes(fbResolved.APIKey)
 			fbSendImage := shouldSendPlannerImages(persistedCfg, fbResolved, groundingMode)
@@ -571,7 +572,6 @@ func runClassicTask(
 				logger.Warn("init classic fallback planner failed; continuing with primary only", "err", fbErr)
 			} else {
 				defer closeFB()
-				cooldown := time.Duration(persistedCfg.Fallback.CooldownSeconds) * time.Second
 				router, rErr := classic.NewCooldownRouter(classic.CooldownRouterConfig{
 					Primary: classic.PlannerRoute{
 						Key:     classic.PlannerTargetKey{Endpoint: resolved.Endpoint, Model: resolved.Model},
@@ -583,7 +583,8 @@ func runClassicTask(
 							Planner: fbPlanner,
 						},
 					},
-					Cooldown: cooldown,
+					Cooldown:   cooldown,
+					MaxRetries: persistedCfg.Fallback.MaxRetries,
 				})
 				if rErr == nil {
 					planner = router
@@ -592,6 +593,17 @@ func runClassicTask(
 						plannerMaxImageBytes = persistedCfg.Planner.EffectiveMaxImageBytesPerTask()
 					}
 				}
+			}
+		} else if persistedCfg.Fallback.MaxRetries > 0 {
+			if router, rErr := classic.NewCooldownRouter(classic.CooldownRouterConfig{
+				Primary: classic.PlannerRoute{
+					Key:     classic.PlannerTargetKey{Endpoint: resolved.Endpoint, Model: resolved.Model},
+					Planner: primaryPlanner,
+				},
+				Cooldown:   cooldown,
+				MaxRetries: persistedCfg.Fallback.MaxRetries,
+			}); rErr == nil {
+				planner = router
 			}
 		}
 	}
