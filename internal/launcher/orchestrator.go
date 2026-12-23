@@ -2377,6 +2377,9 @@ func (o *Orchestrator) runExecTaskAsync(
 			o.lastExecTask.detail = sanitizeLauncherText(detail, 512)
 			o.lastExecTask.updatedAtUnixMs = time.Now().UTC().UnixMilli()
 		}
+		if o.activeExecJob == job {
+			o.activeExecJob = nil
+		}
 		o.mu.Unlock()
 	}
 
