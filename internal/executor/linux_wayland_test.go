@@ -358,3 +358,207 @@ func TestParseX11Display(t *testing.T) {
 		t.Fatalf("unexpected tcp parse: %s %s %s %v", netw, addr, num, err)
 	}
 }
+
+func startFakeWaylandServerXdg125(t *testing.T) *fakeWaylandServer {
+	t.Helper()
+	sock := filepath.Join(t.TempDir(), "wayland-0")
+	addr, err := net.ResolveUnixAddr("unix", sock)
+	if err != nil {
+		t.Fatalf("resolve unix addr: %v", err)
+	}
+	ln, err := net.ListenUnix("unix", addr)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	s := &fakeWaylandServer{ln: ln, sock: sock}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		conn, err := s.ln.AcceptUnix()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+
+		type fakeOut struct {
+			wlOutID  uint32
+			xdgOutID uint32
+			pw, ph   int32
+			lx, ly   int32
+			lw, lh   int32
+			scale    int32
+			sentWL   bool
+			sentXdg  bool
+		}
+		specs := []*fakeOut{
+			{pw: 1920, ph: 1080, lx: 0, ly: 0, lw: 1536, lh: 864, scale: 2},
+			{pw: 2560, ph: 1440, lx: 1536, ly: 0, lw: 2048, lh: 1152, scale: 2},
+		}
+		var (
+			regID     uint32
+			xdgMgrID  uint32
+			vPtrMgrID uint32
+			vKbdMgrID uint32
+		)
+		outIdx := 0
+
+		for {
+			objID, opcode, payload, fds, err := wlRecvMsgWithFD(conn)
+			if err != nil {
+				for _, fd := range fds {
+					_ = unix.Close(fd)
+				}
+				return
+			}
+			for _, fd := range fds {
+				_ = unix.Close(fd)
+			}
+			s.mu.Lock()
+			s.msgs = append(s.msgs, recordedWLMsg{objID: objID, opcode: opcode, payload: append([]byte(nil), payload...)})
+			s.mu.Unlock()
+
+			if objID == wlDisplayObjID && opcode == wlDisplayOpGetRegistry && len(payload) >= 4 {
+				regID = binary.LittleEndian.Uint32(payload[0:4])
+				emitGlobal := func(name uint32, iface string, ver uint32) {
+					var p []byte
+					p = append(p, wlUint32(name)...)
+					p = append(p, wlString(iface)...)
+					p = append(p, wlUint32(ver)...)
+					_ = wlSendMsg(conn, regID, wlRegistryEvGlobal, p)
+				}
+				emitGlobal(1, "wl_seat", 7)
+				emitGlobal(2, "wl_output", 4)
+				emitGlobal(3, "wl_output", 4)
+				emitGlobal(4, "zxdg_output_manager_v1", 3)
+				emitGlobal(5, "zwlr_virtual_pointer_manager_v1", 2)
+				emitGlobal(6, "zwp_virtual_keyboard_manager_v1", 1)
+				continue
+			}
+
+			if objID == regID && opcode == wlRegistryOpBind && len(payload) >= 12 {
+				iface, next, ok := wlReadString(payload, 4)
+				if ok && next+8 <= len(payload) {
+					newID := binary.LittleEndian.Uint32(payload[next+4 : next+8])
+					switch iface {
+					case "wl_output":
+						if outIdx < len(specs) {
+							specs[outIdx].wlOutID = newID
+							outIdx++
+						}
+					case "zxdg_output_manager_v1":
+						xdgMgrID = newID
+					case "zwlr_virtual_pointer_manager_v1":
+						vPtrMgrID = newID
+					case "zwp_virtual_keyboard_manager_v1":
+						vKbdMgrID = newID
+					}
+				}
+				continue
+			}
+
+			if objID == xdgMgrID && xdgMgrID != 0 && opcode == zxdgOutputMgrOpGetXdgOutput && len(payload) >= 8 {
+				xdgOutID := binary.LittleEndian.Uint32(payload[0:4])
+				wlOutID := binary.LittleEndian.Uint32(payload[4:8])
+				for _, sp := range specs {
+					if sp.wlOutID == wlOutID {
+						sp.xdgOutID = xdgOutID
+					}
+				}
+				continue
+			}
+
+			if objID == wlDisplayObjID && opcode == wlDisplayOpSync && len(payload) >= 4 {
+				cbID := binary.LittleEndian.Uint32(payload[0:4])
+				for _, sp := range specs {
+					if sp.wlOutID != 0 && !sp.sentWL {
+						var geom []byte
+						geom = append(geom, wlUint32(0)...)
+						geom = append(geom, wlUint32(0)...)
+						geom = append(geom, wlUint32(500)...)
+						geom = append(geom, wlUint32(300)...)
+						geom = append(geom, wlUint32(0)...)
+						geom = append(geom, wlString("KWin")...)
+						geom = append(geom, wlString("Monitor")...)
+						geom = append(geom, wlUint32(0)...)
+						_ = wlSendMsg(conn, sp.wlOutID, wlOutputEvGeometry, geom)
+
+						var mode []byte
+						mode = append(mode, wlUint32(wlOutputModeCurr)...)
+						mode = append(mode, wlUint32(uint32(sp.pw))...)
+						mode = append(mode, wlUint32(uint32(sp.ph))...)
+						mode = append(mode, wlUint32(60000)...)
+						_ = wlSendMsg(conn, sp.wlOutID, wlOutputEvMode, mode)
+
+						_ = wlSendMsg(conn, sp.wlOutID, wlOutputEvScale, wlUint32(uint32(sp.scale)))
+						sp.sentWL = true
+					}
+					if sp.xdgOutID != 0 && !sp.sentXdg {
+						var pos []byte
+						pos = append(pos, wlUint32(uint32(sp.lx))...)
+						pos = append(pos, wlUint32(uint32(sp.ly))...)
+						_ = wlSendMsg(conn, sp.xdgOutID, zxdgOutputEvLogicalPos, pos)
+
+						var sz []byte
+						sz = append(sz, wlUint32(uint32(sp.lw))...)
+						sz = append(sz, wlUint32(uint32(sp.lh))...)
+						_ = wlSendMsg(conn, sp.xdgOutID, zxdgOutputEvLogicalSize, sz)
+						sp.sentXdg = true
+					}
+				}
+				_ = wlSendMsg(conn, cbID, wlCallbackEvDone, wlUint32(0))
+				continue
+			}
+
+			_ = vPtrMgrID
+			_ = vKbdMgrID
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		s.wg.Wait()
+	})
+	return s
+}
+
+func TestLinuxWaylandVirtualInputXdgFractional125Extent(t *testing.T) {
+	srv := startFakeWaylandServerXdg125(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	wl, err := dialWaylandVirtualBackend(ctx, srv.sock)
+	if err != nil {
+		t.Fatalf("dialWaylandVirtualBackend: %v", err)
+	}
+	defer func() { _ = wl.close() }()
+
+	if err := wl.moveAbs(ctx, domain.Point{X: 2000, Y: 500}); err != nil {
+		t.Fatalf("moveAbs failed: %v", err)
+	}
+	if err := wl.roundtrip(ctx); err != nil {
+		t.Fatalf("roundtrip failed: %v", err)
+	}
+
+	srv.mu.Lock()
+	msgs := append([]recordedWLMsg(nil), srv.msgs...)
+	srv.mu.Unlock()
+
+	var sawExtent bool
+	for _, m := range msgs {
+		if m.objID == wl.vPtrID && m.opcode == zwlrVPtrOpMotionAbs && len(m.payload) == 20 {
+			x := binary.LittleEndian.Uint32(m.payload[4:8])
+			y := binary.LittleEndian.Uint32(m.payload[8:12])
+			ew := binary.LittleEndian.Uint32(m.payload[12:16])
+			eh := binary.LittleEndian.Uint32(m.payload[16:20])
+			if x != 2000 || y != 500 {
+				t.Fatalf("unexpected motion_absolute coords: got (%d,%d), want (2000,500)", x, y)
+			}
+			if ew != 3584 || eh != 1152 {
+				t.Fatalf("unexpected motion_absolute extent under 1.25x xdg-output: got %dx%d, want 3584x1152", ew, eh)
+			}
+			sawExtent = true
+		}
+	}
+	if !sawExtent {
+		t.Fatal("did not observe zwlr_virtual_pointer_v1.motion_absolute event")
+	}
+}

@@ -169,6 +169,10 @@ type DisplayInfo struct {
 	ScaleFactor     float64
 	RotationDegrees int
 	IsPrimary       bool
+	// CompositeMemberCSV holds comma-separated underlying display IDs (e.g. "0,1")
+	// for composite multi-monitor streams such as KDE Wayland "Entire Workspace".
+	// Kept as a string (not a slice) so DisplayInfo remains comparable.
+	CompositeMemberCSV string
 }
 
 // ObservationSnapshot is a versioned, privacy-filtered desktop observation.

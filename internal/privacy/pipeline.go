@@ -172,6 +172,31 @@ func (p Policy) IsSensitiveWindow(win domain.WindowIdentity) bool {
 	return p.ClassifyWindow(win).Matched
 }
 
+func isDisplayAuthorized(d domain.DisplayInfo, optIn map[string]struct{}) bool {
+	if _, ok := optIn[d.ID]; ok {
+		return true
+	}
+	if d.CompositeMemberCSV == "" {
+		return false
+	}
+	members := strings.Split(d.CompositeMemberCSV, ",")
+	seen := make(map[string]struct{}, len(members))
+	for _, raw := range members {
+		m := strings.TrimSpace(raw)
+		if m == "" {
+			return false
+		}
+		if _, dup := seen[m]; dup {
+			return false
+		}
+		if _, ok := optIn[m]; !ok {
+			return false
+		}
+		seen[m] = struct{}{}
+	}
+	return len(seen) >= 2
+}
+
 // SelectAuthorizedDisplays is the single authoritative display-selection policy shared by
 // internal/platform/observe and internal/privacy:
 //   - Zero-value ShareMode (ShareDisabled) ALWAYS fails closed with ErrShareDisabled.
@@ -232,7 +257,7 @@ func SelectAuthorizedDisplays(req ports.CaptureRequest, displays []domain.Displa
 		}
 		// Distinguish nil (unrestricted active follow) from explicit empty []string{} (revoked -> fail closed).
 		if req.AuthorizedDisplayIDs != nil {
-			if _, ok := optIn[activeID]; !ok {
+			if !isDisplayAuthorized(activeDisp, optIn) {
 				return nil, ErrNoAuthorizedDisplay
 			}
 		}
@@ -259,21 +284,25 @@ func SelectAuthorizedDisplays(req ports.CaptureRequest, displays []domain.Displa
 		if len(optIn) == 0 {
 			return nil, ErrNoAuthorizedDisplay
 		}
-		out := make([]domain.DisplayInfo, 0, len(optIn))
+		out := make([]domain.DisplayInfo, 0, len(displays))
+		added := make(map[string]struct{}, len(displays))
 		if activeID != "" {
-			if _, activeAllowed := optIn[activeID]; activeAllowed {
-				if activeDisp, ok := byID[activeID]; ok {
-					out = append(out, activeDisp)
-				}
+			if activeDisp, ok := byID[activeID]; ok && isDisplayAuthorized(activeDisp, optIn) {
+				out = append(out, activeDisp)
+				added[activeID] = struct{}{}
 			}
 		}
 		var rest []domain.DisplayInfo
-		for id := range optIn {
-			if id == activeID {
+		for _, d := range displays {
+			if d.ID == "" {
 				continue
 			}
-			if d, ok := byID[id]; ok {
+			if _, already := added[d.ID]; already {
+				continue
+			}
+			if isDisplayAuthorized(d, optIn) {
 				rest = append(rest, d)
+				added[d.ID] = struct{}{}
 			}
 		}
 		slices.SortFunc(rest, func(a, b domain.DisplayInfo) int {

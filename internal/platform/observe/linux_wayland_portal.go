@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -848,11 +849,229 @@ func absInt32(v int32) int32 {
 	return v
 }
 
+func proportionalScaleMatch(out domain.DisplayInfo, w, h int32) (float64, bool) {
+	if w <= 0 || h <= 0 || out.PhysicalBounds.Width <= 0 || out.PhysicalBounds.Height <= 0 {
+		return 0, false
+	}
+	sx := out.PhysicalBounds.Width / float64(w)
+	// A single fractional-scaled monitor stream's logical size is never larger than its physical mode
+	// (preventing multi-monitor workspace streams from ever binding to a single monitor ID; Pi P0-1).
+	if sx < 0.999 || sx > 4.0 || math.IsNaN(sx) || math.IsInf(sx, 0) {
+		return 0, false
+	}
+	if sx < 1.0 {
+		sx = 1.0
+	}
+	if math.Abs(out.PhysicalBounds.Height-float64(h)*sx) > 1.5 {
+		return 0, false
+	}
+	// Enforce Wayland's integer-ceiling wl_output.scale contract across ALL candidates (Pi P1-1):
+	// compositors report wl_output.scale = ceil(fractional_scale).
+	if out.ScaleFactor == math.Trunc(out.ScaleFactor) && out.ScaleFactor >= 1 {
+		if sx <= out.ScaleFactor-1.0 || sx > out.ScaleFactor+0.02 {
+			return 0, false
+		}
+	}
+	return math.Round(sx*10000) / 10000, true
+}
+
+func unionDisplayBounds(outs []domain.DisplayInfo, physical bool) (union domain.Rect, maxW, maxH float64, ok bool) {
+	first := true
+	var minX, minY, maxX, maxY float64
+	for _, out := range outs {
+		r := out.LogicalBounds
+		if physical {
+			r = out.PhysicalBounds
+		}
+		if !r.Valid() {
+			return domain.Rect{}, 0, 0, false
+		}
+		if r.Width > maxW {
+			maxW = r.Width
+		}
+		if r.Height > maxH {
+			maxH = r.Height
+		}
+		x0, y0 := r.X, r.Y
+		x1, y1 := r.X+r.Width, r.Y+r.Height
+		if first {
+			minX, minY, maxX, maxY = x0, y0, x1, y1
+			first = false
+		} else {
+			if x0 < minX {
+				minX = x0
+			}
+			if y0 < minY {
+				minY = y0
+			}
+			if x1 > maxX {
+				maxX = x1
+			}
+			if y1 > maxY {
+				maxY = y1
+			}
+		}
+	}
+	if first {
+		return domain.Rect{}, 0, 0, false
+	}
+	u := domain.Rect{X: minX, Y: minY, Width: maxX - minX, Height: maxY - minY}
+	return u, maxW, maxH, u.Valid()
+}
+
+func unionUniformScaledBounds(outs []domain.DisplayInfo, scale float64) (union domain.Rect, maxW, maxH float64, ok bool) {
+	if scale < 1.0 {
+		return domain.Rect{}, 0, 0, false
+	}
+	scaled := make([]domain.DisplayInfo, len(outs))
+	for i, out := range outs {
+		if out.PhysicalBounds.Width <= 0 || out.PhysicalBounds.Height <= 0 {
+			return domain.Rect{}, 0, 0, false
+		}
+		if out.ScaleFactor == math.Trunc(out.ScaleFactor) && out.ScaleFactor >= 1 {
+			if scale <= out.ScaleFactor-1.0 || scale > out.ScaleFactor+0.02 {
+				return domain.Rect{}, 0, 0, false
+			}
+		}
+		cp := out
+		cp.LogicalBounds = domain.Rect{
+			X:      out.LogicalBounds.X,
+			Y:      out.LogicalBounds.Y,
+			Width:  math.Round(out.PhysicalBounds.Width / scale),
+			Height: math.Round(out.PhysicalBounds.Height / scale),
+		}
+		scaled[i] = cp
+	}
+	return unionDisplayBounds(scaled, false)
+}
+
+func tryMatchWorkspaceStream(st rawPortalStream, wlOutputs []domain.DisplayInfo) (portalStreamMeta, bool) {
+	if len(wlOutputs) <= 1 || !st.hasSz || st.w <= 0 || st.h <= 0 {
+		return portalStreamMeta{}, false
+	}
+	// Fail closed if any enumerated output lacks a valid unique ID (Pi P2-2).
+	ids := make([]string, 0, len(wlOutputs))
+	seen := make(map[string]struct{}, len(wlOutputs))
+	for _, out := range wlOutputs {
+		id := strings.TrimSpace(out.ID)
+		if id == "" {
+			return portalStreamMeta{}, false
+		}
+		if _, dup := seen[id]; dup {
+			return portalStreamMeta{}, false
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	memberCSV := strings.Join(ids, ",")
+
+	unionLogical, maxLW, maxLH, okL := unionDisplayBounds(wlOutputs, false)
+	unionPhysical, maxPW, maxPH, okP := unionDisplayBounds(wlOutputs, true)
+	rectMatches := func(r domain.Rect, maxW, maxH float64) bool {
+		if r.Width <= maxW+2 && r.Height <= maxH+2 {
+			return false
+		}
+		if math.Abs(r.Width-float64(st.w)) > 2 || math.Abs(r.Height-float64(st.h)) > 2 {
+			return false
+		}
+		if st.hasPos && (math.Abs(r.X-float64(st.x)) > 2 || math.Abs(r.Y-float64(st.y)) > 2) {
+			return false
+		}
+		return true
+	}
+	matchedLogical := okL && rectMatches(unionLogical, maxLW, maxLH)
+	matchedPhysical := !matchedLogical && okP && rectMatches(unionPhysical, maxPW, maxPH)
+	inferredUniformScale := 0.0
+	if !matchedLogical && !matchedPhysical {
+		for _, candScale := range []float64{1.25, 1.5, 1.75, 2.25, 2.5, 2.75, 3.25, 3.5, 3.75} {
+			if u, mw, mh, okU := unionUniformScaledBounds(wlOutputs, candScale); okU && rectMatches(u, mw, mh) {
+				unionLogical = u
+				okL = true
+				matchedLogical = true
+				inferredUniformScale = candScale
+				break
+			}
+		}
+	}
+	if !matchedLogical && !matchedPhysical {
+		return portalStreamMeta{}, false
+	}
+
+	var lx, ly float64
+	switch {
+	case st.hasPos:
+		lx, ly = float64(st.x), float64(st.y)
+	case okL:
+		lx, ly = unionLogical.X, unionLogical.Y
+	case okP:
+		lx, ly = unionPhysical.X, unionPhysical.Y
+	}
+
+	logical := domain.Rect{X: lx, Y: ly, Width: float64(st.w), Height: float64(st.h)}
+	physical := logical
+	scaleFactor := 1.0
+	if matchedLogical {
+		// Avoid mixing logical wl_output.geometry.X offsets with physical widths (Pi P2-7):
+		// derive physical workspace dimensions from uniform output scale when consistent, else 1.0.
+		uniformSF := inferredUniformScale
+		if uniformSF == 0 && len(wlOutputs) > 0 && wlOutputs[0].ScaleFactor >= 1.0 {
+			cand := wlOutputs[0].ScaleFactor
+			allSame := true
+			for _, o := range wlOutputs[1:] {
+				if math.Abs(o.ScaleFactor-cand) > 0.01 {
+					allSame = false
+					break
+				}
+			}
+			if allSame {
+				uniformSF = math.Round(cand*10000) / 10000
+			}
+		}
+		if uniformSF >= 1.0 {
+			scaleFactor = uniformSF
+			physical = domain.Rect{
+				X:      logical.X,
+				Y:      logical.Y,
+				Width:  math.Round(logical.Width * uniformSF),
+				Height: math.Round(logical.Height * uniformSF),
+			}
+		}
+	} else {
+		physical = domain.Rect{X: unionPhysical.X, Y: unionPhysical.Y, Width: float64(st.w), Height: float64(st.h)}
+		if okL && unionLogical.Valid() {
+			logical = unionLogical
+			if sf := float64(st.w) / unionLogical.Width; sf > 0 && !math.IsNaN(sf) && !math.IsInf(sf, 0) {
+				scaleFactor = math.Round(sf*10000) / 10000
+			}
+		}
+	}
+	name := st.id
+	if name == "" {
+		name = "Wayland-Workspace"
+	}
+	disp := domain.DisplayInfo{
+		ID:                 "workspace",
+		Name:               name,
+		PhysicalBounds:     physical,
+		LogicalBounds:      logical,
+		ScaleFactor:        scaleFactor,
+		IsPrimary:          true,
+		CompositeMemberCSV: memberCSV,
+	}
+	return portalStreamMeta{
+		nodeID:    st.nodeID,
+		displayID: "workspace",
+		display:   disp,
+	}, true
+}
+
 func alignPortalStreamsWithOutputs(streams []rawPortalStream, wlOutputs []domain.DisplayInfo) ([]portalStreamMeta, error) {
 	if len(streams) == 0 {
 		return nil, errors.New("portal screencast: zero streams to map")
 	}
 	matchedIdx := make([]int, len(streams))
+	matchedScale := make([]float64, len(streams))
 	for i := range matchedIdx {
 		matchedIdx[i] = -1
 	}
@@ -914,6 +1133,76 @@ func alignPortalStreamsWithOutputs(streams []rawPortalStream, wlOutputs []domain
 		}
 	}
 
+	// Pass 2a (3A): "Entire Workspace" union bounding-box match when a single stream spans all outputs.
+	// Checked before Pass 2b so grids of identical monitors (e.g. 2x2) map cleanly to "workspace"
+	// instead of tripping duplicate proportional aspect-ratio ambiguity.
+	if len(streams) == 1 && len(wlOutputs) > 1 && matchedIdx[0] < 0 {
+		if wsMeta, ok := tryMatchWorkspaceStream(streams[0], wlOutputs); ok {
+			return []portalStreamMeta{wsMeta}, nil
+		}
+	}
+
+	// Pass 2b: unambiguous proportional fractional-scale fallback when the compositor did not
+	// expose zxdg_output_manager_v1 (so wl_output only reported rounded integer scale).
+	for i, st := range streams {
+		if matchedIdx[i] >= 0 || !st.hasSz || st.w <= 0 || st.h <= 0 {
+			continue
+		}
+		type propCand struct {
+			idx   int
+			scale float64
+		}
+		var cands []propCand
+		for j, out := range wlOutputs {
+			if usedOut[j] {
+				continue
+			}
+			if sf, ok := proportionalScaleMatch(out, st.w, st.h); ok {
+				cands = append(cands, propCand{idx: j, scale: sf})
+			}
+		}
+		if len(cands) > 1 && st.hasPos && (st.x != 0 || st.y != 0) {
+			var posCands []propCand
+			for _, c := range cands {
+				if outputPosMatches(wlOutputs[c.idx], st.x, st.y) {
+					posCands = append(posCands, c)
+				}
+			}
+			if len(posCands) == 1 {
+				cands = posCands
+			} else if len(posCands) > 1 {
+				return nil, fmt.Errorf("portal screencast: ambiguous multi-monitor stream mapping (duplicate proportional position/size %dx%d for node %d)", st.w, st.h, st.nodeID)
+			}
+		}
+		if len(cands) > 1 {
+			// Disambiguate equal-aspect monitors (e.g. 1920x1080 + 2560x1440, both 16:9)
+			// using Wayland's integer-ceiling wl_output.scale contract and standard 0.25x steps.
+			var stepCands []propCand
+			for _, c := range cands {
+				out := wlOutputs[c.idx]
+				if out.ScaleFactor == math.Trunc(out.ScaleFactor) && out.ScaleFactor >= 1 {
+					if c.scale <= out.ScaleFactor-1.0 || c.scale > out.ScaleFactor+0.02 {
+						continue
+					}
+				}
+				if math.Abs(c.scale*4-math.Round(c.scale*4)) <= 0.01 {
+					stepCands = append(stepCands, c)
+				}
+			}
+			if len(stepCands) > 0 {
+				cands = stepCands
+			}
+		}
+		if len(cands) > 1 {
+			return nil, fmt.Errorf("portal screencast: ambiguous multi-monitor stream mapping (duplicate proportional size %dx%d for node %d)", st.w, st.h, st.nodeID)
+		}
+		if len(cands) == 1 {
+			matchedIdx[i] = cands[0].idx
+			matchedScale[i] = cands[0].scale
+			usedOut[cands[0].idx] = true
+		}
+	}
+
 	// Pass 3: construct final DisplayInfo list with strict termination and ambiguity rejection.
 	metas := make([]portalStreamMeta, 0, len(streams))
 	usedIDs := make(map[string]bool, len(streams))
@@ -934,6 +1223,14 @@ func alignPortalStreamsWithOutputs(streams []rawPortalStream, wlOutputs []domain
 		switch {
 		case matchedIdx[i] >= 0:
 			disp = wlOutputs[matchedIdx[i]]
+			if matchedScale[i] > 0 {
+				lx, ly := disp.LogicalBounds.X, disp.LogicalBounds.Y
+				if st.hasPos {
+					lx, ly = float64(st.x), float64(st.y)
+				}
+				disp.LogicalBounds = domain.Rect{X: lx, Y: ly, Width: float64(st.w), Height: float64(st.h)}
+				disp.ScaleFactor = matchedScale[i]
+			}
 			usedIDs[disp.ID] = true
 		case len(streams) == 1 && len(wlOutputs) <= 1:
 			if len(wlOutputs) == 1 {

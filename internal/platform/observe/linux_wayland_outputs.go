@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -32,16 +33,28 @@ const (
 	wlOutputEvScale    uint16 = 3
 	wlOutputEvName     uint16 = 4
 	wlOutputModeCurr   uint32 = 1
+
+	// zxdg_output_manager_v1 & zxdg_output_v1 (xdg-output-unstable-v1)
+	zxdgOutputMgrOpGetXdgOutput uint16 = 1
+	zxdgOutputEvLogicalPos      uint16 = 0
+	zxdgOutputEvLogicalSize     uint16 = 1
+	zxdgOutputEvDone            uint16 = 2
+	zxdgOutputEvName            uint16 = 3
 )
 
 type wlOutputState struct {
-	name      string
-	model     string
-	x, y      int32
-	width     int32
-	height    int32
-	scale     int32
-	transform int32
+	name       string
+	xdgName    string
+	model      string
+	x, y       int32
+	width      int32
+	height     int32
+	scale      int32
+	transform  int32
+	xdgX, xdgY int32
+	xdgW, xdgH int32
+	hasXdgPos  bool
+	hasXdgSize bool
 }
 
 // enumerateWaylandOutputs performs a minimal pure-Go Wayland wire handshake on
@@ -97,7 +110,9 @@ func enumerateWaylandOutputs(ctx context.Context) ([]domain.DisplayInfo, error) 
 		version uint32
 	}
 	var pending []pendingGlobal
+	var xdgMgr *pendingGlobal
 	outputs := make(map[uint32]*wlOutputState)
+	xdgOutputs := make(map[uint32]*wlOutputState)
 	var order []uint32
 	sync2 := uint32(0)
 	maxMsgs := 2048
@@ -120,12 +135,24 @@ func enumerateWaylandOutputs(ctx context.Context) ([]domain.DisplayInfo, error) 
 			if opcode == wlRegistryEvGlobal && len(payload) >= 8 {
 				name := binary.LittleEndian.Uint32(payload[0:4])
 				iface, next, ok := wlReadString(payload, 4)
-				if ok && next+4 <= len(payload) && iface == "wl_output" {
-					ver := binary.LittleEndian.Uint32(payload[next : next+4])
+				if !ok || next+4 > len(payload) {
+					continue
+				}
+				ver := binary.LittleEndian.Uint32(payload[next : next+4])
+				switch iface {
+				case "wl_output":
 					if ver > 4 {
 						ver = 4
 					}
 					pending = append(pending, pendingGlobal{name: name, version: ver})
+				case "zxdg_output_manager_v1":
+					if xdgMgr == nil && ver > 0 {
+						if ver > 3 {
+							ver = 3
+						}
+						g := pendingGlobal{name: name, version: ver}
+						xdgMgr = &g
+					}
 				}
 			}
 		case sync1:
@@ -146,6 +173,27 @@ func enumerateWaylandOutputs(ctx context.Context) ([]domain.DisplayInfo, error) 
 					outputs[outID] = &wlOutputState{scale: 1}
 					order = append(order, outID)
 				}
+				if xdgMgr != nil {
+					xdgMgrID := allocID()
+					var args []byte
+					args = append(args, wlUint32(xdgMgr.name)...)
+					args = append(args, wlString("zxdg_output_manager_v1")...)
+					args = append(args, wlUint32(xdgMgr.version)...)
+					args = append(args, wlUint32(xdgMgrID)...)
+					if err := wlSendMsg(conn, wlRegistryID, wlRegistryBindOp, args); err != nil {
+						return nil, err
+					}
+					for _, outID := range order {
+						xdgOutID := allocID()
+						var req []byte
+						req = append(req, wlUint32(xdgOutID)...)
+						req = append(req, wlUint32(outID)...)
+						if err := wlSendMsg(conn, xdgMgrID, zxdgOutputMgrOpGetXdgOutput, req); err != nil {
+							return nil, err
+						}
+						xdgOutputs[xdgOutID] = outputs[outID]
+					}
+				}
 				sync2 = allocID()
 				if err := wlSendMsg(conn, wlDisplayID, wlDisplaySyncOp, wlUint32(sync2)); err != nil {
 					return nil, err
@@ -153,6 +201,30 @@ func enumerateWaylandOutputs(ctx context.Context) ([]domain.DisplayInfo, error) 
 			}
 		case sync2:
 			if sync2 != 0 && opcode == wlCallbackEvDone {
+				validCount := 0
+				xdgComplete := true
+				for _, id := range order {
+					st := outputs[id]
+					if st == nil || st.width <= 0 || st.height <= 0 {
+						continue
+					}
+					validCount++
+					if !st.hasXdgSize || st.xdgW <= 0 || st.xdgH <= 0 {
+						xdgComplete = false
+					}
+				}
+				if validCount > 1 && xdgComplete {
+					for _, id := range order {
+						st := outputs[id]
+						if st == nil || st.width <= 0 || st.height <= 0 {
+							continue
+						}
+						if !st.hasXdgPos {
+							xdgComplete = false
+							break
+						}
+					}
+				}
 				var out []domain.DisplayInfo
 				for _, id := range order {
 					st := outputs[id]
@@ -165,34 +237,78 @@ func enumerateWaylandOutputs(ctx context.Context) ([]domain.DisplayInfo, error) 
 					}
 					pw := float64(st.width)
 					ph := float64(st.height)
-					lw := pw / float64(scale)
-					lh := ph / float64(scale)
 					rot := 0
+					rotPW, rotPH := pw, ph
 					switch st.transform {
 					case 1, 5:
 						rot = 90
-						lw, lh = lh, lw
+						rotPW, rotPH = ph, pw
 					case 2, 6:
 						rot = 180
 					case 3, 7:
 						rot = 270
-						lw, lh = lh, lw
+						rotPW, rotPH = ph, pw
+					}
+					var lw, lh, scaleFactor float64
+					lx, ly := float64(st.x), float64(st.y)
+					if xdgComplete && st.hasXdgSize && st.xdgW > 0 && st.xdgH > 0 {
+						// zxdg_output_v1.logical_size is already in rotated compositor logical coordinates.
+						lw = float64(st.xdgW)
+						lh = float64(st.xdgH)
+						scaleFactor = float64(scale)
+						if sf := rotPW / lw; sf > 0 && !math.IsNaN(sf) && !math.IsInf(sf, 0) {
+							scaleFactor = math.Round(sf*10000) / 10000
+						}
+						if st.hasXdgPos {
+							lx, ly = float64(st.xdgX), float64(st.xdgY)
+						}
+					} else {
+						lw = rotPW / float64(scale)
+						lh = rotPH / float64(scale)
+						scaleFactor = float64(scale)
 					}
 					name := st.name
+					if name == "" {
+						name = st.xdgName
+					}
 					if name == "" {
 						name = st.model
 					}
 					out = append(out, domain.DisplayInfo{
 						Name:            name,
-						PhysicalBounds:  domain.Rect{X: float64(st.x), Y: float64(st.y), Width: pw, Height: ph},
-						LogicalBounds:   domain.Rect{X: float64(st.x), Y: float64(st.y), Width: lw, Height: lh},
-						ScaleFactor:     float64(scale),
+						PhysicalBounds:  domain.Rect{X: float64(st.x), Y: float64(st.y), Width: rotPW, Height: rotPH},
+						LogicalBounds:   domain.Rect{X: lx, Y: ly, Width: lw, Height: lh},
+						ScaleFactor:     scaleFactor,
 						RotationDegrees: rot,
 					})
 				}
 				return canonicalizePrimaryFirst(out), nil
 			}
 		default:
+			if st, ok := xdgOutputs[objID]; ok {
+				switch opcode {
+				case zxdgOutputEvLogicalPos:
+					if len(payload) >= 8 {
+						st.xdgX = int32(binary.LittleEndian.Uint32(payload[0:4]))
+						st.xdgY = int32(binary.LittleEndian.Uint32(payload[4:8]))
+						st.hasXdgPos = true
+					}
+				case zxdgOutputEvLogicalSize:
+					if len(payload) >= 8 {
+						w := int32(binary.LittleEndian.Uint32(payload[0:4]))
+						h := int32(binary.LittleEndian.Uint32(payload[4:8]))
+						if w > 0 && h > 0 {
+							st.xdgW, st.xdgH, st.hasXdgSize = w, h, true
+						}
+					}
+				case zxdgOutputEvName:
+					if n, _, ok := wlReadString(payload, 0); ok && st.xdgName == "" {
+						st.xdgName = n
+					}
+				case zxdgOutputEvDone:
+				}
+				continue
+			}
 			st, ok := outputs[objID]
 			if !ok {
 				continue

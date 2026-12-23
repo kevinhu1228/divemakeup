@@ -9,7 +9,7 @@ on:
       version:
         description: "Release version (strict semver X.Y.Z or X.Y.Z-rc.1)"
         required: true
-        default: "0.7.13"
+        default: "0.7.14"
       require_macos_signing:
         description: "Fail closed if Apple Developer ID signing or notarization is unavailable"
         required: false
@@ -98,7 +98,7 @@ jobs:
       matrix:
         include:
           - arch: arm64
-            runner: macos-15
+            runner: macos-15-intel
           - arch: amd64
             runner: macos-15-intel
     steps:
@@ -112,11 +112,11 @@ jobs:
           cache: true
 
       - name: Run native macOS unit tests (-race) before signing
-        if: ${{ matrix.arch == 'arm64' }}
+        if: ${{ matrix.arch == 'amd64' }}
         env:
           GOTOOLCHAIN: local
           CGO_ENABLED: "1"
-        run: go test -race -count=1 ./...
+        run: go test -race -p 2 -count=1 ./...
 
       - name: Import Apple Developer ID signing certificate (if configured)
         env:

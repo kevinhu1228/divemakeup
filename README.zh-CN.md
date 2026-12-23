@@ -49,7 +49,7 @@
 
 如果您喜欢 **OpenAI Skydive** 的实时屏幕画圈指引与语音桌面协作体验，但希望在 **Windows 10/11**、**macOS 14+** 与 **Linux** 上开箱使用，或者需要 **开源可审计**、**自带 API Key（BYOK）自由选模型** 与 **$0 本地教学引导**，**Dive Makeup** 正是为此洁净室从零打造的 **Skydive 替代方案**：
 
-| 对比维度 | OpenAI Skydive（闭源商业版） | Dive Makeup v0.7.13（开源跨平台替代方案） |
+| 对比维度 | OpenAI Skydive（闭源商业版） | Dive Makeup v0.7.14（开源跨平台替代方案） |
 | :--- | :--- | :--- |
 | **系统支持** | 首发仅限 macOS 26+ | **macOS 14+ (`arm64`/`amd64`)**、**Windows 10/11 (`amd64`/`arm64`)**、**Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **协议与架构** | ChatGPT 内嵌闭源客户端 | **100% 洁净室 Apache-2.0**（OSI 认证开源）纯 Go + MyGo `v1.0.0-beta.14` 原生 GPU（约 30 MB 内存，零 Electron / WebView） |
@@ -62,7 +62,7 @@
 
 ## 产品真实截图
 
-以下截图全部采集自 Dive Makeup `v0.7.13` 在真实 macOS（2× Retina CoreText 苹方 / SF Pro 原生字体）与 Windows 11 24H2（Direct3D 11）上的实际运行画面：
+以下截图全部采集自 Dive Makeup `v0.7.14` 在真实 macOS（2× Retina CoreText 苹方 / SF Pro 原生字体）与 Windows 11 24H2（Direct3D 11）上的实际运行画面：
 
 <table>
   <tr>
@@ -443,9 +443,9 @@ go build -o bin/ ./cmd/...
 ./scripts/check_third_party_licenses.sh
 
 # 本地构建可复现桌面安装包
-VERSION=0.7.13 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.13 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.13 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.14 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.14 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.14 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -508,7 +508,8 @@ make visual-offline
 | **`v0.7.10`** | 已发布 | **全双工语音四件套守卫**（投机音频/转写门控、`0.15` 附和音压低、诚实失败提示与起音保护）、**9 线方向滚动校验与 120ms 沉降**（像素相关性捕获反向/无变化滚动）、**「仅限单个窗口」作用域锁定与 5 行「检查我的电脑」自诊断**（`ipc.MsgSetWindowLock`、脱敏 `locked_app_label`）、**分块输入物理按键让位与 `GetWindowBand` UAC 让位**（`DispatchedRunes`、语义防重放、高权限弹窗让位）、**MCP 先观察（`divemakeup_observe` + `observe: true` + `--mcp-host antigravity`）、冷却回退、会话成本 HUD 与 OpenAI `Priority` 档位** 与 **`SenseVoice-Small int8`（~166 MB）离线语音识别**（`sherpa-onnx` `v2.0.4`，Direct 构建） |
 | **`v0.7.11`** | 已发布 | **语音输入与实时重连重构**（轻点 `&lt;300ms`/长按 `&gt;=300ms` 双模语音、受控执行空闲态蓝色 `[🎤]` 常驻、三段式准备/聆听/识别反馈、空闲 WebSocket 静默回收与自动重连、重试自动同步未保存草稿、百炼/千问密钥兜底与 `IssueCaptureTransientBusy` 解耦）与 **浏览器/macOS 规划器稳定性（`#18`）**（HTTP+CLI Bridge 共享字段别名归一化与原子微批预校验/最多 2 次零截图重试、非持锁 `ErrObservationChanged` 退避 `60→110→160ms`、macOS 台前调度壳层过滤 + 最小权限 `"desktop"` 唤醒 + 双采样 `Bounds` 沉降、锁定模式 `AXFrontmost` 回退与只读 `LDMGlobalEnabled` 诊断、`220ms` 轻点击异步复采样与防重复熔断） |
 | **`v0.7.12`** | 已发布 | **三层精准浏览器 `open_url` 路由**（显式 `Action.App`、`SafetyBroker` 持锁前台浏览器继承 `1 A` 与 `LastOpenedBrowser` 记忆、全串锚定复合 0-Token 微指令）、**单窗口锁 `open_url` 拦截与可信浏览器启动**（禁引号/反斜杠 URL、macOS `-b &lt;BundleID&gt;`、Windows `HKLM`/系统路径、Linux 异步可信前缀）、**macOS `proc_pidpath` 本地化免疫识别**、**HTTP `413` 自适应缩图重试** 与 **原生 `node24` 工作流 + Gate 0 门禁** |
-| **`v0.7.13`** | **已发布（目前版本）** | **首次启动 `AI 自动` 预选与诚实文案**（`HelpModeOperate` 左侧主卡片、受控执行前 `aiNotConnected()` 拦截、损坏配置恢复提示）、**UI 打磨**（主模型「必填」文字徽标、独立 `ShowMorePlannerPresets`、双栏回放时间轴、通用页语言下拉闭包修复）、**损坏配置 fail-closed 与 SQLite `secure_delete` 物理擦除**、**`llama.cpp` Lite 多级软链实体化 / 原地 SONAME 修复 / `Range` 续传 / 磁盘预检 / 120s 启动**、**`Fallback.MaxRetries` 重试与按任务重置 `webTaint`** 及 **40 位 SHA 锁定原生 `node24` CI** |
+| **`v0.7.13`** | 已发布 | **首次启动 `AI 自动` 预选与诚实文案**（`HelpModeOperate` 左侧主卡片、受控执行前 `aiNotConnected()` 拦截、损坏配置恢复提示）、**UI 打磨**（主模型「必填」文字徽标、独立 `ShowMorePlannerPresets`、双栏回放时间轴、通用页语言下拉闭包修复）、**损坏配置 fail-closed 与 SQLite `secure_delete` 物理擦除**、**`llama.cpp` Lite 多级软链实体化 / 原地 SONAME 修复 / `Range` 续传 / 磁盘预检 / 120s 启动**、**`Fallback.MaxRetries` 重试与按任务重置 `webTaint`** 及 **40 位 SHA 锁定原生 `node24` CI** |
+| **`v0.7.14`** | **已发布（目前版本）** | **Linux Wayland 分数缩放（`1.25x`/`1.5x`/`1.75x`）与 `zxdg_output_manager_v1` 原生协议支持（`#23`）**（`--doctor`、Portal 截屏流映射与虚拟指针逻辑视口端到端对齐）、**KDE / Portal `"Entire Workspace"` 多屏联合流映射与 `CompositeMemberCSV` 单屏隐私授权隔离**、**无歧义等比分数缩放加固** 及 **零排队 macOS `arm64` 签名公证** |
 | **`v0.8` – `v0.9`** | 规划中 | 任务级加密上下文记忆、**`Dive Runtime`** 无头 Go SDK（面向各类 AI Harness）与 **`Dive Benchmark`** 可复现公开评测基准 |
 | **`v1.0`** | 规划中 | 全平台稳定性认证、第三方安全审计与全渠道商店/包管理器分发 |
 

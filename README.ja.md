@@ -49,7 +49,7 @@
 
 **OpenAI Skydive** が切り開いたリアルタイム画面注釈と音声デスクトップ案内ワークフローが気に入っているものの、**Windows 10/11 や Linux 対応**、**macOS 14+ 互換性**、**ソースコードの監査可能性**、あるいは **BYOK（自分の API キー持ち込み）や内蔵ローカルモデルによる $0 指導** を求める方のために、**Dive Makeup** はゼロからクリーンルーム設計で開発されました。
 
-| 比較項目 | OpenAI Skydive（プロプライエタリ） | Dive Makeup v0.7.13（オープンソース代替） |
+| 比較項目 | OpenAI Skydive（プロプライエタリ） | Dive Makeup v0.7.14（オープンソース代替） |
 | :--- | :--- | :--- |
 | **対応 OS** | ローンチ時は macOS 26+ 限定 | **macOS 14+ (`arm64`/`amd64`)**、**Windows 10/11 (`amd64`/`arm64`)**、**Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **ライセンス・基盤** | ChatGPT 付属のクローズドクライアント | **100% クリーンルーム Apache-2.0**（OSI 認定オープンソース）純 Go + MyGo `v1.0.0-beta.14` ネイティブ GPU（約 30 MB RSS、Electron/WebView 不使用） |
@@ -62,7 +62,7 @@
 
 ## スクリーンショット
 
-以下のスクリーンショットはすべて、実機の macOS（2× Retina CoreText）および Windows 11 24H2（Direct3D 11）上で動作する Dive Makeup `v0.7.13` から直接取得したものです。
+以下のスクリーンショットはすべて、実機の macOS（2× Retina CoreText）および Windows 11 24H2（Direct3D 11）上で動作する Dive Makeup `v0.7.14` から直接取得したものです。
 
 <table>
   <tr>
@@ -412,9 +412,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.7.13 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.13 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.13 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.14 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.14 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.14 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -470,7 +470,8 @@ make visual-offline
 | **`v0.7.10`** | 提供済み | **全二重音声 4 点ガード**（投機音声/書き起こしゲーティング、`0.15` 相槌ダッキング、率直な失敗通知＆オンセット保護）、**9 ライン方向スクロール検証＆120ms 安定待機**（画素相関で逆方向・無反応を検出）、**`One window only` スコープロック＆5 行自己診断**（`ipc.MsgSetWindowLock`・サニタイズ済み `locked_app_label`）、**チャンク入力物理キー譲渡＆`GetWindowBand` UAC 譲渡**（`DispatchedRunes`・意味的リプレイ防止）、**MCP Observe-First（`divemakeup_observe` + `observe: true` + `--mcp-host antigravity`）・クールダウン・コスト HUD・OpenAI `Priority`** ＆ **`SenseVoice-Small int8`（~166 MB）オフライン音声**（`sherpa-onnx` `v2.0.4`、Direct ビルド） |
 | **`v0.7.11`** | 提供済み | **音声入力＆リアルタイム再接続刷新**（タップ `&lt;300ms`/ホールド `&gt;=300ms` 両対応、制御実行待機中の青い `[🎤]` 常時表示、準備/聴取/書き起こし 3 段階表示、アイドル WebSocket 回収＆自動再接続、未保存下書き自動同期、Bailian/Qwen キー相互フォールバック＆`IssueCaptureTransientBusy` 分離）＆ **ブラウザ/macOS 安定性（`#18`）**（HTTP+CLI Bridge 別名正規化＆原子マイクロバッチ検証・2 回ゼロスクショ再試行、非ロック `ErrObservationChanged` 再試行 `60→110→160ms`、macOS ステージマネージャシェル除外＋`"desktop"` 起動＋2 回 `Bounds` 安定判定、ロックダウンモード `AXFrontmost`＆`LDMGlobalEnabled` 診断、`220ms` クリック再サンプリング遮断） |
 | **`v0.7.12`** | 提供済み | **3 層ブラウザ指定 `open_url` ルーティング**（明示 `Action.App`、`SafetyBroker` 前面ブラウザ継承 `1 A`＋`LastOpenedBrowser` 記憶、全体アンカー複合マイクロコマンド）、**`windowLock` の `open_url` 遮断＆信頼済みブラウザ起動**（引用符拒否、macOS `-b &lt;BundleID&gt;`、Windows `HKLM`/固定パス、Linux 非同期起動）、**macOS `proc_pidpath` ロケール非依存検出**、**HTTP `413` 適応的再試行**＆**ネイティブ `node24` CI＋Gate 0** |
-| **`v0.7.13`** | **提供済み（最新）** | **初回 `AI 自動` 事前選択 &amp; 正確な文言**、`aiNotConnected()` 先行チェック、**UI 改善**（主モデル必須ラベル、独立 `ShowMorePlannerPresets`、2 ペインリプレイ、言語切替修正）、**破損設定 fail-closed &amp; SQLite `secure_delete` 物理消去**、**`llama.cpp` Lite 実体化 / SONAME 修復 / `Range` / 容量確認 / 120s 起動**、**`Fallback.MaxRetries` &amp; `webTaint` リセット**、**40 文字 SHA 固定 `node24` CI** |
+| **`v0.7.13`** | 提供済み | **初回 `AI 自動` 事前選択 &amp; 正確な文言**、`aiNotConnected()` 先行チェック、**UI 改善**（主モデル必須ラベル、独立 `ShowMorePlannerPresets`、2 ペインリプレイ、言語切替修正）、**破損設定 fail-closed &amp; SQLite `secure_delete` 物理消去**、**`llama.cpp` Lite 実体化 / SONAME 修復 / `Range` / 容量確認 / 120s 起動**、**`Fallback.MaxRetries` &amp; `webTaint` リセット**、**40 文字 SHA 固定 `node24` CI** |
+| **`v0.7.14`** | **提供済み（最新）** | **Linux Wayland 分数スケーリング（`1.25x`/`1.5x`/`1.75x`）&amp; `zxdg_output_manager_v1` 対応（`#23`）**、**KDE / Portal `"Entire Workspace"` 統合ストリーム &amp; `CompositeMemberCSV` 認可分離**、**比例スケールフォールバック強化** &amp; **待機なし macOS `arm64` 署名・公証** |
 | **`v0.8` – `v0.9`** | 計画中 | タスク単位暗号化コンテキストメモリ、**`Dive Runtime`** ヘッドレス Go SDK ＆ **`Dive Benchmark`** 再現可能な公開評価ベンチマーク |
 | **`v1.0`** | 計画中 | クロスプラットフォーム安定版認定、第三者セキュリティ監査＆各ストア・パッケージマネージャー配信 |
 

@@ -406,3 +406,95 @@ func TestMaxLongEdgeStrictCeilingAndScopedTargetDigest(t *testing.T) {
 		t.Fatal("WindowBoundsInPhysical=true must sample physical center (1200,600) rather than logical fallback")
 	}
 }
+
+func TestSelectAuthorizedDisplays_WorkspaceComposite(t *testing.T) {
+	ws := domain.DisplayInfo{
+		ID:                 "workspace",
+		Name:               "Wayland-Workspace",
+		PhysicalBounds:     domain.Rect{X: 0, Y: 0, Width: 3584, Height: 1152},
+		LogicalBounds:      domain.Rect{X: 0, Y: 0, Width: 3584, Height: 1152},
+		ScaleFactor:        1.0,
+		IsPrimary:          true,
+		CompositeMemberCSV: "0,1",
+	}
+	displays := []domain.DisplayInfo{ws}
+
+	// 1. ShareFollowActive with nil AuthorizedDisplayIDs (unrestricted default / --mcp-stdio) succeeds.
+	got, err := SelectAuthorizedDisplays(ports.CaptureRequest{
+		ShareMode: domain.ShareFollowActive,
+	}, displays, "workspace")
+	if err != nil || len(got) != 1 || got[0].ID != "workspace" {
+		t.Fatalf("ShareFollowActive(nil) want [workspace], got %+v err=%v", got, err)
+	}
+
+	// 2. ShareFollowActive with explicit empty slice fails closed.
+	if _, err := SelectAuthorizedDisplays(ports.CaptureRequest{
+		ShareMode:            domain.ShareFollowActive,
+		AuthorizedDisplayIDs: []string{},
+	}, displays, "workspace"); !errors.Is(err, ErrNoAuthorizedDisplay) {
+		t.Fatalf("ShareFollowActive([]) want ErrNoAuthorizedDisplay, got %v", err)
+	}
+
+	// 3. ShareFollowActive with only ["0"] fails closed (must NOT leak monitor "1").
+	if _, err := SelectAuthorizedDisplays(ports.CaptureRequest{
+		ShareMode:            domain.ShareFollowActive,
+		AuthorizedDisplayIDs: []string{"0"},
+	}, displays, "workspace"); !errors.Is(err, ErrNoAuthorizedDisplay) {
+		t.Fatalf("ShareFollowActive([0]) want ErrNoAuthorizedDisplay, got %v", err)
+	}
+
+	// 4. ShareFollowActive with all members ["0", "1"] succeeds.
+	got, err = SelectAuthorizedDisplays(ports.CaptureRequest{
+		ShareMode:            domain.ShareFollowActive,
+		AuthorizedDisplayIDs: []string{"0", "1"},
+	}, displays, "workspace")
+	if err != nil || len(got) != 1 || got[0].ID != "workspace" {
+		t.Fatalf("ShareFollowActive([0,1]) want [workspace], got %+v err=%v", got, err)
+	}
+
+	// 5. ShareExplicitDisplays with all members ["0", "1"] succeeds even if activeID is empty.
+	got, err = SelectAuthorizedDisplays(ports.CaptureRequest{
+		ShareMode:            domain.ShareExplicitDisplays,
+		AuthorizedDisplayIDs: []string{"0", "1"},
+	}, displays, "")
+	if err != nil || len(got) != 1 || got[0].ID != "workspace" {
+		t.Fatalf("ShareExplicitDisplays([0,1]) want [workspace], got %+v err=%v", got, err)
+	}
+
+	// 6. ShareExplicitDisplays with only ["0"] fails closed.
+	if _, err := SelectAuthorizedDisplays(ports.CaptureRequest{
+		ShareMode:            domain.ShareExplicitDisplays,
+		AuthorizedDisplayIDs: []string{"0"},
+	}, displays, "workspace"); !errors.Is(err, ErrNoAuthorizedDisplay) {
+		t.Fatalf("ShareExplicitDisplays([0]) want ErrNoAuthorizedDisplay, got %v", err)
+	}
+
+	// 7. SharePinnedDisplay with ["workspace"] succeeds.
+	got, err = SelectAuthorizedDisplays(ports.CaptureRequest{
+		ShareMode:            domain.SharePinnedDisplay,
+		AuthorizedDisplayIDs: []string{"workspace"},
+	}, displays, "workspace")
+	if err != nil || len(got) != 1 || got[0].ID != "workspace" {
+		t.Fatalf("SharePinnedDisplay([workspace]) want [workspace], got %+v err=%v", got, err)
+	}
+
+	// 8. SharePinnedDisplay with ["0"] fails closed (never substitute workspace for single pinned monitor).
+	if _, err := SelectAuthorizedDisplays(ports.CaptureRequest{
+		ShareMode:            domain.SharePinnedDisplay,
+		AuthorizedDisplayIDs: []string{"0"},
+	}, displays, "workspace"); !errors.Is(err, ErrNoAuthorizedDisplay) {
+		t.Fatalf("SharePinnedDisplay([0]) want ErrNoAuthorizedDisplay, got %v", err)
+	}
+
+	// 9. Malformed/single-member/duplicate CompositeMemberCSV fails closed unless "workspace" is explicitly authorized (Pi P2-1).
+	for _, badCSV := range []string{"0", "0,", ",1", "0,,1", "0,0", "0, 0"} {
+		badWS := ws
+		badWS.CompositeMemberCSV = badCSV
+		if _, err := SelectAuthorizedDisplays(ports.CaptureRequest{
+			ShareMode:            domain.ShareExplicitDisplays,
+			AuthorizedDisplayIDs: []string{"0", "1"},
+		}, []domain.DisplayInfo{badWS}, "workspace"); !errors.Is(err, ErrNoAuthorizedDisplay) {
+			t.Fatalf("bad CompositeMemberCSV %q want ErrNoAuthorizedDisplay, got %v", badCSV, err)
+		}
+	}
+}

@@ -1,7 +1,14 @@
 # Changelog
 
 All notable changes to **Dive Makeup** are documented in this file.
-All Dive Makeup releases (including `v0.7.8`–`v0.7.13`, retroactively re-licensed by the copyright holder) are licensed under **Apache-2.0**.
+All Dive Makeup releases (including `v0.7.8`–`v0.7.14`, retroactively re-licensed by the copyright holder) are licensed under **Apache-2.0**.
+
+## [v0.7.14] — 2026-12-23
+
+### Linux Wayland Fractional Scaling & Multi-Monitor Portal Hardening (`#23`)
+- **Pure-Go `zxdg_output_manager_v1` (`xdg-output-unstable-v1`) fractional HiDPI geometry**: Both `enumerateWaylandOutputs` (`internal/platform/observe`) and `waylandVirtualBackend` (`internal/executor`) now bind `zxdg_output_manager_v1` alongside `wl_output` in a single atomic `wl_display.sync` roundtrip (with all-or-nothing batch consistency fallback), reading true compositor `logical_position` and `logical_size` (`1536x864` and `2048x1152` at `1.25x` on KDE Plasma / KWin, GNOME Mutter, Sway, Hyprland, and Niri) instead of dividing by `wl_output`'s integer-ceiling `scale=2`. Aligns `--doctor`, ScreenCast stream mapping, and `zwlr_virtual_pointer_v1.motion_absolute` extents end-to-end.
+- **KDE / Portal `"Entire Workspace"` union stream mapping & composite privacy authorization**: Single-stream combined desktop captures matching the multi-monitor union bounding box (such as `3584x1152` across `1536x864 + 2048x1152`) now map to composite display `ID: "workspace"` (`CompositeMemberCSV: "0,1"`). `SelectAuthorizedDisplays` permits composite workspace captures under unrestricted `ShareFollowActive` (`--mcp-stdio` / default) and full-member `ShareExplicitDisplays`, while strictly failing closed under single-monitor `SharePinnedDisplay` or partial display authorization so unshared monitors never leak.
+- **Fail-closed proportional fractional fallback & zero-queue macOS `arm64` notarization**: Enforces `scale >= 1.0` and Wayland integer-ceiling `wl_output.scale` bounds across all proportional fallback candidates (disambiguating equal-aspect `16:9` multi-monitor setups without `xdg_output`), includes `CompositeMemberCSV` in `DisplayRevision` topology hashing, and moves `darwin/arm64` Developer ID signing & Apple notarization onto `macos-15-intel` to eliminate `macos-15` runner queue timeouts.
 
 ## [v0.7.13] — 2026-12-22
 

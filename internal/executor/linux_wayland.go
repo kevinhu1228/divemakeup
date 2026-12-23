@@ -40,6 +40,11 @@ const (
 	wlOutputEvScale    uint16 = 3
 	wlOutputModeCurr   uint32 = 1
 
+	// zxdg_output_manager_v1 & zxdg_output_v1 (xdg-output-unstable-v1)
+	zxdgOutputMgrOpGetXdgOutput uint16 = 1
+	zxdgOutputEvLogicalPos      uint16 = 0
+	zxdgOutputEvLogicalSize     uint16 = 1
+
 	// zwlr_virtual_pointer_manager_v1 & zwlr_virtual_pointer_v1
 	zwlrVPtrMgrOpCreate uint16 = 0
 	zwlrVPtrOpMotionAbs uint16 = 1
@@ -65,11 +70,15 @@ const (
 var errWaylandVirtualInputUnsupported = errors.New("executor: wayland compositor does not advertise virtual pointer/keyboard protocols")
 
 type wlOutputGeom struct {
-	x, y      int32
-	width     int32
-	height    int32
-	scale     int32
-	transform int32
+	x, y       int32
+	width      int32
+	height     int32
+	scale      int32
+	transform  int32
+	xdgX, xdgY int32
+	xdgW, xdgH int32
+	hasXdgPos  bool
+	hasXdgSize bool
 }
 
 type wlGlobal struct {
@@ -87,13 +96,14 @@ const (
 )
 
 type waylandVirtualBackend struct {
-	mu      sync.Mutex
-	conn    *net.UnixConn
-	nextID  uint32
-	seatID  uint32
-	vPtrID  uint32
-	vKbdID  uint32
-	outputs map[uint32]*wlOutputGeom
+	mu         sync.Mutex
+	conn       *net.UnixConn
+	nextID     uint32
+	seatID     uint32
+	vPtrID     uint32
+	vKbdID     uint32
+	outputs    map[uint32]*wlOutputGeom
+	xdgOutputs map[uint32]*wlOutputGeom
 
 	minX, minY     float64
 	totalW, totalH float64
@@ -137,12 +147,13 @@ func dialWaylandVirtualBackend(ctx context.Context, sockPath string) (*waylandVi
 		return nil, errors.New("executor: wayland connection is not a UnixConn")
 	}
 	b := &waylandVirtualBackend{
-		conn:      uConn,
-		nextID:    3,
-		outputs:   make(map[uint32]*wlOutputGeom),
-		totalW:    1920,
-		totalH:    1080,
-		startTime: time.Now(),
+		conn:       uConn,
+		nextID:     3,
+		outputs:    make(map[uint32]*wlOutputGeom),
+		xdgOutputs: make(map[uint32]*wlOutputGeom),
+		totalW:     1920,
+		totalH:     1080,
+		startTime:  time.Now(),
 	}
 	if err := b.handshakeLocked(ctx); err != nil {
 		_ = uConn.Close()
@@ -175,7 +186,7 @@ func (b *waylandVirtualBackend) handshakeLocked(ctx context.Context) error {
 		return err
 	}
 
-	var seatG, vPtrMgrG, vKbdMgrG *wlGlobal
+	var seatG, vPtrMgrG, vKbdMgrG, xdgOutMgrG *wlGlobal
 	var outputGlobals []wlGlobal
 
 	for i := 0; i < 4096; i++ {
@@ -228,6 +239,14 @@ func (b *waylandVirtualBackend) handshakeLocked(ctx context.Context) error {
 					g.version = 4
 				}
 				outputGlobals = append(outputGlobals, g)
+			case "zxdg_output_manager_v1":
+				if xdgOutMgrG == nil && g.version > 0 {
+					if g.version > 3 {
+						g.version = 3
+					}
+					gg := g
+					xdgOutMgrG = &gg
+				}
 			}
 			continue
 		}
@@ -263,12 +282,30 @@ func (b *waylandVirtualBackend) handshakeLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	outIDs := make([]uint32, 0, len(outputGlobals))
 	for _, og := range outputGlobals {
 		oid, bindErr := bind(og)
 		if bindErr != nil {
 			return bindErr
 		}
 		b.outputs[oid] = &wlOutputGeom{scale: 1}
+		outIDs = append(outIDs, oid)
+	}
+	if xdgOutMgrG != nil && len(outIDs) > 0 {
+		xdgMgrID, bindErr := bind(*xdgOutMgrG)
+		if bindErr != nil {
+			return bindErr
+		}
+		for _, oid := range outIDs {
+			xdgOutID := b.allocID()
+			var req []byte
+			req = append(req, wlUint32(xdgOutID)...)
+			req = append(req, wlUint32(oid)...)
+			if err := wlSendMsg(b.conn, xdgMgrID, zxdgOutputMgrOpGetXdgOutput, req); err != nil {
+				return err
+			}
+			b.xdgOutputs[xdgOutID] = b.outputs[oid]
+		}
 	}
 
 	b.vPtrID = b.allocID()
@@ -295,6 +332,25 @@ func (b *waylandVirtualBackend) handshakeLocked(ctx context.Context) error {
 }
 
 func (b *waylandVirtualBackend) handleOutputEventLocked(objID uint32, opcode uint16, payload []byte) {
+	if st, ok := b.xdgOutputs[objID]; ok {
+		switch opcode {
+		case zxdgOutputEvLogicalPos:
+			if len(payload) >= 8 {
+				st.xdgX = int32(binary.LittleEndian.Uint32(payload[0:4]))
+				st.xdgY = int32(binary.LittleEndian.Uint32(payload[4:8]))
+				st.hasXdgPos = true
+			}
+		case zxdgOutputEvLogicalSize:
+			if len(payload) >= 8 {
+				w := int32(binary.LittleEndian.Uint32(payload[0:4]))
+				h := int32(binary.LittleEndian.Uint32(payload[4:8]))
+				if w > 0 && h > 0 {
+					st.xdgW, st.xdgH, st.hasXdgSize = w, h, true
+				}
+			}
+		}
+		return
+	}
 	st, ok := b.outputs[objID]
 	if !ok {
 		return
@@ -330,24 +386,60 @@ func (b *waylandVirtualBackend) handleOutputEventLocked(objID uint32, opcode uin
 }
 
 func (b *waylandVirtualBackend) recomputeDesktopBoundsLocked() {
+	validCount := 0
+	xdgComplete := true
+	for _, st := range b.outputs {
+		if st == nil || (st.width <= 0 && (!st.hasXdgSize || st.xdgW <= 0)) {
+			continue
+		}
+		validCount++
+		if !st.hasXdgSize || st.xdgW <= 0 || st.xdgH <= 0 {
+			xdgComplete = false
+		}
+	}
+	if validCount > 1 && xdgComplete {
+		for _, st := range b.outputs {
+			if st == nil || (st.width <= 0 && (!st.hasXdgSize || st.xdgW <= 0)) {
+				continue
+			}
+			if !st.hasXdgPos {
+				xdgComplete = false
+				break
+			}
+		}
+	}
 	first := true
 	var minX, minY, maxX, maxY float64
 	for _, st := range b.outputs {
-		if st == nil || st.width <= 0 || st.height <= 0 {
+		if st == nil {
 			continue
 		}
-		sc := float64(st.scale)
-		if sc < 1 {
-			sc = 1
-		}
-		lw := float64(st.width) / sc
-		lh := float64(st.height) / sc
-		switch st.transform {
-		case 1, 3, 5, 7:
-			lw, lh = lh, lw
-		}
+		var lw, lh float64
 		x0 := float64(st.x)
 		y0 := float64(st.y)
+		if xdgComplete && st.hasXdgSize && st.xdgW > 0 && st.xdgH > 0 {
+			// zxdg_output_v1.logical_size is already in rotated compositor logical coordinates.
+			lw = float64(st.xdgW)
+			lh = float64(st.xdgH)
+			if st.hasXdgPos {
+				x0 = float64(st.xdgX)
+				y0 = float64(st.xdgY)
+			}
+		} else {
+			if st.width <= 0 || st.height <= 0 {
+				continue
+			}
+			sc := float64(st.scale)
+			if sc < 1 {
+				sc = 1
+			}
+			lw = float64(st.width) / sc
+			lh = float64(st.height) / sc
+			switch st.transform {
+			case 1, 3, 5, 7:
+				lw, lh = lh, lw
+			}
+		}
 		x1 := x0 + lw
 		y1 := y0 + lh
 		if first {

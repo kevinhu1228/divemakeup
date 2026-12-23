@@ -916,11 +916,11 @@ func (o *Observer) updateTopologyRevision(displays []domain.DisplayInfo) uint64 
 
 	h := sha256.New()
 	for _, d := range sorted {
-		fmt.Fprintf(h, "%s|%t|%.2f,%.2f,%.2f,%.2f|%.2f,%.2f,%.2f,%.2f|%.4f|%d;",
+		fmt.Fprintf(h, "%s|%t|%.2f,%.2f,%.2f,%.2f|%.2f,%.2f,%.2f,%.2f|%.4f|%d|%s;",
 			d.ID, d.IsPrimary,
 			d.PhysicalBounds.X, d.PhysicalBounds.Y, d.PhysicalBounds.Width, d.PhysicalBounds.Height,
 			d.LogicalBounds.X, d.LogicalBounds.Y, d.LogicalBounds.Width, d.LogicalBounds.Height,
-			d.ScaleFactor, d.RotationDegrees)
+			d.ScaleFactor, d.RotationDegrees, d.CompositeMemberCSV)
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
 	o.mu.Lock()
