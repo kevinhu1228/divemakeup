@@ -555,7 +555,7 @@ func TestV075VendorFallbackResolutionAndImageConsent(t *testing.T) {
 		wantModel string
 	}{
 		{config.ProviderOpenAI, config.SecretKeyOpenAIAPIKey, "https://api.openai.com/v1/chat/completions", "gpt-4o"},
-		{config.ProviderGemini, config.SecretKeyGeminiAPIKey, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-2.5-flash"},
+		{config.ProviderGemini, config.SecretKeyGeminiAPIKey, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-3.5-flash-lite"},
 	} {
 		cfg := config.DefaultConfig()
 		cfg.Planner.Enabled = false

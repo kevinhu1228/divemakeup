@@ -2,8 +2,11 @@ package mygoadapter
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -660,9 +663,206 @@ func (m *MicCapturer) WaitCallbacks() {
 func (m *MicCapturer) drainQueue() {
 	for {
 		select {
-		case <-m.frameCh:
+		case fr, ok := <-m.frameCh:
+			if !ok {
+				return
+			}
+			if len(fr.PCM16) > 0 {
+				clear(fr.PCM16)
+			}
 		default:
 			return
 		}
 	}
+}
+
+const (
+	// Low-volume bounded auto-gain thresholds for quiet headset microphones (v0.7.15).
+	LowVolumeGainMinRMS   = 0.003
+	LowVolumeGainMaxRMS   = 0.022
+	LowVolumeGainFactor   = 2.2
+	LowVolumeGainMaxAbs16 = 32767.0
+
+	// Local microphone probe classification thresholds (v0.7.15).
+	MicProbeSilentMaxRMS    = 0.0025
+	MicProbeLowVolumeMaxRMS = 0.020
+	DefaultMicProbeDuration = 6 * time.Second
+)
+
+// DownmixStereoPCM16ToMono converts interleaved stereo PCM16LE bytes into mono PCM16LE bytes
+// by averaging left and right channels with saturation clamping.
+func DownmixStereoPCM16ToMono(pcm []byte) []byte {
+	frameCount := len(pcm) / 4
+	if frameCount <= 0 {
+		return nil
+	}
+	out := make([]byte, frameCount*2)
+	for i := 0; i < frameCount; i++ {
+		left := int32(int16(binary.LittleEndian.Uint16(pcm[i*4 : i*4+2])))
+		right := int32(int16(binary.LittleEndian.Uint16(pcm[i*4+2 : i*4+4])))
+		avg := (left + right) / 2
+		if avg > 32767 {
+			avg = 32767
+		} else if avg < -32767 {
+			avg = -32767
+		}
+		binary.LittleEndian.PutUint16(out[i*2:i*2+2], uint16(int16(avg)))
+	}
+	return out
+}
+
+// ApplyBoundedLowVolumeGainPCM16 applies a gentle 2.2x gain to quiet speech-band PCM16LE
+// frames (0.003 <= rms < 0.022) clamped strictly to [-32767, 32767], leaving dead silence
+// (rms < 0.003) and normal/loud audio untouched so noise floor is never amplified.
+func ApplyBoundedLowVolumeGainPCM16(pcm []byte) (out []byte, rms float64, boosted bool) {
+	aligned := len(pcm) &^ 1
+	if aligned == 0 {
+		return nil, 0, false
+	}
+	src := pcm[:aligned]
+	rms = media.PCM16RMSLevel(src)
+	if rms < LowVolumeGainMinRMS || rms >= LowVolumeGainMaxRMS {
+		return slices.Clone(src), rms, false
+	}
+	out = make([]byte, aligned)
+	for i := 0; i < aligned; i += 2 {
+		sample := float64(int16(binary.LittleEndian.Uint16(src[i : i+2])))
+		scaled := math.Round(sample * LowVolumeGainFactor)
+		if scaled > LowVolumeGainMaxAbs16 {
+			scaled = LowVolumeGainMaxAbs16
+		} else if scaled < -LowVolumeGainMaxAbs16 {
+			scaled = -LowVolumeGainMaxAbs16
+		}
+		binary.LittleEndian.PutUint16(out[i:i+2], uint16(int16(scaled)))
+	}
+	return out, rms, true
+}
+
+// MicLocalProbeResult summarizes an in-memory, zero-disk, zero-network microphone self-test.
+type MicLocalProbeResult struct {
+	PeakRMS    float64
+	MeanRMS    float64
+	FrameCount int
+	Silent     bool
+	LowVolume  bool
+}
+
+// ProbeMicrophoneLocal captures microphone energy purely in memory for up to duration
+// (default 6s, cancellable early), emits live RMS callbacks, zeroes every PCM buffer
+// immediately after measuring, and classifies silence or low input volume.
+// System/loopback DeviceIDs are rejected fail-closed via validateMicrophoneDeviceID.
+func ProbeMicrophoneLocal(
+	ctx context.Context,
+	deviceID string,
+	duration time.Duration,
+	backend audiocapture.Backend,
+	onLevel func(rms float64),
+) (MicLocalProbeResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if duration <= 0 {
+		duration = DefaultMicProbeDuration
+	}
+	if duration > 15*time.Second {
+		duration = 15 * time.Second
+	}
+	trimmedID := strings.TrimSpace(deviceID)
+	if err := validateMicrophoneDeviceID(trimmedID, backend); err != nil {
+		return MicLocalProbeResult{}, err
+	}
+	mc, err := NewMicCapturer(MicOptions{
+		DeviceID:    trimmedID,
+		SampleRate:  DefaultMicSampleRate,
+		HighPass:    true,
+		MaxDuration: duration,
+		Backend:     backend,
+	})
+	if err != nil {
+		return MicLocalProbeResult{}, err
+	}
+	var closedOnce sync.Once
+	stopCapturer := func() {
+		closedOnce.Do(func() {
+			mc.Abort()
+			_ = mc.Close()
+			mc.WaitCallbacks()
+		})
+	}
+	defer stopCapturer()
+	if err := mc.Start(1); err != nil {
+		return MicLocalProbeResult{}, err
+	}
+
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+
+	var (
+		peakRMS float64
+		sumRMS  float64
+		frames  int
+	)
+	recordFrame := func(fr MicFrame) {
+		rms := fr.RMS
+		if math.IsNaN(rms) || math.IsInf(rms, 0) || rms < 0 {
+			rms = 0
+		}
+		if len(fr.PCM16) > 0 {
+			clear(fr.PCM16)
+		}
+		if rms > peakRMS {
+			peakRMS = rms
+		}
+		sumRMS += rms
+		frames++
+		if onLevel != nil {
+			onLevel(rms)
+		}
+	}
+
+loop:
+	for {
+		select {
+		case <-ctx.Done():
+			break loop
+		case <-timer.C:
+			break loop
+		case fr, ok := <-mc.Frames():
+			if !ok {
+				break loop
+			}
+			recordFrame(fr)
+		}
+	}
+	// Drain any already-queued frames non-blockingly and zero their PCM bytes, then stop the
+	// producer and perform a final zeroing drain via stopCapturer().
+drain:
+	for {
+		select {
+		case fr, ok := <-mc.Frames():
+			if !ok {
+				break drain
+			}
+			recordFrame(fr)
+		default:
+			break drain
+		}
+	}
+	stopCapturer()
+
+	var meanRMS float64
+	if frames > 0 {
+		meanRMS = sumRMS / float64(frames)
+	}
+	res := MicLocalProbeResult{
+		PeakRMS:    peakRMS,
+		MeanRMS:    meanRMS,
+		FrameCount: frames,
+		Silent:     peakRMS < MicProbeSilentMaxRMS,
+		LowVolume:  peakRMS >= MicProbeSilentMaxRMS && peakRMS < MicProbeLowVolumeMaxRMS,
+	}
+	if ctx.Err() != nil && frames == 0 {
+		return res, ctx.Err()
+	}
+	return res, nil
 }

@@ -43,7 +43,29 @@ var _ ports.ActionProposer = (*ipcActionProposer)(nil)
 func (p *ipcActionProposer) Propose(ctx context.Context, prop domain.ActionProposal) (domain.ActionResult, error) {
 	var resp ipc.ProposalResponse
 	if err := p.client.Call(ctx, ipc.MsgActionProposal, ipc.ProposalRequest{Proposal: prop}, &resp); err != nil {
-		return domain.ActionResult{ActionID: prop.ActionID, Epoch: prop.Epoch, Outcome: domain.OutcomeUnknown, Reason: err.Error()}, err
+		out := domain.ActionResult{ActionID: prop.ActionID, Epoch: prop.Epoch, Outcome: domain.OutcomeUnknown, Reason: err.Error()}
+		if ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			// Reconcile broker-authoritative definite non-executed outcomes (OutcomeRejected / OutcomeFailed)
+			// while never downgrading Submitted/Verified to an unverified error branch (Pi P2-1 & P2-2).
+			qCtx, qCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+			var ar ipc.ActionResultResponse
+			qErr := p.client.Call(qCtx, ipc.MsgActionResult, ipc.ActionResultRequest{ActionID: prop.ActionID}, &ar)
+			qCancel()
+			if qErr == nil &&
+				ar.State == "finished" &&
+				(ar.ActionID == "" || ar.ActionID == prop.ActionID) &&
+				(ar.Epoch == 0 || prop.Epoch == 0 || ar.Epoch == prop.Epoch) &&
+				(ar.Outcome == domain.OutcomeRejected || ar.Outcome == domain.OutcomeFailed) {
+				out.Outcome = ar.Outcome
+				if ar.Epoch != 0 {
+					out.Epoch = ar.Epoch
+				}
+				if strings.TrimSpace(ar.Reason) != "" {
+					out.Reason = ar.Reason
+				}
+			}
+		}
+		return out, err
 	}
 	return resp.Result, nil
 }
@@ -472,6 +494,9 @@ func runClassicTask(
 		return 1
 	}
 	defer config.ZeroBytes(resolved.APIKey)
+	if resolved.RemappedFromModel != "" {
+		logger.Warn("remapped realtime-only WebSocket model to HTTP planner model", "from_model", resolved.RemappedFromModel, "to_model", resolved.Model)
+	}
 	logger.Info("resolved classic planner", "source", resolved.Source, "protocol", resolved.Protocol, "model", resolved.Model, "cli_bridge", resolved.CLIBridge)
 
 	// Fail-closed CLI subscription bridge path (v0.7.0 / ADR-0006): ZERO HTTP/TLS requests, never falls back to HTTPS!
@@ -566,6 +591,9 @@ func runClassicTask(
 		cooldown := time.Duration(persistedCfg.Fallback.CooldownSeconds) * time.Second
 		if fbResolved, ok := resolveClassicFallbackPlanner(persistedCfg, resolved, secReader); ok {
 			defer config.ZeroBytes(fbResolved.APIKey)
+			if fbResolved.RemappedFromModel != "" {
+				logger.Warn("remapped realtime-only WebSocket fallback model to HTTP planner model", "from_model", fbResolved.RemappedFromModel, "to_model", fbResolved.Model)
+			}
 			fbSendImage := shouldSendPlannerImages(persistedCfg, fbResolved, groundingMode)
 			fbPlanner, closeFB, fbErr := buildHTTPPlanner(fbResolved, fbSendImage)
 			if fbErr != nil {
@@ -680,6 +708,7 @@ func runClassicTask(
 				Enabled:     el.Enabled,
 				Focused:     el.Focused,
 				Sensitive:   el.Sensitive,
+				Checked:     el.Checked,
 			})
 		}
 		return out, snap.Truncated
@@ -796,6 +825,15 @@ func runClassicTask(
 		SpokenSummary: res.Summary,
 		ResumeNote:    res.Detail,
 	}, nil)
+
+	// Synchronously release the write lease BEFORE emitting RunResult JSON on stdout so
+	// SafetyBroker clears writeOwnerID (HasActiveWork()==false) and re-stamps ActionJournal
+	// entries before the UI displays task completion or accepts immediate follow-up/Undo clicks.
+	if res.Status != classic.RunPausedApproval {
+		relCtx, relCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = client.Call(relCtx, ipc.MsgLeaseRelease, ipc.LeaseRequest{}, nil)
+		relCancel()
+	}
 
 	costSnap := telemetry.DefaultSessionCostTracker().Snapshot()
 	stdoutPayload := struct {

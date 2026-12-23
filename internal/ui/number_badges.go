@@ -289,12 +289,22 @@ func BuildNumberedTargets(elements []observe.UIElement, winBounds domain.Rect, d
 
 // FormatFastClickGoal formats a direct [DIVE_FAST_CLICK ...] micro-command goal targeting target.
 func FormatFastClickGoal(target NumberedTarget, mode string) string {
+	return FormatFastClickGoalWithWindow(target, mode, "")
+}
+
+// FormatFastClickGoalWithWindow formats a direct [DIVE_FAST_CLICK ...] micro-command goal optionally
+// pinned to a broker-verified TargetWindowID so focus drift between verification and dispatch fails closed.
+func FormatFastClickGoalWithWindow(target NumberedTarget, mode, windowID string) string {
 	switch mode {
 	case "double", "right":
 	default:
 		mode = "single"
 	}
 	label := sanitizeFastClickLabel(target.Label)
+	win := sanitizeFastClickLabel(windowID)
+	if win != "" {
+		return fmt.Sprintf("[DIVE_FAST_CLICK x=%d y=%d mode=%s win=%q label=%q]", int(math.Round(target.Center.X)), int(math.Round(target.Center.Y)), mode, win, label)
+	}
 	return fmt.Sprintf("[DIVE_FAST_CLICK x=%d y=%d mode=%s label=%q]", int(math.Round(target.Center.X)), int(math.Round(target.Center.Y)), mode, label)
 }
 

@@ -30,7 +30,7 @@ import (
 )
 
 // Version is stamped at release build time via -ldflags "-X github.com/web-casa/divemakeup/internal/launcher.Version=...".
-var Version = "0.7.14"
+var Version = "0.7.15"
 
 const (
 	defaultControlHeartbeat = 5 * time.Second
@@ -325,6 +325,7 @@ type Orchestrator struct {
 	lastExecTask    execTaskSnapshot
 	lastErr         string
 	lastErrCode     string
+	tccResetRunner  func(ctx context.Context, args []string) error
 }
 
 type activeExecJob struct {
@@ -1954,6 +1955,80 @@ func (o *Orchestrator) handleControlIPC(ctx context.Context, vp ipc.VerifiedPrin
 			}
 			st := o.localSTT.StatusPayload()
 			return ipc.UserIntentResponse{Mode: o.currentMode(), LocalSTT: &st}, nil
+
+		case "undo_last_action":
+			o.mu.Lock()
+			mode := o.mode
+			appPID := o.approvalProc.pid()
+			bc := o.brokerClient
+			tier := o.approvalTier
+			ready := bc != nil && mode == "controlled_exec"
+			o.mu.Unlock()
+			if !ready {
+				return ipc.UserIntentResponse{
+					Mode:         mode,
+					ApprovalPID:  appPID,
+					BrokerReady:  false,
+					ApprovalTier: tier,
+					UndoResult: &ipc.UndoActionResponse{
+						Status: "empty",
+						Detail: "controlled execution is not active",
+					},
+				}, nil
+			}
+			callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			var undoResp ipc.UndoActionResponse
+			callErr := bc.Call(callCtx, ipc.MsgUndoLastAction, map[string]any{}, &undoResp)
+			cancel()
+			if callErr != nil {
+				return nil, fmt.Errorf("launcher: undo last action failed: %w", callErr)
+			}
+			return ipc.UserIntentResponse{
+				Mode:         mode,
+				ApprovalPID:  appPID,
+				BrokerReady:  true,
+				ApprovalTier: tier,
+				UndoResult:   &undoResp,
+			}, nil
+
+		case "reset_macos_tcc_permission":
+			var service string
+			switch strings.ToLower(strings.TrimSpace(req.Target)) {
+			case "accessibility":
+				service = "Accessibility"
+			case "screen_recording":
+				service = "ScreenCapture"
+			default:
+				return nil, fmt.Errorf("launcher: unsupported macOS TCC reset target %q", req.Target)
+			}
+			if runtime.GOOS != "darwin" {
+				return ipc.UserIntentResponse{
+					Mode:   o.currentMode(),
+					Detail: "reset_macos_tcc_permission is only available on macOS",
+				}, nil
+			}
+			args := []string{"reset", service, "com.webcasa.divemakeup"}
+			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			runner := o.tccResetRunner
+			if runner == nil {
+				runner = func(c context.Context, a []string) error {
+					return exec.CommandContext(c, "/usr/bin/tccutil", a...).Run()
+				}
+			}
+			if err := runner(rctx, args); err != nil {
+				return nil, fmt.Errorf("launcher: reset macOS TCC permission %s failed: %w", service, err)
+			}
+			return ipc.UserIntentResponse{
+				Mode:   o.currentMode(),
+				Detail: "reset macOS TCC permission: " + service,
+			}, nil
+
+		case "practice_approval":
+			return ipc.UserIntentResponse{
+				Mode:   o.currentMode(),
+				Detail: "practice_approval_ready",
+			}, nil
 
 		case "reveal_app_in_finder":
 			return o.handleRevealAppInFinder(ctx)

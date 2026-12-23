@@ -42,6 +42,7 @@ type UIElement struct {
 	Enabled     bool        `json:"enabled"`
 	Focused     bool        `json:"focused"`
 	Sensitive   bool        `json:"sensitive"`
+	Checked     *bool       `json:"checked,omitempty"`
 }
 
 // SanitizeAXLabel strips control characters, runs secret redaction BEFORE truncation, and caps

@@ -1175,12 +1175,22 @@ func (e *darwinExecutor) ExecuteWithProgress(ctx context.Context, act domain.Act
 		e.setAutomation(true)
 		defer e.setAutomation(false)
 		var lastErr error
+		allNotFound := false
 		for _, args := range darwinOpenAppArgs(cleanApp) {
-			if err := exec.CommandContext(ctx, "/usr/bin/open", args...).Run(); err == nil {
+			out, err := exec.CommandContext(ctx, "/usr/bin/open", args...).CombinedOutput()
+			if err == nil {
 				return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
-			} else {
-				lastErr = err
 			}
+			lastErr = err
+			lowOut := strings.ToLower(string(out))
+			if strings.Contains(lowOut, "unable to find application") || strings.Contains(lowOut, "cannot find application") {
+				allNotFound = true
+			} else {
+				allNotFound = false
+			}
+		}
+		if allNotFound {
+			return domain.OutcomeFailed, broker.ExecProgress{}, fmt.Errorf("darwin open_app failed for %q [open_app_not_found]: %w", cleanApp, lastErr)
 		}
 		return domain.OutcomeFailed, broker.ExecProgress{}, fmt.Errorf("darwin open_app failed for %q: %w", cleanApp, lastErr)
 	}

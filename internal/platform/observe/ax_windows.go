@@ -29,6 +29,7 @@ var (
 	procGetClassNameWPhase2    = modUser32Phase2.NewProc("GetClassNameW")
 	procGetWindowLongWPhase2   = modUser32Phase2.NewProc("GetWindowLongW")
 	procIsWindowEnabledPhase2  = modUser32Phase2.NewProc("IsWindowEnabled")
+	procGetGUIThreadInfoPhase2 = modUser32Phase2.NewProc("GetGUIThreadInfo")
 
 	enumChildMu   sync.RWMutex
 	enumChildID   atomic.Uintptr
@@ -60,6 +61,43 @@ func runEnumChildWindows(parent uintptr, fn func(hwnd uintptr) bool) {
 		enumChildMu.Unlock()
 	}()
 	_, _, _ = procEnumChildWindowsPhase2.Call(parent, enumChildProc, id)
+}
+
+type winGUIThreadInfo struct {
+	cbSize        uint32
+	flags         uint32
+	hwndActive    uintptr
+	hwndFocus     uintptr
+	hwndCapture   uintptr
+	hwndMenuOwner uintptr
+	hwndMoveSize  uintptr
+	hwndCaret     uintptr
+	rcCaret       winRect
+}
+
+func focusedChildHWNDForRoot(targetRoot uintptr) uintptr {
+	if targetRoot == 0 || procGetGUIThreadInfoPhase2.Find() != nil {
+		return 0
+	}
+	tid, _, _ := procGetWindowThreadProcessId.Call(targetRoot, 0)
+	if tid == 0 {
+		return 0
+	}
+	var gti winGUIThreadInfo
+	gti.cbSize = uint32(unsafe.Sizeof(gti))
+	if ok, _, _ := procGetGUIThreadInfoPhase2.Call(tid, uintptr(unsafe.Pointer(&gti))); ok == 0 {
+		return 0
+	}
+	return gti.hwndFocus
+}
+
+func isWindowsPasswordClass(cls string, style uintptr) bool {
+	lower := strings.ToLower(strings.TrimSpace(cls))
+	isEdit := strings.Contains(lower, "edit") || strings.Contains(lower, "richedit")
+	if isEdit && (style&winESPassword) != 0 {
+		return true
+	}
+	return strings.Contains(lower, "password") || strings.Contains(lower, "credential")
 }
 
 // IsAccessibilityTrusted returns true on Windows where read-only Win32/UIA observation requires no TCC grant.
@@ -103,6 +141,7 @@ func SnapshotUIElements(ctx context.Context, runner *BoundedAXRunner, pid int) (
 		if targetRoot == 0 {
 			return snap, nil
 		}
+		focusedHWND := focusedChildHWNDForRoot(targetRoot)
 
 		// Read root window title via already-bound read-only GetWindowTextW and propagate
 		// ancestor sensitivity + secret-redacted ParentTitle to child controls (Codex P1-8).
@@ -179,7 +218,7 @@ func SnapshotUIElements(ctx context.Context, runner *BoundedAXRunner, pid int) (
 			lowerCls := strings.ToLower(cls)
 			isEdit := strings.Contains(lowerCls, "edit") || strings.Contains(lowerCls, "richedit")
 			ancParent, ancSensitive := resolveNearestParent(child)
-			sensitive := rootSensitive || ancSensitive || (isEdit && (style&winESPassword) != 0) || strings.Contains(lowerCls, "password")
+			sensitive := rootSensitive || ancSensitive || isWindowsPasswordClass(cls, style)
 
 			name := ""
 			elemParent := ""
@@ -208,6 +247,7 @@ func SnapshotUIElements(ctx context.Context, runner *BoundedAXRunner, pid int) (
 					Height: float64(rc.Bottom - rc.Top),
 				},
 				Enabled:   en != 0 && !sensitive,
+				Focused:   focusedHWND != 0 && child == focusedHWND,
 				Sensitive: sensitive,
 			})
 			return true

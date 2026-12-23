@@ -257,3 +257,130 @@ func TestStreamingPlayerClockAndChimeEchoSuppression(t *testing.T) {
 		t.Fatalf("expected PlaybackClock epoch=2 speaking=false after Interrupt, got %+v", snap)
 	}
 }
+
+type constantAmpStream struct {
+	format audiocapture.Format
+	amp    float32
+	closed atomic.Bool
+}
+
+func (s *constantAmpStream) Format() audiocapture.Format { return s.format }
+func (s *constantAmpStream) Close() error {
+	s.closed.Store(true)
+	return nil
+}
+func (s *constantAmpStream) Read(dst []float32) (int, error) {
+	if s.closed.Load() {
+		return 0, io.EOF
+	}
+	n := min(len(dst), 160)
+	for i := 0; i < n; i++ {
+		if i%2 == 0 {
+			dst[i] = s.amp
+		} else {
+			dst[i] = -s.amp
+		}
+	}
+	time.Sleep(5 * time.Millisecond)
+	return n, nil
+}
+
+func TestApplyBoundedLowVolumeGainAndStereoDownmix(t *testing.T) {
+	// 1. Dead silence (< 0.003) is NOT boosted.
+	quiet := make([]byte, 64)
+	for i := 0; i < len(quiet); i += 2 {
+		quiet[i] = 10 // ~0.0003 RMS
+	}
+	out, rms, boosted := ApplyBoundedLowVolumeGainPCM16(quiet)
+	if boosted || rms >= LowVolumeGainMinRMS || len(out) != len(quiet) {
+		t.Fatalf("dead silence should not boost: rms=%f boosted=%v len=%d", rms, boosted, len(out))
+	}
+
+	// 2. Quiet speech (0.003 <= rms < 0.022) IS gently boosted by ~2.2x.
+	lowSpeech := make([]byte, 64)
+	for i := 0; i < len(lowSpeech); i += 2 {
+		lowSpeech[i] = 0x2C // 300 (~0.00915 RMS)
+		lowSpeech[i+1] = 0x01
+	}
+	out, rms, boosted = ApplyBoundedLowVolumeGainPCM16(lowSpeech)
+	if !boosted || rms < LowVolumeGainMinRMS || rms >= LowVolumeGainMaxRMS {
+		t.Fatalf("quiet speech should boost: rms=%f boosted=%v", rms, boosted)
+	}
+	gotSample := int16(out[0]) | (int16(out[1]) << 8)
+	if gotSample != 660 {
+		t.Fatalf("boosted sample = %d, want 660 (300*2.2)", gotSample)
+	}
+
+	// 3. Normal speech (>= 0.022) is NOT boosted.
+	normal := make([]byte, 64)
+	for i := 0; i < len(normal); i += 2 {
+		normal[i] = 0xE8 // 1000 (~0.0305 RMS)
+		normal[i+1] = 0x03
+	}
+	if _, _, boosted := ApplyBoundedLowVolumeGainPCM16(normal); boosted {
+		t.Fatal("normal speech must not be boosted")
+	}
+
+	// 4. Stereo-to-mono downmix averages L/R cleanly.
+	stereo := []byte{
+		0xE8, 0x03, // L = 1000
+		0xF4, 0x01, // R = 500
+	}
+	mono := DownmixStereoPCM16ToMono(stereo)
+	if len(mono) != 2 {
+		t.Fatalf("mono len = %d, want 2", len(mono))
+	}
+	avg := int16(mono[0]) | (int16(mono[1]) << 8)
+	if avg != 750 {
+		t.Fatalf("mono avg = %d, want 750", avg)
+	}
+}
+
+func TestProbeMicrophoneLocal_ClassificationAndForbiddenDevice(t *testing.T) {
+	// Forbidden loopback device rejected fail-closed.
+	if _, err := ProbeMicrophoneLocal(context.Background(), "loopback:default", 50*time.Millisecond, nil, nil); !errors.Is(err, ErrDisallowedAudioDevice) {
+		t.Fatalf("expected ErrDisallowedAudioDevice for loopback probe, got %v", err)
+	}
+
+	makeBackend := func(amp float32) audiocapture.Backend {
+		return audiocapture.NewFakeBackend(
+			[]audiocapture.Device{{ID: "mic-1", Name: "USB Mic", Kind: audiocapture.KindMicrophone, Channels: 1, SampleRate: 16000, IsDefault: true}},
+			func(req audiocapture.StreamRequest) (audiocapture.Stream, error) {
+				if req.SystemAudio {
+					t.Error("ProbeMicrophoneLocal must NEVER set SystemAudio=true")
+				}
+				return &constantAmpStream{format: audiocapture.PresetSpeech, amp: amp}, nil
+			},
+		)
+	}
+
+	// Silent probe.
+	var levelCalls atomic.Int32
+	resSilent, err := ProbeMicrophoneLocal(context.Background(), "mic-1", 60*time.Millisecond, makeBackend(0.0005), func(float64) {
+		levelCalls.Add(1)
+	})
+	if err != nil {
+		t.Fatalf("silent probe err: %v", err)
+	}
+	if !resSilent.Silent || resSilent.LowVolume || resSilent.FrameCount == 0 || levelCalls.Load() == 0 {
+		t.Fatalf("unexpected silent probe result: %+v calls=%d", resSilent, levelCalls.Load())
+	}
+
+	// Low-volume probe.
+	resLow, err := ProbeMicrophoneLocal(context.Background(), "mic-1", 60*time.Millisecond, makeBackend(0.008), nil)
+	if err != nil {
+		t.Fatalf("low-volume probe err: %v", err)
+	}
+	if resLow.Silent || !resLow.LowVolume {
+		t.Fatalf("unexpected low-volume probe result: %+v", resLow)
+	}
+
+	// Normal volume probe.
+	resOK, err := ProbeMicrophoneLocal(context.Background(), "mic-1", 60*time.Millisecond, makeBackend(0.15), nil)
+	if err != nil {
+		t.Fatalf("normal probe err: %v", err)
+	}
+	if resOK.Silent || resOK.LowVolume || resOK.PeakRMS < 0.05 {
+		t.Fatalf("unexpected ok probe result: %+v", resOK)
+	}
+}

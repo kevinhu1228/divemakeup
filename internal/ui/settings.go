@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"runtime"
 	"slices"
 	"strconv"
@@ -109,6 +110,12 @@ func DecisionStructuredPresets(c Copy) []CustomModelPreset {
 	}
 }
 
+// MicDeviceChoice represents one enumerated physical/virtual microphone input option.
+type MicDeviceChoice struct {
+	ID   string
+	Name string
+}
+
 // SettingsState holds reactive Signals for the 100% Native GPU Control Center (zero WebView).
 // API key drafts are strictly write-only: TextInput uses Password(true), Save copies into a
 // temporary []byte zeroed by config.ZeroBytes, and KeyDraft.Set("") immediately drops UI reference.
@@ -191,6 +198,7 @@ type SettingsState struct {
 	Skills               *SkillsPanelState
 	SelfCheckReport      *ui.Signal[*SelfCheckReport]
 	SelfCheckRunning     *ui.Signal[bool]
+	SelfCheckExtra       *SelfCheckExtra
 	SessionCostText      *ui.Signal[string]
 	MCPHostSelected      *ui.Signal[string]
 	MCPCopyStatus        *ui.Signal[string]
@@ -202,6 +210,16 @@ type SettingsState struct {
 	Displays             *ui.Signal[*[]DisplayChoice]
 	ShareConfig          *ui.Signal[*config.ShareConfig]
 	MicEnabled           *ui.Signal[bool]
+	MicDeviceID          *ui.Signal[string]
+	MicDevices           *ui.Signal[*[]MicDeviceChoice]
+	MicTestRunning       *ui.Signal[bool]
+	MicTestLevel         *ui.Signal[float32]
+	MicTestStatus        *ui.Signal[string]
+	MicTestTone          *ui.Signal[string] // "ok" | "warn" | "err" | ""
+	ShowMacOSTCCReset    bool
+	OnRefreshMicDevices  func()
+	OnTestMicrophone     func()
+	OnResetMacOSTCC      func(target string)
 	HandsFree            *ui.Signal[bool]
 	LauncherConnected    *ui.Signal[bool]
 	ExecMode             *ui.Signal[bool]
@@ -374,73 +392,84 @@ func NewSettingsState(langSig *ui.Signal[Language], initialCfg config.Config, ke
 	}
 	builtinSkillsReg, _ := skills.NewRegistry(skills.RegistryOptions{IncludeBuiltin: true})
 	return &SettingsState{
-		Lang:                          langSig,
-		LangPref:                      ui.NewSignal(langPref),
-		Theme:                         ui.NewSignal(NormalizeThemeMode(cfg.UI.Theme)),
-		ActiveTab:                     ui.NewSignal(TabModels),
-		ModelsSub:                     ui.NewSignal(ModelsSubRealtime),
-		Provider:                      ui.NewSignal(string(cfg.Provider.Active)),
-		QwenRegion:                    ui.NewSignal(string(cfg.Provider.QwenRegion)),
-		QwenModel:                     ui.NewSignal(qwenModel),
-		WorkspaceID:                   ui.NewSignal(cfg.Provider.WorkspaceID),
-		GeminiModel:                   ui.NewSignal(geminiModel),
-		OpenAIModel:                   ui.NewSignal(openaiModel),
-		DoubaoModel:                   ui.NewSignal(doubaoModel),
-		DoubaoVoice:                   ui.NewSignal(doubaoVoice),
-		CustomProtocol:                ui.NewSignal(customProto),
-		CustomBaseURL:                 ui.NewSignal(customURL),
-		CustomModel:                   ui.NewSignal(customModel),
-		PrimaryLocalMode:              ui.NewSignal(primaryLocalMode),
-		ShowMoreCustomPresets:         ui.NewSignal(false),
-		ShowMoreDecisionPresets:       ui.NewSignal(false),
-		ShowMorePlannerPresets:        ui.NewSignal(false),
-		cloudCustomProtocol:           cloudProto,
-		cloudCustomURL:                cloudURL,
-		cloudCustomModel:              cloudMod,
-		KeyDraft:                      ui.NewSignal(""),
-		KeyConfigured:                 ui.NewSignal(keyConfigured),
-		TestingConn:                   ui.NewSignal(false),
-		ConnResultText:                ui.NewSignal(""),
-		ConnResultError:               ui.NewSignal(false),
-		DecisionStrategy:              ui.NewSignal(string(cfg.Decision.EffectiveStrategy())),
-		DecisionBackend:               ui.NewSignal(string(cfg.Decision.EffectiveBackend())),
-		DecisionGeminiModel:           ui.NewSignal(decGeminiModel),
-		DecisionClefAccountID:         ui.NewSignal(cfg.Decision.ClefAccountID),
-		DecisionClefModel:             ui.NewSignal(decClefModel),
-		DecisionStructuredURL:         ui.NewSignal(decStructURL),
-		DecisionStructuredModel:       ui.NewSignal(decStructModel),
-		DecisionKeyDraft:              ui.NewSignal(""),
-		DecisionKeyConfigured:         ui.NewSignal(false),
-		DecisionTesting:               ui.NewSignal(false),
-		DecisionConnText:              ui.NewSignal(""),
-		DecisionConnError:             ui.NewSignal(false),
-		PlannerEnabled:                ui.NewSignal(cfg.Planner.Enabled),
-		PlannerProtocol:               ui.NewSignal(string(cfg.Planner.EffectiveProtocol())),
-		PlannerBaseURL:                ui.NewSignal(planURL),
-		PlannerModel:                  ui.NewSignal(planModel),
-		PlannerKeyDraft:               kv.DraftFor(config.SecretKeyPlannerAPIKey),
-		PlannerKeyConfigured:          ui.NewSignal(false),
-		PlannerTesting:                ui.NewSignal(false),
-		PlannerConnText:               ui.NewSignal(""),
-		PlannerConnError:              ui.NewSignal(false),
-		GroundingTesting:              ui.NewSignal(false),
-		GroundingConnText:             ui.NewSignal(""),
-		GroundingConnError:            ui.NewSignal(false),
-		STTTesting:                    ui.NewSignal(false),
-		STTConnText:                   ui.NewSignal(""),
-		STTConnError:                  ui.NewSignal(false),
-		TTSTesting:                    ui.NewSignal(false),
-		TTSConnText:                   ui.NewSignal(""),
-		TTSConnError:                  ui.NewSignal(false),
-		probeCancels:                  make(map[string]context.CancelFunc),
-		V030:                          NewV030ModelSection(cfg),
-		V041:                          NewV041ControlSection(cfg),
-		KeyVault:                      kv,
-		LocalLLM:                      NewLocalLLMUISection(cfg),
-		LocalSTT:                      NewLocalSTTUISection(),
-		Skills:                        NewSkillsPanelState(langSig, builtinSkillsReg),
-		SelfCheckReport:               ui.NewSignal[*SelfCheckReport](nil),
-		SelfCheckRunning:              ui.NewSignal(false),
+		Lang:                    langSig,
+		LangPref:                ui.NewSignal(langPref),
+		Theme:                   ui.NewSignal(NormalizeThemeMode(cfg.UI.Theme)),
+		ActiveTab:               ui.NewSignal(TabModels),
+		ModelsSub:               ui.NewSignal(ModelsSubRealtime),
+		Provider:                ui.NewSignal(string(cfg.Provider.Active)),
+		QwenRegion:              ui.NewSignal(string(cfg.Provider.QwenRegion)),
+		QwenModel:               ui.NewSignal(qwenModel),
+		WorkspaceID:             ui.NewSignal(cfg.Provider.WorkspaceID),
+		GeminiModel:             ui.NewSignal(geminiModel),
+		OpenAIModel:             ui.NewSignal(openaiModel),
+		DoubaoModel:             ui.NewSignal(doubaoModel),
+		DoubaoVoice:             ui.NewSignal(doubaoVoice),
+		CustomProtocol:          ui.NewSignal(customProto),
+		CustomBaseURL:           ui.NewSignal(customURL),
+		CustomModel:             ui.NewSignal(customModel),
+		PrimaryLocalMode:        ui.NewSignal(primaryLocalMode),
+		ShowMoreCustomPresets:   ui.NewSignal(false),
+		ShowMoreDecisionPresets: ui.NewSignal(false),
+		ShowMorePlannerPresets:  ui.NewSignal(false),
+		cloudCustomProtocol:     cloudProto,
+		cloudCustomURL:          cloudURL,
+		cloudCustomModel:        cloudMod,
+		KeyDraft:                ui.NewSignal(""),
+		KeyConfigured:           ui.NewSignal(keyConfigured),
+		TestingConn:             ui.NewSignal(false),
+		ConnResultText:          ui.NewSignal(""),
+		ConnResultError:         ui.NewSignal(false),
+		DecisionStrategy:        ui.NewSignal(string(cfg.Decision.EffectiveStrategy())),
+		DecisionBackend:         ui.NewSignal(string(cfg.Decision.EffectiveBackend())),
+		DecisionGeminiModel:     ui.NewSignal(decGeminiModel),
+		DecisionClefAccountID:   ui.NewSignal(cfg.Decision.ClefAccountID),
+		DecisionClefModel:       ui.NewSignal(decClefModel),
+		DecisionStructuredURL:   ui.NewSignal(decStructURL),
+		DecisionStructuredModel: ui.NewSignal(decStructModel),
+		DecisionKeyDraft:        ui.NewSignal(""),
+		DecisionKeyConfigured:   ui.NewSignal(false),
+		DecisionTesting:         ui.NewSignal(false),
+		DecisionConnText:        ui.NewSignal(""),
+		DecisionConnError:       ui.NewSignal(false),
+		PlannerEnabled:          ui.NewSignal(cfg.Planner.Enabled),
+		PlannerProtocol:         ui.NewSignal(string(cfg.Planner.EffectiveProtocol())),
+		PlannerBaseURL:          ui.NewSignal(planURL),
+		PlannerModel:            ui.NewSignal(planModel),
+		PlannerKeyDraft:         kv.DraftFor(config.SecretKeyPlannerAPIKey),
+		PlannerKeyConfigured:    ui.NewSignal(false),
+		PlannerTesting:          ui.NewSignal(false),
+		PlannerConnText:         ui.NewSignal(""),
+		PlannerConnError:        ui.NewSignal(false),
+		GroundingTesting:        ui.NewSignal(false),
+		GroundingConnText:       ui.NewSignal(""),
+		GroundingConnError:      ui.NewSignal(false),
+		STTTesting:              ui.NewSignal(false),
+		STTConnText:             ui.NewSignal(""),
+		STTConnError:            ui.NewSignal(false),
+		TTSTesting:              ui.NewSignal(false),
+		TTSConnText:             ui.NewSignal(""),
+		TTSConnError:            ui.NewSignal(false),
+		probeCancels:            make(map[string]context.CancelFunc),
+		V030:                    NewV030ModelSection(cfg),
+		V041:                    NewV041ControlSection(cfg),
+		KeyVault:                kv,
+		LocalLLM:                NewLocalLLMUISection(cfg),
+		LocalSTT:                NewLocalSTTUISection(),
+		Skills:                  NewSkillsPanelState(langSig, builtinSkillsReg),
+		SelfCheckReport:         ui.NewSignal[*SelfCheckReport](nil),
+		SelfCheckRunning:        ui.NewSignal(false),
+		SelfCheckExtra: &SelfCheckExtra{
+			VisionRunning:   ui.NewSignal(false),
+			VisionStatus:    ui.NewSignal(""),
+			VisionTone:      ui.NewSignal(""),
+			CopyStatus:      ui.NewSignal(""),
+			CopyError:       ui.NewSignal(false),
+			PracticeOpen:    ui.NewSignal(false),
+			PracticeArmed:   ui.NewSignal(false),
+			PracticeStatus:  ui.NewSignal(""),
+			PracticeGesture: &practiceApprovalArmGesture{},
+		},
 		SessionCostText:               ui.NewSignal(""),
 		MCPHostSelected:               ui.NewSignal("antigravity"),
 		MCPCopyStatus:                 ui.NewSignal(""),
@@ -449,6 +478,13 @@ func NewSettingsState(langSig *ui.Signal[Language], initialCfg config.Config, ke
 		Displays:                      ui.NewSignal(&dispCopy),
 		ShareConfig:                   ui.NewSignal(&shareCopy),
 		MicEnabled:                    ui.NewSignal(cfg.Audio.MicEnabled),
+		MicDeviceID:                   ui.NewSignal(strings.TrimSpace(cfg.Audio.MicDeviceID)),
+		MicDevices:                    ui.NewSignal[*[]MicDeviceChoice](nil),
+		MicTestRunning:                ui.NewSignal(false),
+		MicTestLevel:                  ui.NewSignal(float32(0)),
+		MicTestStatus:                 ui.NewSignal(""),
+		MicTestTone:                   ui.NewSignal(""),
+		ShowMacOSTCCReset:             runtime.GOOS == "darwin",
 		HandsFree:                     ui.NewSignal(cfg.Audio.HandsFreeEnabled),
 		LauncherConnected:             ui.NewSignal(false),
 		ExecMode:                      ui.NewSignal(false),
@@ -922,6 +958,9 @@ func (st *SettingsState) syncFromConfigCore(cfg config.Config, keyConfigured boo
 	shareCopy := clean.Share
 	st.ShareConfig.Set(&shareCopy)
 	st.MicEnabled.Set(clean.Audio.MicEnabled)
+	if st.MicDeviceID != nil {
+		st.MicDeviceID.Set(strings.TrimSpace(clean.Audio.MicDeviceID))
+	}
 	// HandsFree switch is wired to unified MicArbiter + SleepWake + EchoGate continuous capture (v0.5.1).
 	st.HandsFree.Set(clean.Audio.HandsFreeEnabled)
 	if st.ExecStartupMode != nil {
@@ -1517,6 +1556,13 @@ func (st *SettingsState) BuildConfig() (config.Config, error) {
 	cfg.Share = share
 
 	cfg.Audio.MicEnabled = st.MicEnabled.Get()
+	if st.MicDeviceID != nil {
+		micID := strings.TrimSpace(st.MicDeviceID.Get())
+		if config.IsForbiddenAudioDeviceID(micID) {
+			return config.Config{}, errInvalidNumericInput
+		}
+		cfg.Audio.MicDeviceID = micID
+	}
 	cfg.Audio.HandsFreeEnabled = st.HandsFree.Get()
 	cfg.Audio.OutputRoute = config.AudioOutputRoute(strings.TrimSpace(st.OutputRoute.Get()))
 
@@ -2267,7 +2313,7 @@ func RenderSettings(state *SettingsState) {
 								case TabModels:
 									renderModelsTab(ctx, state, c, openURL)
 								case TabScreenPerms:
-									renderScreenPermsTab(state, lang, c)
+									renderScreenPermsTab(ctx, state, lang, c)
 								case TabVoice:
 									renderVoiceTab(state, c)
 								case TabPrivacyBudget:
@@ -2896,7 +2942,7 @@ func renderAboutSupportReportCard(ctx *ui.Context, state *SettingsState) {
 	})
 }
 
-func renderScreenPermsTab(state *SettingsState, lang Language, c Copy) {
+func renderScreenPermsTab(ctx *ui.Context, state *SettingsState, lang Language, c Copy) {
 	// Header Row + Right Recheck Ghost Button
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 		ui.Text(c.NavScreenPerms).Style(stylePageTitle)
@@ -2998,10 +3044,35 @@ func renderScreenPermsTab(state *SettingsState, lang Language, c Copy) {
 				ui.Text(msg).Style(s.FontSize(12), s.TextColor(tokAccentInk))
 			}
 		}
+
+		if state.ShowMacOSTCCReset || runtime.GOOS == "darwin" {
+			renderGlacierDivider()
+			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				ui.Text(v0715Label(lang, "macos_tcc_reset_hint")).Style(styleMutedCaption)
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true)).Children(func() {
+					srResetLbl := v0715Label(lang, "macos_tcc_reset_screen_btn")
+					ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(4, 10)), s.NoShrink(true)).Label(srResetLbl).OnClick(func() {
+						if state.OnResetMacOSTCC != nil {
+							state.OnResetMacOSTCC("screen_recording")
+						}
+					}).Children(func() {
+						ui.Text(srResetLbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+					})
+					axResetLbl := v0715Label(lang, "macos_tcc_reset_ax_btn")
+					ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(4, 10)), s.NoShrink(true)).Label(axResetLbl).OnClick(func() {
+						if state.OnResetMacOSTCC != nil {
+							state.OnResetMacOSTCC("accessibility")
+						}
+					}).Children(func() {
+						ui.Text(axResetLbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+					})
+				})
+			})
+		}
 	})
 
-	// 5-Row Read-Only Computer Self-Check ("Check my computer")
-	renderSelfCheckCard(lang, state.SelfCheckReport, state.SelfCheckRunning, ActiveRadiusSpec(), false, state.OnRunSelfCheck)
+	// 4-in-1 Read-Only Computer Self-Check ("Check my computer" + opt-in Vision / Copy Summary / Practice Approval)
+	renderSelfCheckCardWithActions(ctx, lang, state.SelfCheckReport, state.SelfCheckRunning, ActiveRadiusSpec(), false, state.OnRunSelfCheck, state.SelfCheckExtra)
 
 	// Visual Display Picker Section (v0.5.2 sculpted 16:10 monitor cards + honest authorization mode)
 	ui.Text(c.SettingsDisplaysSec).Style(styleSectionTitle)
@@ -3166,6 +3237,112 @@ func renderVoiceTab(state *SettingsState, c Copy) {
 			ui.Text(c.SettingsMicEnable).Style(styleBodyLabel)
 			ui.Spacer()
 			ui.Switch(state.MicEnabled, "").Label(c.SettingsMicEnable)
+		})
+
+		renderGlacierDivider()
+
+		// Microphone Input Device Selector + 6s Local Silence Self-Test (P0-1)
+		ui.Dynamic(func() {
+			curLang := state.Lang.Get()
+			curDev := ""
+			if state.MicDeviceID != nil {
+				curDev = strings.TrimSpace(state.MicDeviceID.Get())
+			}
+			codes := []string{""}
+			names := map[string]string{"": v0715Label(curLang, "mic_device_default")}
+			foundCur := curDev == ""
+			if state.MicDevices != nil {
+				if listPtr := state.MicDevices.Get(); listPtr != nil {
+					for _, d := range *listPtr {
+						id := strings.TrimSpace(d.ID)
+						if id == "" || config.IsForbiddenAudioDeviceID(id) {
+							continue
+						}
+						if _, exists := names[id]; exists {
+							continue
+						}
+						label := strings.TrimSpace(d.Name)
+						if label == "" {
+							label = id
+						}
+						codes = append(codes, id)
+						names[id] = label
+						if id == curDev {
+							foundCur = true
+						}
+					}
+				}
+			}
+			if !foundCur && curDev != "" {
+				codes = append(codes, curDev)
+				names[curDev] = fmt.Sprintf(v0715Label(curLang, "mic_device_unavailable_fmt"), curDev)
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10), s.Wrap(true)).Children(func() {
+				ui.Text(v0715Label(curLang, "mic_device_label")).Style(styleBodyLabel)
+				ui.Spacer()
+				if state.MicDeviceID != nil {
+					ui.SelectNamed(state.MicDeviceID, codes, func(v string) string {
+						if nm, ok := names[v]; ok {
+							return nm
+						}
+						return v
+					}).Style(s.MinWidth(200)).Label(v0715Label(curLang, "mic_device_label"))
+				}
+				if state.OnRefreshMicDevices != nil {
+					refLbl := v0715Label(curLang, "mic_refresh_btn")
+					ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(4, 10)), s.NoShrink(true)).Label(refLbl).OnClick(func() {
+						state.OnRefreshMicDevices()
+					}).Children(func() {
+						ui.Text(refLbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+					})
+				}
+			})
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				testingMic := state.MicTestRunning != nil && state.MicTestRunning.Get()
+				testLbl := v0715Label(curLang, "mic_test_btn")
+				if testingMic {
+					testLbl = v0715Label(curLang, "mic_testing_btn")
+				}
+				level := float32(0)
+				if state.MicTestLevel != nil {
+					level = state.MicTestLevel.Get()
+				}
+				pct := int(math.Min(100, math.Max(0, float64(level)*400.0)))
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+					ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(4, 12)), s.NoShrink(true)).Label(testLbl).Disabled(testingMic).OnClick(func() {
+						if !testingMic && state.OnTestMicrophone != nil {
+							state.OnTestMicrophone()
+						}
+					}).Children(func() {
+						ui.Text(testLbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+					})
+					ui.Box().Style(s.Grow(1), s.Height(8), s.Radius(4), s.Background(tokBorder), s.Overflow(s.Clip)).Children(func() {
+						barCol := tokAccent
+						if pct < 4 {
+							barCol = tokStatusWarnFg
+						} else if pct >= 12 {
+							barCol = tokStatusOKFg
+						}
+						ui.Box().Style(s.Width(s.Percent(float32(pct))), s.Height(s.Fill), s.Radius(4), s.Background(barCol))
+					})
+				})
+				if state.MicTestStatus != nil {
+					if stTxt := strings.TrimSpace(state.MicTestStatus.Get()); stTxt != "" {
+						col := tokInkSecondary
+						if state.MicTestTone != nil {
+							switch state.MicTestTone.Get() {
+							case "ok":
+								col = tokStatusOKFg
+							case "warn":
+								col = tokStatusWarnFg
+							case "err":
+								col = tokStatusDangerFg
+							}
+						}
+						ui.Text(stTxt).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(col))
+					}
+				}
+			})
 		})
 
 		renderGlacierDivider()

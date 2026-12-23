@@ -554,9 +554,27 @@ func (e *Engine) runInternal(
 	}
 
 	// Zero-LLM desktop micro-command fast-path on fresh task start.
+	// If a speculative open_app micro-command fails strictly because no local desktop application
+	// with that name is installed (zero OS side effects), fall back seamlessly to either its known
+	// hybrid web URL or the full Classic LLM Planner loop instead of aborting at step 1/12.
+	stepCeiling := e.cfg.MaxSteps
 	if len(priorTranscript) == 0 && startSeq == 1 {
 		if microAct, doneSummary, ok := MatchDesktopMicroCommand(prompt, runtime.GOOS); ok {
-			return e.runMicroCommandFastPath(ctx, taskID, startEpoch, startSeq, microAct, doneSummary, &res, &nextSeq, buildCheckpoint, commitOpenedBrowser)
+			microRes, fallbackToPlanner, microErr := e.runMicroCommandFastPath(ctx, taskID, prompt, startEpoch, startSeq, microAct, doneSummary, &res, &nextSeq, buildCheckpoint, commitOpenedBrowser)
+			if !fallbackToPlanner {
+				return microRes, microErr
+			}
+			startSeq = nextSeq
+			stepCeiling = e.cfg.MaxSteps + res.StepsRun
+			advisoryHint = fmt.Sprintf(
+				"Local desktop application %q is not installed on this computer; fulfill the user's goal via open_url (if %q is a website or web service) or another appropriate desktop action instead of open_app.",
+				microAct.Text,
+				microAct.Text,
+			)
+		} else if hoverTarget, hoverHint, ok := MatchHoverTargetCommand(prompt); ok && (e.cfg.AXSnapshotFn != nil || e.cfg.AXElementsFn != nil) {
+			if hoverRes, handled, hoverErr := e.tryRunAXHoverFastPath(ctx, taskID, prompt, startEpoch, startSeq, hoverTarget, hoverHint, &res, &nextSeq, buildCheckpoint, commitOpenedBrowser); handled {
+				return hoverRes, hoverErr
+			}
 		}
 	}
 
@@ -621,8 +639,8 @@ func (e *Engine) runInternal(
 	// Track logical action sequence independently from unsubmitted planner refusals so refusals
 	// neither create actionID gaps nor inflate StepsRun (Pi Shard 2 P2-6).
 	seq := startSeq
-	maxLoopTurns := e.cfg.MaxSteps + e.cfg.MaxConsecutiveRefusals
-	for turn := 0; turn < maxLoopTurns && res.StepsRun < e.cfg.MaxSteps; turn++ {
+	maxLoopTurns := stepCeiling + e.cfg.MaxConsecutiveRefusals
+	for turn := 0; turn < maxLoopTurns && res.StepsRun < stepCeiling; turn++ {
 		nextSeq = seq
 		if err := ctx.Err(); err != nil {
 			res.Status = RunStoppedEpoch
@@ -1108,7 +1126,7 @@ func (e *Engine) runInternal(
 	batchLoop:
 		for bi, rawAct := range batchActions {
 			if bi > 0 {
-				if res.StepsRun >= e.cfg.MaxSteps {
+				if res.StepsRun >= stepCeiling {
 					break
 				}
 				if err := ctx.Err(); err != nil {
@@ -1161,6 +1179,25 @@ func (e *Engine) runInternal(
 				if stopBatch {
 					pendingVerifiedBefore = nil
 					break
+				}
+			}
+			// Toggle / Checkbox Idempotency (P1-8): skip clicking an already-satisfied toggle/checkbox
+			// on step 0 when the prompt expresses an explicit single-purpose toggle intent and the
+			// resolved AX control actually matches the user's requested toggle label.
+			if bi == 0 && res.StepsRun == 0 && len(batchActions) == 1 && act.Kind == domain.ActionClick {
+				if wantChecked, toggleTarget, hasToggle := desiredToggleIntentFromPrompt(curPrompt); hasToggle {
+					if targetEl := resolveClickAXElement(batchElemIDs[0], topAX, rawAXEls, act.TargetPoint, stepBefore); targetEl != nil &&
+						targetEl.Checked != nil &&
+						*targetEl.Checked == wantChecked &&
+						toggleElementMatchesRequestedTarget(targetEl, toggleTarget) {
+						return RunResult{
+							TaskID:     taskID,
+							Status:     RunCompleted,
+							Summary:    fmt.Sprintf("Control %q is already in requested state", sanitizePlannerText(targetEl.Name)),
+							Transcript: slices.Clone(res.Transcript),
+							Checkpoint: buildCheckpoint(false, true),
+						}, nil
+					}
 				}
 			}
 			if bi > 0 && softUnchangedAntiRepeatActive && consecutiveUnchanged > 0 && strings.TrimSpace(lastUnchangedActionKey) != "" &&
@@ -1641,9 +1678,100 @@ func (e *Engine) runInternal(
 	return res, nil
 }
 
+func isZeroSideEffectOpenAppNotFound(act domain.Action, propRes domain.ActionResult, propErr error) bool {
+	if act.Kind != domain.ActionOpenApp || act.Irreversible || act.BaseRisk >= domain.RiskL3HighRisk {
+		return false
+	}
+	if propRes.ApprovalRequired || strings.TrimSpace(propRes.ChallengeID) != "" || propRes.ProgressUnconfirmed || propRes.DispatchedRunes > 0 {
+		return false
+	}
+	if errors.Is(propErr, context.Canceled) || errors.Is(propErr, context.DeadlineExceeded) {
+		return false
+	}
+	if propRes.Outcome != domain.OutcomeFailed {
+		return false
+	}
+	raw := strings.ToLower(strings.TrimSpace(propRes.Reason))
+	if propErr != nil {
+		if raw == "" {
+			raw = strings.ToLower(strings.TrimSpace(propErr.Error()))
+		} else {
+			raw = raw + " " + strings.ToLower(strings.TrimSpace(propErr.Error()))
+		}
+	}
+	for _, sig := range []string{
+		"[open_app_not_found]",
+		"unable to find application",
+		"cannot find application",
+		"application not found",
+		"app not found",
+		"not found in app paths or path",
+		"not installed",
+		"no such application",
+	} {
+		if strings.Contains(raw, sig) {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) tryRunAXHoverFastPath(
+	ctx context.Context,
+	taskID string,
+	prompt string,
+	startEpoch uint64,
+	seq int,
+	hoverTarget string,
+	hoverHint grounding.SpatialHint,
+	res *RunResult,
+	nextSeq *int,
+	buildCheckpoint func(ambiguous bool, safe bool) CheckpointState,
+	commitOpenedBrowser func(act domain.Action, explicitBrowser string),
+) (RunResult, bool, error) {
+	if err := ctx.Err(); err != nil || !e.epochValid(startEpoch) {
+		return RunResult{}, false, nil
+	}
+	obs, err := e.captureSafeObservation(ctx, startEpoch)
+	if err != nil || obs.ActiveWindow.PID <= 0 {
+		return RunResult{}, false, nil
+	}
+	var axEls []grounding.Element
+	var axTruncated bool
+	if e.cfg.AXSnapshotFn != nil {
+		axEls, axTruncated = e.cfg.AXSnapshotFn(ctx, obs.ActiveWindow.PID)
+	} else if e.cfg.AXElementsFn != nil {
+		axEls = e.cfg.AXElementsFn(ctx, obs.ActiveWindow.PID)
+	}
+	if len(axEls) == 0 {
+		return RunResult{}, false, nil
+	}
+	gRes, gErr := grounding.ResolveTarget(ctx, nil, grounding.ResolveRequest{
+		Mode:              grounding.ModeAXOnly,
+		Target:            hoverTarget,
+		SpatialHint:       hoverHint,
+		Elements:          axEls,
+		SnapshotTruncated: axTruncated,
+	})
+	if gErr != nil || !gRes.Point.Valid() {
+		return RunResult{}, false, nil
+	}
+	summary := "Hover " + sanitizePlannerText(hoverTarget)
+	moveAct := domain.Action{
+		Kind:           domain.ActionMove,
+		TargetWindowID: obs.ActiveWindow.WindowID,
+		TargetPoint:    gRes.Point,
+		Summary:        summary,
+		BaseRisk:       domain.RiskL1LowImpact,
+	}
+	hoverRes, _, hoverErr := e.runMicroCommandFastPath(ctx, taskID, prompt, startEpoch, seq, moveAct, summary, res, nextSeq, buildCheckpoint, commitOpenedBrowser)
+	return hoverRes, true, hoverErr
+}
+
 func (e *Engine) runMicroCommandFastPath(
 	ctx context.Context,
 	taskID string,
+	prompt string,
 	startEpoch uint64,
 	seq int,
 	microAct domain.Action,
@@ -1652,18 +1780,18 @@ func (e *Engine) runMicroCommandFastPath(
 	nextSeq *int,
 	buildCheckpoint func(ambiguous bool, safe bool) CheckpointState,
 	commitOpenedBrowser func(act domain.Action, explicitBrowser string),
-) (RunResult, error) {
+) (RunResult, bool, error) {
 	if err := ctx.Err(); err != nil {
 		res.Status = RunStoppedEpoch
 		res.Detail = err.Error()
 		res.Checkpoint = buildCheckpoint(false, true)
-		return *res, err
+		return *res, false, err
 	}
 	if !e.epochValid(startEpoch) {
 		res.Status = RunStoppedEpoch
 		res.Detail = "execution epoch revoked before micro-command observation"
 		res.Checkpoint = buildCheckpoint(false, true)
-		return *res, nil
+		return *res, false, nil
 	}
 
 	tObs := time.Now()
@@ -1675,13 +1803,23 @@ func (e *Engine) runMicroCommandFastPath(
 		res.Status = RunPausedPrivacy
 		res.Detail = err.Error()
 		res.Checkpoint = buildCheckpoint(false, true)
-		return *res, err
+		return *res, false, err
 	}
 	if obs.ObservationID == "" {
 		obs.ObservationID = fmt.Sprintf("%s-obs-%03d", taskID, seq)
 	}
 
 	act := microAct
+	if act.Kind == domain.ActionOpenURL && strings.TrimSpace(act.App) == "" {
+		intent := domain.AnalyzePromptBrowserIntent(prompt, runtime.GOOS)
+		if intent.Affirmative != "" {
+			act.App = intent.Affirmative
+			act.DisableBrowserInheritance = false
+		} else if intent.Blocked() {
+			act.App = ""
+			act.DisableBrowserInheritance = true
+		}
+	}
 	if act.TargetWindowID == "" && act.Kind != domain.ActionOpenURL && act.Kind != domain.ActionOpenApp {
 		act.TargetWindowID = obs.ActiveWindow.WindowID
 	}
@@ -1702,7 +1840,7 @@ func (e *Engine) runMicroCommandFastPath(
 			res.Status = RunPausedUnknown
 			res.Detail = fmt.Sprintf("persist pending micro-command failed (aborted before dispatch): %v", err)
 			res.Checkpoint = buildCheckpoint(true, false)
-			return *res, err
+			return *res, false, err
 		}
 	}
 
@@ -1710,7 +1848,7 @@ func (e *Engine) runMicroCommandFastPath(
 		res.Status = RunStoppedEpoch
 		res.Detail = "execution epoch revoked before micro-command proposal"
 		res.Checkpoint = buildCheckpoint(false, true)
-		return *res, nil
+		return *res, false, nil
 	}
 
 	e.emitProgress("executing", seq, act.Summary)
@@ -1747,13 +1885,51 @@ func (e *Engine) runMicroCommandFastPath(
 		return nil
 	}
 
+	tryRecoverMissingLocalApp := func() (RunResult, bool, bool, error) {
+		if !isZeroSideEffectOpenAppNotFound(act, propRes, propErr) || ctx.Err() != nil || !e.epochValid(startEpoch) {
+			return RunResult{}, false, false, nil
+		}
+		if webURL, ok := LookupHybridWebFallbackURL(act.Text); ok {
+			if fErr := finalize(domain.OutcomeFailed, false); fErr != nil {
+				res.Status = RunPausedUnknown
+				res.Detail = fmt.Sprintf("finalize missing-app micro-command failed: %v", fErr)
+				res.Checkpoint = buildCheckpoint(true, false)
+				return *res, false, true, fErr
+			}
+			*nextSeq = seq + 1
+			urlSum := "Open URL " + webURL
+			urlAct := domain.Action{
+				Kind:     domain.ActionOpenURL,
+				Text:     webURL,
+				Summary:  urlSum,
+				BaseRisk: domain.RiskL1LowImpact,
+			}
+			r2, fb2, err2 := e.runMicroCommandFastPath(ctx, taskID, prompt, startEpoch, seq+1, urlAct, urlSum, res, nextSeq, buildCheckpoint, commitOpenedBrowser)
+			return r2, fb2, true, err2
+		}
+		if e.cfg.Planner != nil {
+			if fErr := finalize(domain.OutcomeFailed, false); fErr != nil {
+				res.Status = RunPausedUnknown
+				res.Detail = fmt.Sprintf("finalize missing-app micro-command failed: %v", fErr)
+				res.Checkpoint = buildCheckpoint(true, false)
+				return *res, false, true, fErr
+			}
+			*nextSeq = seq + 1
+			return *res, true, true, nil
+		}
+		return RunResult{}, false, false, nil
+	}
+
 	if propErr != nil {
+		if rRec, fbRec, handled, errRec := tryRecoverMissingLocalApp(); handled {
+			return rRec, fbRec, errRec
+		}
 		outcome := propRes.Outcome
 		if outcome == domain.OutcomeNotStarted {
 			outcome = domain.OutcomeUnknown
 		}
 		_ = finalize(outcome, false)
-		if outcome == domain.OutcomeRejected {
+		if outcome == domain.OutcomeRejected || outcome == domain.OutcomeFailed {
 			res.Status = RunPausedRejected
 			res.Checkpoint = buildCheckpoint(false, false)
 		} else {
@@ -1761,7 +1937,7 @@ func (e *Engine) runMicroCommandFastPath(
 			res.Checkpoint = buildCheckpoint(true, false)
 		}
 		res.Detail = propErr.Error()
-		return *res, propErr
+		return *res, false, propErr
 	}
 
 	if propRes.ApprovalRequired {
@@ -1770,13 +1946,13 @@ func (e *Engine) runMicroCommandFastPath(
 				res.Status = RunPausedUnknown
 				res.Detail = fmt.Sprintf("finalize approval pause failed: %v", fErr)
 				res.Checkpoint = buildCheckpoint(true, false)
-				return *res, fErr
+				return *res, false, fErr
 			}
 			res.Status = RunPausedApproval
 			res.ChallengeID = propRes.ChallengeID
 			res.Detail = propRes.Reason
 			res.Checkpoint = buildCheckpoint(true, false)
-			return *res, nil
+			return *res, false, nil
 		}
 
 		e.emitProgress("awaiting_approval", seq, propRes.Reason)
@@ -1788,7 +1964,7 @@ func (e *Engine) runMicroCommandFastPath(
 			res.ChallengeID = propRes.ChallengeID
 			res.Detail = wErr.Error()
 			res.Checkpoint = buildCheckpoint(true, false)
-			return *res, wErr
+			return *res, false, wErr
 		}
 		if waited.ActionID != "" && waited.ActionID != prop.ActionID {
 			_ = finalize(domain.OutcomeUnknown, false)
@@ -1796,15 +1972,15 @@ func (e *Engine) runMicroCommandFastPath(
 			res.ChallengeID = propRes.ChallengeID
 			res.Detail = "approval wait returned mismatched action ID"
 			res.Checkpoint = buildCheckpoint(true, false)
-			return *res, nil
+			return *res, false, nil
 		}
 		if waited.Epoch != 0 && waited.Epoch != startEpoch {
 			_ = finalize(domain.OutcomeUnknown, false)
-			res.Status = RunPausedUnknown
+			res.Status = RunStoppedEpoch
 			res.ChallengeID = propRes.ChallengeID
 			res.Detail = fmt.Sprintf("execution epoch changed during approval wait (%d -> %d)", startEpoch, waited.Epoch)
 			res.Checkpoint = buildCheckpoint(true, false)
-			return *res, nil
+			return *res, false, nil
 		}
 		if waited.Outcome == domain.OutcomeNotStarted {
 			_ = finalize(domain.OutcomeUnknown, false)
@@ -1812,7 +1988,7 @@ func (e *Engine) runMicroCommandFastPath(
 			res.ChallengeID = propRes.ChallengeID
 			res.Detail = "approval wait ended without a terminal broker outcome"
 			res.Checkpoint = buildCheckpoint(true, false)
-			return *res, nil
+			return *res, false, nil
 		}
 		propRes.Outcome = waited.Outcome
 		propRes.Reason = waited.Reason
@@ -1824,7 +2000,7 @@ func (e *Engine) runMicroCommandFastPath(
 		res.Status = RunStoppedEpoch
 		res.Detail = "execution epoch revoked after micro-command proposal/approval"
 		res.Checkpoint = buildCheckpoint(true, false)
-		return *res, nil
+		return *res, false, nil
 	}
 
 	switch propRes.Outcome {
@@ -1833,7 +2009,7 @@ func (e *Engine) runMicroCommandFastPath(
 			res.Status = RunPausedUnknown
 			res.Detail = fmt.Sprintf("finalize verified micro-command failed: %v", fErr)
 			res.Checkpoint = buildCheckpoint(true, false)
-			return *res, fErr
+			return *res, false, fErr
 		}
 		if commitOpenedBrowser != nil {
 			commitOpenedBrowser(act, act.App)
@@ -1842,7 +2018,7 @@ func (e *Engine) runMicroCommandFastPath(
 		res.Status = RunCompleted
 		res.Summary = doneSummary
 		res.Checkpoint = buildCheckpoint(false, true)
-		return *res, nil
+		return *res, false, nil
 
 	case domain.OutcomeSubmitted:
 		verified := false
@@ -1853,7 +2029,7 @@ func (e *Engine) runMicroCommandFastPath(
 					res.Status = RunStoppedEpoch
 					res.Detail = err.Error()
 					res.Checkpoint = buildCheckpoint(true, false)
-					return *res, err
+					return *res, false, err
 				}
 			}
 			if !e.epochValid(startEpoch) {
@@ -1861,7 +2037,7 @@ func (e *Engine) runMicroCommandFastPath(
 				res.Status = RunStoppedEpoch
 				res.Detail = "execution epoch revoked before micro-command post-verification"
 				res.Checkpoint = buildCheckpoint(true, false)
-				return *res, nil
+				return *res, false, nil
 			}
 			after, capErr := e.captureSafeObservation(ctx, startEpoch)
 			if capErr != nil {
@@ -1869,7 +2045,7 @@ func (e *Engine) runMicroCommandFastPath(
 				res.Status = RunPausedUnverified
 				res.Detail = fmt.Sprintf("post-action observation failed: %v", capErr)
 				res.Checkpoint = buildCheckpoint(true, false)
-				return *res, nil
+				return *res, false, nil
 			}
 			var ok bool
 			var detail string
@@ -1883,7 +2059,7 @@ func (e *Engine) runMicroCommandFastPath(
 				res.Status = RunPausedUnknown
 				res.Detail = fmt.Sprintf("finalize submitted micro-command failed: %v", fErr)
 				res.Checkpoint = buildCheckpoint(true, false)
-				return *res, fErr
+				return *res, false, fErr
 			}
 			if !ok {
 				res.Status = RunPausedUnverified
@@ -1892,7 +2068,7 @@ func (e *Engine) runMicroCommandFastPath(
 					res.Detail = "postcondition verification did not confirm submitted micro-command; paused"
 				}
 				res.Checkpoint = buildCheckpoint(true, false)
-				return *res, nil
+				return *res, false, nil
 			}
 			verified = true
 			if commitOpenedBrowser != nil {
@@ -1903,33 +2079,36 @@ func (e *Engine) runMicroCommandFastPath(
 				res.Status = RunPausedUnknown
 				res.Detail = fmt.Sprintf("finalize submitted micro-command failed: %v", fErr)
 				res.Checkpoint = buildCheckpoint(true, false)
-				return *res, fErr
+				return *res, false, fErr
 			}
 		}
 		*nextSeq = seq + 1
 		res.Status = RunCompleted
 		res.Summary = doneSummary
 		res.Checkpoint = buildCheckpoint(!verified, verified)
-		return *res, nil
+		return *res, false, nil
 
 	case domain.OutcomeUnknown:
 		_ = finalize(domain.OutcomeUnknown, false)
 		res.Status = RunPausedUnknown
 		res.Detail = propRes.Reason
 		res.Checkpoint = buildCheckpoint(true, false)
-		return *res, nil
+		return *res, false, nil
 
 	default:
+		if rRec, fbRec, handled, errRec := tryRecoverMissingLocalApp(); handled {
+			return rRec, fbRec, errRec
+		}
 		if fErr := finalize(propRes.Outcome, false); fErr != nil {
 			res.Status = RunPausedUnknown
 			res.Detail = fmt.Sprintf("finalize rejected/failed micro-command failed: %v", fErr)
 			res.Checkpoint = buildCheckpoint(true, false)
-			return *res, fErr
+			return *res, false, fErr
 		}
 		res.Status = RunPausedRejected
 		res.Detail = propRes.Reason
 		res.Checkpoint = buildCheckpoint(false, false)
-		return *res, nil
+		return *res, false, nil
 	}
 }
 
@@ -2236,6 +2415,47 @@ func filterAndCapAXElements(raw []grounding.Element, windowBounds domain.Rect, l
 		out[i] = r.el
 	}
 	return out
+}
+
+func resolveClickAXElement(
+	elemID int,
+	topAX []grounding.Element,
+	rawAXEls []grounding.Element,
+	targetPt domain.Point,
+	stepBefore domain.ObservationSnapshot,
+) *grounding.Element {
+	if elemID >= 1 && elemID <= len(topAX) {
+		cp := topAX[elemID-1]
+		return &cp
+	}
+	if len(rawAXEls) == 0 {
+		return nil
+	}
+	if hit, err := grounding.HitTest(targetPt, rawAXEls); err != nil {
+		return nil
+	} else if hit != nil {
+		return hit
+	}
+	if stepBefore.Layout.EncodedSize.Valid() && len(stepBefore.Layout.Tiles) == 1 {
+		var dispBounds domain.Rect
+		if stepBefore.Layout.Tiles[0].LogicalBounds.Valid() {
+			dispBounds = stepBefore.Layout.Tiles[0].LogicalBounds
+		} else if stepBefore.Layout.Tiles[0].PhysicalBounds.Valid() {
+			dispBounds = stepBefore.Layout.Tiles[0].PhysicalBounds
+		}
+		if dispBounds.Valid() {
+			proj := grounding.ProjectElementsToFrame(
+				rawAXEls,
+				dispBounds,
+				int(stepBefore.Layout.EncodedSize.Width),
+				int(stepBefore.Layout.EncodedSize.Height),
+			)
+			if hit, err := grounding.HitTest(targetPt, proj); err == nil && hit != nil {
+				return hit
+			}
+		}
+	}
+	return nil
 }
 
 func isDiscretePointerClick(kind domain.ActionKind) bool {

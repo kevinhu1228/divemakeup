@@ -41,6 +41,7 @@ type Element struct {
 	Enabled     bool        `json:"enabled"`
 	Focused     bool        `json:"focused"`
 	Sensitive   bool        `json:"sensitive"`
+	Checked     *bool       `json:"checked,omitempty"`
 }
 
 // Center returns the midpoint of the element bounds.
@@ -56,10 +57,101 @@ type VLMResolver interface {
 	Resolve(ctx context.Context, target string, frameJPEG []byte) (domain.Point, float64, error)
 }
 
+// SpatialHint identifies a spoken directional disambiguation qualifier.
+type SpatialHint string
+
+const (
+	SpatialNone   SpatialHint = ""
+	SpatialLeft   SpatialHint = "left"
+	SpatialRight  SpatialHint = "right"
+	SpatialTop    SpatialHint = "top"
+	SpatialBottom SpatialHint = "bottom"
+)
+
+const (
+	spatialMinSeparationPx = 8.0
+	rawPointCoveragePadPx  = 24.0
+)
+
+type spatialQualifier struct {
+	token string
+	hint  SpatialHint
+	cjk   bool
+}
+
+// Ordered longest-first so "left one" / "leftmost" / "on the right" / "右边的" match before shorter stems.
+var spatialQualifiers = []spatialQualifier{
+	{token: "on the right", hint: SpatialRight},
+	{token: "to the right", hint: SpatialRight},
+	{token: "at the right", hint: SpatialRight},
+	{token: "on the left", hint: SpatialLeft},
+	{token: "to the left", hint: SpatialLeft},
+	{token: "at the left", hint: SpatialLeft},
+	{token: "at the bottom", hint: SpatialBottom},
+	{token: "on the bottom", hint: SpatialBottom},
+	{token: "at the top", hint: SpatialTop},
+	{token: "on the top", hint: SpatialTop},
+	{token: "on top", hint: SpatialTop},
+	{token: "bottom wala", hint: SpatialBottom},
+	{token: "bottom one", hint: SpatialBottom},
+	{token: "rightmost", hint: SpatialRight},
+	{token: "right wala", hint: SpatialRight},
+	{token: "right one", hint: SpatialRight},
+	{token: "leftmost", hint: SpatialLeft},
+	{token: "left wala", hint: SpatialLeft},
+	{token: "left one", hint: SpatialLeft},
+	{token: "top wala", hint: SpatialTop},
+	{token: "top one", hint: SpatialTop},
+	{token: "izquierda", hint: SpatialLeft},
+	{token: "derecha", hint: SpatialRight},
+	{token: "rechts", hint: SpatialRight},
+	{token: "gauche", hint: SpatialLeft},
+	{token: "droite", hint: SpatialRight},
+	{token: "bottom", hint: SpatialBottom},
+	{token: "lower", hint: SpatialBottom},
+	{token: "right", hint: SpatialRight},
+	{token: "upper", hint: SpatialTop},
+	{token: "links", hint: SpatialLeft},
+	{token: "unten", hint: SpatialBottom},
+	{token: "left", hint: SpatialLeft},
+	{token: "oben", hint: SpatialTop},
+	{token: "top", hint: SpatialTop},
+	// CJK / Hangul qualifiers (matched without requiring whitespace separation).
+	{token: "右边的", hint: SpatialRight, cjk: true},
+	{token: "右侧的", hint: SpatialRight, cjk: true},
+	{token: "左边的", hint: SpatialLeft, cjk: true},
+	{token: "左侧的", hint: SpatialLeft, cjk: true},
+	{token: "上面的", hint: SpatialTop, cjk: true},
+	{token: "上方的", hint: SpatialTop, cjk: true},
+	{token: "下面的", hint: SpatialBottom, cjk: true},
+	{token: "下方的", hint: SpatialBottom, cjk: true},
+	{token: "오른쪽의", hint: SpatialRight, cjk: true},
+	{token: "아래쪽의", hint: SpatialBottom, cjk: true},
+	{token: "왼쪽의", hint: SpatialLeft, cjk: true},
+	{token: "위쪽의", hint: SpatialTop, cjk: true},
+	{token: "右边", hint: SpatialRight, cjk: true},
+	{token: "右侧", hint: SpatialRight, cjk: true},
+	{token: "左边", hint: SpatialLeft, cjk: true},
+	{token: "左侧", hint: SpatialLeft, cjk: true},
+	{token: "上面", hint: SpatialTop, cjk: true},
+	{token: "上方", hint: SpatialTop, cjk: true},
+	{token: "下面", hint: SpatialBottom, cjk: true},
+	{token: "下方", hint: SpatialBottom, cjk: true},
+	{token: "오른쪽", hint: SpatialRight, cjk: true},
+	{token: "아래쪽", hint: SpatialBottom, cjk: true},
+	{token: "왼쪽", hint: SpatialLeft, cjk: true},
+	{token: "위쪽", hint: SpatialTop, cjk: true},
+	{token: "左の", hint: SpatialLeft, cjk: true},
+	{token: "右の", hint: SpatialRight, cjk: true},
+	{token: "上の", hint: SpatialTop, cjk: true},
+	{token: "下の", hint: SpatialBottom, cjk: true},
+}
+
 // ResolveRequest carries all inputs for hybrid AX + L2 VLM coordinate grounding.
 type ResolveRequest struct {
 	Mode              string
 	Target            string
+	SpatialHint       SpatialHint
 	RawPoint          *domain.Point
 	Elements          []Element
 	SnapshotTruncated bool
@@ -72,11 +164,161 @@ type ResolveRequest struct {
 // ResolveResult reports the grounded point, its provenance, and whether any screenshot was uploaded.
 type ResolveResult struct {
 	Point             domain.Point
-	Source            string // "ax_exact", "vlm", "raw"
+	Source            string // "ax_exact", "ax_spatial", "vlm", "raw"
 	MatchedElement    *Element
 	Confidence        float64
 	UploadedImage     bool
 	SnapshotTruncated bool
+}
+
+// ExtractSpatialHint strips a prefix or suffix directional qualifier across EN/ZH/multi-locale
+// phrases while preserving targets whose entire name is just the qualifier itself (e.g. "Right").
+func ExtractSpatialHint(rawTarget string) (cleanTarget string, hint SpatialHint) {
+	orig := ParseTargetName(rawTarget)
+	if orig == "" {
+		return "", SpatialNone
+	}
+
+	// Prefix matching (allowing optional leading "the " before a non-CJK spatial qualifier).
+	prefixCand := orig
+	if len(prefixCand) > 4 && strings.EqualFold(prefixCand[:4], "the ") {
+		prefixCand = strings.TrimSpace(prefixCand[4:])
+	}
+	lowerPrefix := strings.ToLower(prefixCand)
+	for _, q := range spatialQualifiers {
+		if q.cjk {
+			if strings.HasPrefix(prefixCand, q.token) {
+				rem := strings.TrimSpace(prefixCand[len(q.token):])
+				if rem != "" {
+					return rem, q.hint
+				}
+				return orig, SpatialNone
+			}
+			continue
+		}
+		if len(lowerPrefix) < len(q.token) || !strings.HasPrefix(lowerPrefix, q.token) {
+			continue
+		}
+		after := prefixCand[len(q.token):]
+		if after == "" {
+			// Entire target is just the spatial word (e.g. "Right", "the left one").
+			return orig, SpatialNone
+		}
+		if !isSpaceByte(after[0]) {
+			continue
+		}
+		rem := strings.TrimSpace(after)
+		if rem != "" {
+			return rem, q.hint
+		}
+		return orig, SpatialNone
+	}
+
+	// Suffix matching (stripping optional leading "the " when a suffix qualifier matches).
+	lowerOrig := strings.ToLower(orig)
+	for _, q := range spatialQualifiers {
+		if q.cjk {
+			if strings.HasSuffix(orig, q.token) {
+				rem := strings.TrimSpace(orig[:len(orig)-len(q.token)])
+				if trimmed := strings.TrimSuffix(rem, "的"); trimmed != rem && strings.TrimSpace(trimmed) != "" {
+					rem = strings.TrimSpace(trimmed)
+				} else if trimmed := strings.TrimSuffix(rem, "の"); trimmed != rem && strings.TrimSpace(trimmed) != "" {
+					rem = strings.TrimSpace(trimmed)
+				}
+				if rem != "" {
+					return rem, q.hint
+				}
+				return orig, SpatialNone
+			}
+			continue
+		}
+		if len(lowerOrig) < len(q.token) || !strings.HasSuffix(lowerOrig, q.token) {
+			continue
+		}
+		before := orig[:len(orig)-len(q.token)]
+		if before == "" {
+			return orig, SpatialNone
+		}
+		if !isSpaceByte(before[len(before)-1]) {
+			continue
+		}
+		rem := strings.TrimSpace(before)
+		if len(rem) > 4 && strings.EqualFold(rem[:4], "the ") {
+			if withoutThe := strings.TrimSpace(rem[4:]); withoutThe != "" {
+				rem = withoutThe
+			}
+		}
+		if rem != "" {
+			return rem, q.hint
+		}
+		return orig, SpatialNone
+	}
+
+	return orig, SpatialNone
+}
+
+func isSpaceByte(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+// SelectElementBySpatialHint picks the uniquely extreme candidate along the hinted axis when
+// at least 2 valid candidates exist and the best candidate clears the runner-up by >= 8.0 px.
+func SelectElementBySpatialHint(candidates []Element, hint SpatialHint) (Element, bool) {
+	if len(candidates) < 2 || hint == SpatialNone {
+		return Element{}, false
+	}
+	scoreFn := func(c Element) (float64, bool) {
+		if !c.Bounds.Valid() {
+			return 0, false
+		}
+		pt := c.Center()
+		if !isFinitePoint(pt) {
+			return 0, false
+		}
+		switch hint {
+		case SpatialLeft:
+			return -pt.X, true
+		case SpatialRight:
+			return pt.X, true
+		case SpatialTop:
+			return -pt.Y, true
+		case SpatialBottom:
+			return pt.Y, true
+		default:
+			return 0, false
+		}
+	}
+
+	hasBest, hasSecond := false, false
+	bestScore, secondScore := 0.0, 0.0
+	var bestEl Element
+	validCount := 0
+	for _, cand := range candidates {
+		sc, ok := scoreFn(cand)
+		if !ok {
+			continue
+		}
+		validCount++
+		if !hasBest || sc > bestScore {
+			if hasBest {
+				secondScore = bestScore
+				hasSecond = true
+			}
+			bestScore = sc
+			bestEl = cand
+			hasBest = true
+		} else if !hasSecond || sc > secondScore {
+			secondScore = sc
+			hasSecond = true
+		}
+	}
+	if validCount < 2 || !hasBest || !hasSecond {
+		return Element{}, false
+	}
+	if bestScore-secondScore < spatialMinSeparationPx {
+		return Element{}, false
+	}
+	return bestEl, true
 }
 
 // ParseTargetName strips optional @"..." or @... quoting conventions used in hybrid DSL actions.
@@ -175,30 +417,55 @@ func ResolveTarget(ctx context.Context, vlm VLMResolver, req ResolveRequest) (Re
 
 	// Step 1: Exact full-name AX match first (preserves controls whose own Name contains ">",
 	// e.g. "File > Export" or "Next >" — Pi Shard 2 P2-1), falling back to "ParentTitle > Name"
-	// disambiguation when no literal full-name control matches.
+	// disambiguation and then spoken spatial qualifier extraction when no literal control matches.
 	if mode != ModeVLMOnly && target != "" {
 		var matches []Element
 		usedParentQual := false
-		for _, el := range elements {
-			if el.Sensitive || !el.Enabled || !el.Bounds.Valid() {
-				continue
+		hint := req.SpatialHint
+		matchByNameOrParent := func(query string) ([]Element, bool) {
+			var found []Element
+			for _, el := range elements {
+				if el.Sensitive || !el.Enabled || !el.Bounds.Valid() {
+					continue
+				}
+				if strings.EqualFold(strings.TrimSpace(el.Name), query) {
+					found = append(found, el)
+				}
 			}
-			if strings.EqualFold(strings.TrimSpace(el.Name), target) {
-				matches = append(matches, el)
+			if len(found) > 0 {
+				return found, false
 			}
-		}
-		if len(matches) == 0 {
-			if wantParent, wantName, ok := splitParentQualifiedTarget(target); ok {
-				usedParentQual = true
+			if wantParent, wantName, ok := splitParentQualifiedTarget(query); ok {
 				for _, el := range elements {
 					if el.Sensitive || !el.Enabled || !el.Bounds.Valid() {
 						continue
 					}
 					if strings.EqualFold(strings.TrimSpace(el.ParentTitle), wantParent) &&
 						strings.EqualFold(strings.TrimSpace(el.Name), wantName) {
-						matches = append(matches, el)
+						found = append(found, el)
 					}
 				}
+				return found, true
+			}
+			return nil, false
+		}
+
+		matches, usedParentQual = matchByNameOrParent(target)
+		if len(matches) == 0 {
+			cleanTarget, extractedHint := ExtractSpatialHint(target)
+			if extractedHint != SpatialNone && cleanTarget != "" && !strings.EqualFold(cleanTarget, target) {
+				matches, usedParentQual = matchByNameOrParent(cleanTarget)
+				if hint == SpatialNone {
+					hint = extractedHint
+				}
+			}
+		}
+		if len(matches) >= 2 && hint != SpatialNone {
+			if mode == ModeAXOnly && req.SnapshotTruncated && !usedParentQual {
+				return ResolveResult{}, ErrAXTargetAmbiguous
+			}
+			if chosen, ok := SelectElementBySpatialHint(matches, hint); ok {
+				return resolveAXMatch(mode, chosen, "ax_spatial", elements, req)
 			}
 		}
 		if len(matches) == 1 {
@@ -207,19 +474,7 @@ func ResolveTarget(ctx context.Context, vlm VLMResolver, req ResolveRequest) (Re
 			if mode == ModeAXOnly && req.SnapshotTruncated && !usedParentQual {
 				return ResolveResult{}, ErrAXTargetAmbiguous
 			}
-			m := matches[0]
-			pt := m.Center()
-			if _, err := HitTest(pt, elements); err != nil {
-				return ResolveResult{}, err
-			}
-			return ResolveResult{
-				Point:             pt,
-				Source:            "ax_exact",
-				MatchedElement:    &m,
-				Confidence:        1.0,
-				UploadedImage:     false,
-				SnapshotTruncated: req.SnapshotTruncated,
-			}, nil
+			return resolveAXMatch(mode, matches[0], "ax_exact", elements, req)
 		}
 		if mode == ModeAXOnly {
 			if len(matches) > 1 {
@@ -268,6 +523,48 @@ func ResolveTarget(ctx context.Context, vlm VLMResolver, req ResolveRequest) (Re
 	}
 
 	return ResolveResult{}, ErrNoGroundingSource
+}
+
+func resolveAXMatch(mode string, m Element, source string, elements []Element, req ResolveRequest) (ResolveResult, error) {
+	pt := m.Center()
+	if _, err := HitTest(pt, elements); err != nil {
+		return ResolveResult{}, err
+	}
+	// Original-Point Coverage Guard (P1-6): in ax_then_vlm mode, never jump across the screen
+	// from a valid control under RawPoint to a different AX element with the same target label.
+	if mode == ModeAXThenVLM && req.RawPoint != nil && isFinitePoint(*req.RawPoint) && (req.RawPoint.X != 0 || req.RawPoint.Y != 0) {
+		expanded := domain.Rect{
+			X:      m.Bounds.X - rawPointCoveragePadPx,
+			Y:      m.Bounds.Y - rawPointCoveragePadPx,
+			Width:  m.Bounds.Width + 2*rawPointCoveragePadPx,
+			Height: m.Bounds.Height + 2*rawPointCoveragePadPx,
+		}
+		if !expanded.Contains(*req.RawPoint) {
+			hit, hitErr := HitTest(*req.RawPoint, elements)
+			if hitErr != nil {
+				return ResolveResult{}, hitErr
+			}
+			if hit != nil && (hit.ID != m.ID || hit.Bounds != m.Bounds) {
+				return ResolveResult{
+					Point:             *req.RawPoint,
+					Source:            "raw",
+					MatchedElement:    hit,
+					Confidence:        0.5,
+					UploadedImage:     false,
+					SnapshotTruncated: req.SnapshotTruncated,
+				}, nil
+			}
+		}
+	}
+	cp := m
+	return ResolveResult{
+		Point:             pt,
+		Source:            source,
+		MatchedElement:    &cp,
+		Confidence:        1.0,
+		UploadedImage:     false,
+		SnapshotTruncated: req.SnapshotTruncated,
+	}, nil
 }
 
 func splitParentQualifiedTarget(target string) (parent, name string, ok bool) {

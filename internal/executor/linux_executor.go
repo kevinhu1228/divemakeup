@@ -182,12 +182,32 @@ func (e *linuxExecutor) ExecuteWithProgress(ctx context.Context, act domain.Acti
 			}
 		}
 		var lastErr error
+		allExplicitNotFound := ctx.Err() == nil && len(candidates) > 0
 		for _, id := range candidates {
-			if err := exec.CommandContext(ctx, "gtk-launch", id).Run(); err == nil {
+			out, err := exec.CommandContext(ctx, "gtk-launch", id).CombinedOutput()
+			if err == nil {
 				return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
-			} else {
-				lastErr = err
 			}
+			lastErr = err
+			if ctx.Err() != nil || errors.Is(err, exec.ErrNotFound) {
+				allExplicitNotFound = false
+				continue
+			}
+			lowOut := strings.ToLower(strings.TrimSpace(string(out)))
+			if lowOut == "" ||
+				(!strings.Contains(lowOut, "no such application") &&
+					!strings.Contains(lowOut, "unable to find") &&
+					!strings.Contains(lowOut, "not found")) {
+				allExplicitNotFound = false
+			}
+		}
+		if allExplicitNotFound && ctx.Err() == nil {
+			if _, lookErr := exec.LookPath(strings.ToLower(cleanApp)); lookErr == nil {
+				allExplicitNotFound = false
+			}
+		}
+		if allExplicitNotFound {
+			return domain.OutcomeFailed, broker.ExecProgress{}, fmt.Errorf("linux open_app failed for %q [open_app_not_found]: %w", cleanApp, lastErr)
 		}
 		return domain.OutcomeFailed, broker.ExecProgress{}, fmt.Errorf("linux open_app failed for %q: %w", cleanApp, lastErr)
 	}

@@ -328,6 +328,7 @@ const (
 // AudioConfig controls optional microphone capture and voice interaction ergonomics.
 type AudioConfig struct {
 	MicEnabled                   bool             `json:"mic_enabled"`
+	MicDeviceID                  string           `json:"mic_device_id,omitempty"`
 	HandsFreeEnabled             bool             `json:"hands_free_enabled"`
 	OutputRoute                  AudioOutputRoute `json:"output_route,omitempty"`
 	MaxTogglePTTDurationSec      int              `json:"max_toggle_ptt_duration_sec"`
@@ -338,6 +339,20 @@ type AudioConfig struct {
 	EnableFastTurnJudge          bool             `json:"enable_fast_turn_judge,omitempty"`
 	TurnJudgeEndpoint            string           `json:"turn_judge_endpoint,omitempty"`
 	TurnJudgeModel               string           `json:"turn_judge_model,omitempty"`
+}
+
+// IsForbiddenAudioDeviceID rejects system loopback and monitor identifiers fail-closed (ADR-0002).
+func IsForbiddenAudioDeviceID(id string) bool {
+	low := strings.ToLower(strings.TrimSpace(id))
+	if low == "" {
+		return false
+	}
+	if low == "system" || low == "default:monitor" {
+		return true
+	}
+	return strings.HasPrefix(low, "loopback:") ||
+		strings.HasPrefix(low, "monitor:") ||
+		strings.HasSuffix(low, ".monitor")
 }
 
 // EffectivePreRollMillis returns the configured pre-roll buffer duration in milliseconds.
@@ -1131,6 +1146,16 @@ func (c Config) Validate() error {
 
 	if c.Audio.MaxTogglePTTDurationSec < 5 || c.Audio.MaxTogglePTTDurationSec > 120 {
 		return fmt.Errorf("%w: max_toggle_ptt_duration_sec must be in [5, 120]", ErrInvalidConfig)
+	}
+	if micID := strings.TrimSpace(c.Audio.MicDeviceID); micID != "" {
+		if len(micID) > 160 || IsForbiddenAudioDeviceID(micID) {
+			return fmt.Errorf("%w: disallowed or oversized audio.mic_device_id", ErrInvalidConfig)
+		}
+		for _, r := range micID {
+			if r < 0x20 || r == 0x7f {
+				return fmt.Errorf("%w: audio.mic_device_id contains control characters", ErrInvalidConfig)
+			}
+		}
 	}
 	switch c.Audio.OutputRoute {
 	case "", AudioRouteUnknown, AudioRouteSpeaker, AudioRouteHeadphones:

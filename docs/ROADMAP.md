@@ -19,8 +19,19 @@
 
 ---
 
-## Current Release — `v0.7.12` (3-Layer Browser-Targeted `open_url`, Localization-Immune Window Detection, HTTP `413` Retry & Native Node 24 CI)
+## Current Release — `v0.7.15` (Web-App URL Routing, 4-in-1 Self-Check, Mic Probe/Retry, LIFO Undo, Hover-Click & Hard-Floor Guards)
 
+- **`v0.7.15`**:
+  - **Zero-LLM Web-App URL Routing, Hybrid Desktop/Web Fallback & `[open_app_not_found]` Recovery**: Pure web properties (`open Gmail`, `YouTube`, `GitHub`, `Google Docs`, `B站`, `open Gmail in Safari`) resolve directly to `ActionOpenURL`; hybrid apps (`Notion`, `Figma`, `ChatGPT`, `Claude`, `Slack`, `Discord`, `Spotify`, `Linear`, `Trello`, `Canva`) fall back to their canonical web URLs when not installed locally; and `[open_app_not_found]` micro-commands automatically hand off to the Classic LLM Planner with honest IPC `MsgActionResult` outcome reconciliation.
+  - **7-Code Zero-PII Privacy Pause Reasons & Honest Planner Vendor Labelling**: Structured `privacy.SensitiveBlockError` reason codes across 8-locale banners, Row 3 of `Check my computer`, and sanitized support reports; `gemini-3.5-flash-lite` vendor fallback alignment + WebSocket-only Live/Realtime model ID auto-remapping in HTTP Planners; accurate vendor names on `PlannerHTTPError`; and Gemini Live `response_interrupted` noise filtering.
+  - **4-in-1 `Check my computer`, Voice Reliability & Input Hardening**: Opt-in **`Test Vision`** (`128×128` 4-quadrant JPEG probe across OpenAI Chat/Responses, Anthropic, and Gemini), **`Copy Summary`**, and **`Practice Approval`** (350ms zero-write rehearsal), plus macOS first-run TCC prompt guard, 1-click TCC reset buttons, and DMG duplicate `.app` guidance; physical microphone selector + `Test Microphone (6s)` + session-bound zero-disk failed voice retry + `SegmentCoalescer` breath-pause stitching + `<220ms` percussive noise barge-in filter; 8-locale LIFO `"Undo that"` (`SafetyBroker.UndoLastAction`); 2-step spoken hover spatial disambiguation (`left/right/top/bottom`) + 15s re-verified `"Click it"`; focused password-field & under-cursor destructive-verb hard-floor escalation; semantic `PostVerifier` hardening; and Windows 11 `SM_SWAPBUTTON` / `EcoQoS` / MPO black-screen protections.
+
+---
+
+## Previous Releases — `v0.7.0` – `v0.7.14`
+
+- **`v0.7.14`** ([Issue `#23`](https://github.com/web-casa/divemakeup/issues/23)): Linux Wayland fractional scaling (`1.25x`/`1.5x`/`1.75x`) & pure-Go `zxdg_output_manager_v1`, KDE / Portal `"Entire Workspace"` union stream mapping & `CompositeMemberCSV` per-display privacy authorization, fail-closed proportional scale fallback, and zero-queue macOS `arm64` signing & notarization.
+- **`v0.7.13`**: First-run `AI Auto` preselection & `aiNotConnected()` guard, Control Center UI polish, fail-closed corrupt-config recovery & SQLite `secure_delete` physical erase, `llama.cpp` Lite multi-hop symlink materialization / SONAME repair / HTTP `Range` resume / disk preflight / 120s startup, `Fallback.MaxRetries` & per-task `webTaint` reset, and 40-char SHA pinned `node24` CI.
 - **`v0.7.12`**:
   - **3-Layer Browser-Targeted & Foreground-Inherited `open_url` Routing**: Explicit `domain.Action.App` (legal only on `ActionOpenURL`) across Planner (HTTP + CLI Bridge), MCP `divemakeup_propose_action`, and 0-Token micro-commands; negation-aware unique positive browser extraction; `SafetyBroker` lock-verified live foreground browser inheritance (`1 A`, zero Engine→Broker focus TOCTOU) with post-verified `LastOpenedBrowser` task memory (`CheckpointState` allowlisted on `ValidateForResume`); and full-string anchored `^...$` compound 0-Token micro-commands (*"open Safari, then open google.com"*, *"open github.com in Safari"*) rejecting trailing multi-step clauses.
   - **`One window only` Scope Enforcement & Trusted Browser Launching**: Blocks `ActionOpenURL` under `windowLock` (`ErrWindowLockActionOutsideScope`); `ValidateOpenURLTarget` rejects raw `"` and `\` (preserving `%22`); macOS `/usr/bin/open -b <BundleID>`, Windows `HKLM`/system-path direct launch (blocking `HKCU`/`LookPath`/reparse points), Linux async trusted-prefix launch (`EvalSymlinks`); consistent `Action.App` checks in `risk_policy.go` across `FullAuto` and standard modes.
@@ -28,7 +39,7 @@
 
 ---
 
-## Previous Releases — `v0.7.0` – `v0.7.11`
+### Earlier `v0.7.x` Milestones (`v0.7.0` – `v0.7.11`)
 
 - **`v0.7.11`** ([Issue `#18`](https://github.com/web-casa/divemakeup/issues/18)):
   - **Voice Input & Realtime Reconnect Overhaul**: Hybrid **Tap-to-Talk (`<300ms` latched continuous listening surviving focus switches) + Hold-to-Talk (`>=300ms` release-to-send)** on the floating `LiveBar` with persistent blue `[🎤]` availability in Controlled Execution idle state; explicit 3-stage voice feedback (**Preparing Voice → Live Waveform Listening → Transcribing**) eliminating leading-word clipping and post-speech gaps; silent idle WebSocket retirement + transparent on-demand auto-reconnect across Qwen Omni Realtime, OpenAI Realtime, Gemini Live, and Doubao; automatic Control Center unsaved draft sync on Retry; safe same-vendor Bailian/Qwen key fallback; and strict `IssueCaptureTransientBusy` separation from `IssueNetworkDisconnected`.

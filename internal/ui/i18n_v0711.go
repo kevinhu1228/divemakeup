@@ -53,6 +53,16 @@ var v0711I18nDict = map[string]locale8{
 		es: "Modo aislamiento",
 		fr: "Mode isolement",
 	},
+	"selfcheck_secure_input_suffix": {
+		zh: "全局安全键盘输入已激活（将触发安全暂停）",
+		tw: "全域安全鍵盤輸入已啟用（將觸發安全暫停）",
+		en: "OS Secure Input active (triggers Safety Pause)",
+		ja: "OSセキュア入力が有効（安全一時停止の原因）",
+		de: "OS Secure Input aktiv (löst Sicherheitsstopp aus)",
+		ko: "OS 보안 입력 활성(안전 일시정지 유발)",
+		es: "Entrada segura del SO activa (pausa por seguridad)",
+		fr: "Saisie sécurisée OS active (déclenche la pause sécurité)",
+	},
 }
 
 func v0711Label(lang Language, key string) string {

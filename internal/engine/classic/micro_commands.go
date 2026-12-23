@@ -8,10 +8,15 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/web-casa/divemakeup/internal/control"
+	"github.com/web-casa/divemakeup/internal/decision/grounding"
 	"github.com/web-casa/divemakeup/internal/domain"
 )
 
-const fastClickPrefix = "[DIVE_FAST_CLICK "
+const (
+	fastClickPrefix = "[DIVE_FAST_CLICK "
+	fastMovePrefix  = "[DIVE_FAST_MOVE "
+)
 
 var (
 	bareDomainRe = regexp.MustCompile(`^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:/[\x21-\x7e]*)?$`)
@@ -25,19 +30,101 @@ var (
 	browserOpenENThenRe  = regexp.MustCompile(`(?i)^(?:open|launch)\s+(.+?)(?:\s*,\s*(?:and\s+)?(?:then\s+)?|\s+(?:and\s+then|and|then)\s+)(?:open|visit|go\s+to)\s+(.+)$`)
 )
 
+// microPureWebStems maps unambiguous web-only properties directly to their canonical HTTPS URLs
+// even when the user says "open Gmail" / "open YouTube" without appending "website" or ".com".
+var microPureWebStems = map[string]string{
+	"gmail":           "https://mail.google.com",
+	"g mail":          "https://mail.google.com",
+	"谷歌邮箱":            "https://mail.google.com",
+	"google":          "https://www.google.com",
+	"谷歌":              "https://www.google.com",
+	"google drive":    "https://drive.google.com",
+	"gdrive":          "https://drive.google.com",
+	"google docs":     "https://docs.google.com",
+	"gdocs":           "https://docs.google.com",
+	"google sheets":   "https://sheets.google.com",
+	"gsheets":         "https://sheets.google.com",
+	"google calendar": "https://calendar.google.com",
+	"gcal":            "https://calendar.google.com",
+	"google maps":     "https://maps.google.com",
+	"youtube":         "https://www.youtube.com",
+	"you tube":        "https://www.youtube.com",
+	"油管":              "https://www.youtube.com",
+	"github":          "https://github.com",
+	"git hub":         "https://github.com",
+	"gitlab":          "https://gitlab.com",
+	"git lab":         "https://gitlab.com",
+	"bing":            "https://www.bing.com",
+	"必应":              "https://www.bing.com",
+	"baidu":           "https://www.baidu.com",
+	"百度":              "https://www.baidu.com",
+	"bilibili":        "https://www.bilibili.com",
+	"b站":              "https://www.bilibili.com",
+	"reddit":          "https://www.reddit.com",
+	"wikipedia":       "https://www.wikipedia.org",
+	"维基百科":            "https://www.wikipedia.org",
+	"hacker news":     "https://news.ycombinator.com",
+	"hackernews":      "https://news.ycombinator.com",
+	"linkedin":        "https://www.linkedin.com",
+	"linked in":       "https://www.linkedin.com",
+	"领英":              "https://www.linkedin.com",
+	"twitter":         "https://x.com",
+	"推特":              "https://x.com",
+	"stackoverflow":   "https://stackoverflow.com",
+	"stack overflow":  "https://stackoverflow.com",
+	"huggingface":     "https://huggingface.co",
+	"hugging face":    "https://huggingface.co",
+}
+
+// microHybridWebAppURLs maps hybrid desktop/web services that may be installed locally as a native
+// desktop app (tried first via open_app) and otherwise fall back cleanly to their official web app URL.
+var microHybridWebAppURLs = map[string]string{
+	"notion":  "https://www.notion.so",
+	"figma":   "https://www.figma.com",
+	"chatgpt": "https://chatgpt.com",
+	"claude":  "https://claude.ai",
+	"slack":   "https://app.slack.com",
+	"discord": "https://discord.com/app",
+	"spotify": "https://open.spotify.com",
+	"linear":  "https://linear.app",
+	"trello":  "https://trello.com",
+	"canva":   "https://www.canva.com",
+}
+
 var microTopSiteStems = map[string]string{
-	"google":   "https://www.google.com",
-	"谷歌":       "https://www.google.com",
-	"github":   "https://github.com",
-	"bing":     "https://www.bing.com",
-	"必应":       "https://www.bing.com",
-	"baidu":    "https://www.baidu.com",
-	"百度":       "https://www.baidu.com",
-	"youtube":  "https://www.youtube.com",
-	"bilibili": "https://www.bilibili.com",
-	"b站":       "https://www.bilibili.com",
-	"apple":    "https://www.apple.com",
-	"苹果":       "https://www.apple.com",
+	"gmail":      "https://mail.google.com",
+	"google":     "https://www.google.com",
+	"谷歌":         "https://www.google.com",
+	"github":     "https://github.com",
+	"gitlab":     "https://gitlab.com",
+	"bing":       "https://www.bing.com",
+	"必应":         "https://www.bing.com",
+	"baidu":      "https://www.baidu.com",
+	"百度":         "https://www.baidu.com",
+	"youtube":    "https://www.youtube.com",
+	"油管":         "https://www.youtube.com",
+	"bilibili":   "https://www.bilibili.com",
+	"b站":         "https://www.bilibili.com",
+	"apple":      "https://www.apple.com",
+	"苹果":         "https://www.apple.com",
+	"reddit":     "https://www.reddit.com",
+	"wikipedia":  "https://www.wikipedia.org",
+	"linkedin":   "https://www.linkedin.com",
+	"twitter":    "https://x.com",
+	"notion":     "https://www.notion.so",
+	"figma":      "https://www.figma.com",
+	"chatgpt":    "https://chatgpt.com",
+	"claude":     "https://claude.ai",
+	"openai":     "https://openai.com",
+	"anthropic":  "https://www.anthropic.com",
+	"slack":      "https://app.slack.com",
+	"discord":    "https://discord.com/app",
+	"spotify":    "https://open.spotify.com",
+	"linear":     "https://linear.app",
+	"trello":     "https://trello.com",
+	"canva":      "https://www.canva.com",
+	"vercel":     "https://vercel.com",
+	"cloudflare": "https://www.cloudflare.com",
 }
 
 var microWebsiteSuffixes = []string{
@@ -81,6 +168,29 @@ var disallowedAppWords = map[string]struct{}{
 	"settings": {}, "preferences": {}, "skills": {}, "sandbox": {}, "history": {}, "account": {}, "home": {}, "help": {},
 	"page": {}, "site": {}, "website": {}, "url": {}, "link": {}, "tab": {}, "file": {}, "folder": {},
 	"app": {}, "application": {}, "window": {}, "dialog": {}, "menu": {}, "button": {},
+	"panel": {}, "sidebar": {}, "drawer": {}, "modal": {}, "dropdown": {}, "popup": {},
+}
+
+// LookupHybridWebFallbackURL returns the canonical HTTPS web app URL for a hybrid desktop/web
+// brand (such as Notion, Figma, ChatGPT, Claude, Linear, Slack) when the local desktop app is not installed.
+func LookupHybridWebFallbackURL(appName string) (string, bool) {
+	key := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(appName))), " ")
+	if key == "" {
+		return "", false
+	}
+	if u, ok := microHybridWebAppURLs[key]; ok {
+		cleanURL, err := domain.ValidateOpenURLTarget(u)
+		if err == nil {
+			return cleanURL, true
+		}
+	}
+	if u, ok := microPureWebStems[key]; ok {
+		cleanURL, err := domain.ValidateOpenURLTarget(u)
+		if err == nil {
+			return cleanURL, true
+		}
+	}
+	return "", false
 }
 
 // MatchDesktopMicroCommand matches unambiguous, single-intent desktop micro-commands (including
@@ -271,6 +381,18 @@ func resolveMicroURLTarget(targetRaw string) (domain.Action, string, bool) {
 	if act, sum, ok := matchSingleOpenURL(t); ok {
 		return act, sum, true
 	}
+	normStem := strings.Join(strings.Fields(strings.ToLower(normalizeMicroCommandText(t))), " ")
+	if mapped, ok := microPureWebStems[normStem]; ok {
+		if cleanURL, err := domain.ValidateOpenURLTarget(mapped); err == nil {
+			summary := "Open URL " + cleanURL
+			return domain.Action{
+				Kind:     domain.ActionOpenURL,
+				Text:     cleanURL,
+				Summary:  summary,
+				BaseRisk: domain.RiskL1LowImpact,
+			}, summary, true
+		}
+	}
 	for _, suf := range microWebsiteSuffixes {
 		matched := false
 		if isPureASCII(suf) {
@@ -286,7 +408,12 @@ func resolveMicroURLTarget(targetRaw string) (domain.Action, string, bool) {
 			if act, sum, ok := matchSingleOpenURL(stem); ok {
 				return act, sum, true
 			}
-			if mapped, ok := microTopSiteStems[strings.ToLower(stem)]; ok {
+			stemKey := strings.Join(strings.Fields(strings.ToLower(normalizeMicroCommandText(stem))), " ")
+			mapped, ok := microTopSiteStems[stemKey]
+			if !ok {
+				mapped, ok = microPureWebStems[stemKey]
+			}
+			if ok {
 				cleanURL, err := domain.ValidateOpenURLTarget(mapped)
 				if err != nil {
 					return domain.Action{}, "", false
@@ -329,10 +456,18 @@ func normalizeMicroCommandText(s string) string {
 }
 
 func parseFastClickToken(s string) (domain.Action, string, bool) {
-	if !strings.HasPrefix(s, fastClickPrefix) || !strings.HasSuffix(s, "]") {
+	isFastMove := false
+	prefix := fastClickPrefix
+	if strings.HasPrefix(s, fastMovePrefix) {
+		isFastMove = true
+		prefix = fastMovePrefix
+	} else if !strings.HasPrefix(s, fastClickPrefix) {
 		return domain.Action{}, "", false
 	}
-	body := strings.TrimSpace(s[len(fastClickPrefix) : len(s)-1])
+	if !strings.HasSuffix(s, "]") {
+		return domain.Action{}, "", false
+	}
+	body := strings.TrimSpace(s[len(prefix) : len(s)-1])
 	fields := parseKeyValueFields(body)
 	if len(fields) == 0 {
 		return domain.Action{}, "", false
@@ -352,15 +487,21 @@ func parseFastClickToken(s string) (domain.Action, string, bool) {
 	}
 
 	var kind domain.ActionKind
-	switch strings.ToLower(strings.TrimSpace(fields["mode"])) {
-	case "", "single":
-		kind = domain.ActionClick
-	case "double":
-		kind = domain.ActionDoubleClick
-	case "right":
-		kind = domain.ActionRightClick
-	default:
-		return domain.Action{}, "", false
+	if isFastMove {
+		kind = domain.ActionMove
+	} else {
+		switch strings.ToLower(strings.TrimSpace(fields["mode"])) {
+		case "", "single":
+			kind = domain.ActionClick
+		case "double":
+			kind = domain.ActionDoubleClick
+		case "right":
+			kind = domain.ActionRightClick
+		case "hover", "move":
+			kind = domain.ActionMove
+		default:
+			return domain.Action{}, "", false
+		}
 	}
 
 	label := sanitizePlannerText(fields["label"])
@@ -368,11 +509,16 @@ func parseFastClickToken(s string) (domain.Action, string, bool) {
 		label = "target"
 	}
 	summary := "Click " + label
+	if kind == domain.ActionMove {
+		summary = "Hover " + label
+	}
+	targetWin := strings.TrimSpace(fields["win"])
 	return domain.Action{
-		Kind:        kind,
-		TargetPoint: domain.Point{X: x, Y: y},
-		Summary:     summary,
-		BaseRisk:    domain.RiskL1LowImpact,
+		Kind:           kind,
+		TargetWindowID: targetWin,
+		TargetPoint:    domain.Point{X: x, Y: y},
+		Summary:        summary,
+		BaseRisk:       domain.RiskL1LowImpact,
 	}, summary, true
 }
 
@@ -730,4 +876,209 @@ func resolveLocalizedAppAlias(lower, goos string) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+var undoMicroPhrases = map[string]struct{}{
+	// EN
+	"undo":             {},
+	"undo that":        {},
+	"undo it":          {},
+	"undo last":        {},
+	"undo last action": {},
+	"undo last step":   {},
+	// ZH-CN
+	"撤销":      {},
+	"撤回":      {},
+	"撤销上一步":   {},
+	"撤回上一步":   {},
+	"撤销刚才那步":  {},
+	"撤销刚才的操作": {},
+	// ZH-TW
+	"復原":    {},
+	"復原上一步": {},
+	"撤銷上一步": {},
+	// JA
+	"元に戻す":       {},
+	"直前の操作を元に戻す": {},
+	// DE
+	"rückgängig":        {},
+	"rückgängig machen": {},
+	// KO
+	"실행 취소":    {},
+	"방금 작업 취소": {},
+	// ES
+	"deshacer":     {},
+	"deshacer eso": {},
+	// FR
+	"annuler":                    {},
+	"annuler la dernière action": {},
+}
+
+var interrogativeConfirmPhrases = map[string]struct{}{
+	"continue?": {},
+	"resume?":   {},
+	"proceed?":  {},
+	"继续吗":       {},
+	"要继续吗":      {},
+	"可以继续吗":     {},
+	"是吗":        {},
+}
+
+var hoverContinuationTokens = []string{
+	"and click", "then click", "to click",
+	"and double", "then double",
+	"and right", "then right",
+	"and type", "then type", "to type",
+	"and search", "then search", "to search",
+	"and press", "then press",
+	"and open", "then open",
+	"并点击", "并点", "然后点", "再点", "上点击", "双击", "右键",
+	"并输入", "然后输入", "输入",
+	"并搜索", "然后搜索",
+}
+
+var deferredClickSinglePhrases = map[string]struct{}{
+	"click it":      {},
+	"click this":    {},
+	"click here":    {},
+	"click that":    {},
+	"yes click it":  {},
+	"yes, click it": {},
+	"点它":            {},
+	"点击它":           {},
+	"就点这个":          {},
+	"点这个":           {},
+	"点击这里":          {},
+	"就点它":           {},
+}
+
+var deferredClickDoublePhrases = map[string]struct{}{
+	"double click it": {},
+	"double-click it": {},
+	"双击它":             {},
+	"双击这个":            {},
+}
+
+var deferredClickRightPhrases = map[string]struct{}{
+	"right click it": {},
+	"right-click it": {},
+	"右键点它":           {},
+	"右键点击它":          {},
+}
+
+// IsUndoMicroCommand matches standalone undo requests across 8 languages while rejecting
+// questions ("undo?", "how to undo?") and compound/multi-step prompts.
+func IsUndoMicroCommand(text string) bool {
+	return control.IsUndoUtterance(text)
+}
+
+// IsInterrogativeUtterance returns true when the utterance ends with '?'/'？' or matches a short
+// confirmation question without action targets so paused/clarification flows never treat a
+// user's question as confirmation to execute.
+func IsInterrogativeUtterance(text string) bool {
+	return control.IsInterrogativeConfirmation(text)
+}
+
+// MatchHoverTargetCommand matches pure pointer-hover / point-at commands (zero click) and
+// extracts any spoken spatial qualifier via canonical control.MatchHoverUtterance.
+func MatchHoverTargetCommand(goal string) (targetName string, hint grounding.SpatialHint, ok bool) {
+	name, sp, matched := control.MatchHoverUtterance(goal)
+	if !matched {
+		return "", grounding.SpatialNone, false
+	}
+	return name, grounding.SpatialHint(sp), true
+}
+
+// MatchDeferredClickItCommand matches standalone deferred click commands targeting the
+// currently hovered element ("single", "double", or "right").
+func MatchDeferredClickItCommand(goal string) (mode string, ok bool) {
+	return control.MatchDeferredClickItUtterance(goal)
+}
+
+// desiredToggleStateFromPrompt parses explicit single-purpose checkbox/switch toggle intents
+// while never matching generic "open <X>" / "打开<App/URL>" prompts.
+func desiredToggleStateFromPrompt(prompt string) (wantChecked bool, ok bool) {
+	want, _, matched := desiredToggleIntentFromPrompt(prompt)
+	return want, matched
+}
+
+func desiredToggleIntentFromPrompt(prompt string) (wantChecked bool, targetName string, ok bool) {
+	trimmed := strings.TrimSpace(prompt)
+	if trimmed == "" || hasBoundaryQuote(trimmed) || strings.ContainsAny(trimmed, "?？,;；，\n\r") {
+		return false, "", false
+	}
+	core := stripPolitePrefix(trimmed)
+	core = strings.TrimSpace(strings.TrimRight(core, "。！!，,、."))
+	if core == "" {
+		return false, "", false
+	}
+	lowerCore := strings.ToLower(core)
+	for _, conn := range []string{" and ", " then ", "并", "然后", "再"} {
+		if strings.Contains(lowerCore, conn) {
+			return false, "", false
+		}
+	}
+	cleanToggleTarget := func(raw string) string {
+		s := strings.TrimSpace(strings.Trim(raw, `"'“”‘’`))
+		low := strings.ToLower(s)
+		if strings.HasPrefix(low, "the ") && len(s) > 4 {
+			s = strings.TrimSpace(s[4:])
+			low = strings.ToLower(s)
+		}
+		for _, sfx := range []string{" checkbox", " toggle", " switch", " option", "复选框", "开关", "选项"} {
+			if strings.HasSuffix(low, sfx) && len(s) > len(sfx) {
+				s = strings.TrimSpace(s[:len(s)-len(sfx)])
+				break
+			}
+		}
+		return s
+	}
+	for _, p := range []string{"turn on ", "enable ", "check "} {
+		if hasASCIIPrefixFold(core, p) {
+			if tgt := cleanToggleTarget(core[len(p):]); tgt != "" {
+				return true, tgt, true
+			}
+		}
+	}
+	for _, p := range []string{"开启", "勾选"} {
+		if strings.HasPrefix(core, p) {
+			if tgt := cleanToggleTarget(core[len(p):]); tgt != "" {
+				return true, tgt, true
+			}
+		}
+	}
+	for _, p := range []string{"turn off ", "disable ", "uncheck "} {
+		if hasASCIIPrefixFold(core, p) {
+			if tgt := cleanToggleTarget(core[len(p):]); tgt != "" {
+				return false, tgt, true
+			}
+		}
+	}
+	for _, p := range []string{"关闭开关", "取消勾选"} {
+		if strings.HasPrefix(core, p) {
+			if tgt := cleanToggleTarget(core[len(p):]); tgt != "" {
+				return false, tgt, true
+			}
+		}
+	}
+	return false, "", false
+}
+
+func toggleElementMatchesRequestedTarget(el *grounding.Element, requestedTarget string) bool {
+	if el == nil {
+		return false
+	}
+	want := strings.ToLower(strings.TrimSpace(requestedTarget))
+	if want == "" {
+		return false
+	}
+	name := strings.ToLower(strings.TrimSpace(el.Name))
+	parent := strings.ToLower(strings.TrimSpace(el.ParentTitle))
+	if name != "" && (strings.Contains(name, want) || strings.Contains(want, name)) {
+		return true
+	}
+	if parent != "" && (strings.Contains(parent, want) || strings.Contains(want, parent)) {
+		return true
+	}
+	return false
 }

@@ -21,8 +21,8 @@ import (
 )
 
 func TestMCPServerVersionAndOpenURLAppField(t *testing.T) {
-	if mcpserver.ServerVersion != "0.7.14" {
-		t.Fatalf("expected ServerVersion 0.7.14, got %q", mcpserver.ServerVersion)
+	if mcpserver.ServerVersion != "0.7.15" {
+		t.Fatalf("expected ServerVersion 0.7.15, got %q", mcpserver.ServerVersion)
 	}
 
 	var mu sync.Mutex

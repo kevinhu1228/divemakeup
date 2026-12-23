@@ -416,7 +416,10 @@ func (b *windowsBackend) ActiveWindow(ctx context.Context, excludePIDs []int) (d
 	}
 
 	fg, _, _ := procGetForegroundWindow.Call()
-	if fg == 0 || slices.Contains(excludePIDs, windowPID(fg)) {
+	if fg != 0 && (slices.Contains(excludePIDs, windowPID(fg)) || isTransientPopupWindowClass(windowClassName(fg))) {
+		fg = findTopNonExcludedWindow(excludePIDs)
+	}
+	if fg == 0 {
 		fg = findTopNonExcludedWindow(excludePIDs)
 	}
 	if fg == 0 {
@@ -438,7 +441,7 @@ func (b *windowsBackend) ActiveWindow(ctx context.Context, excludePIDs []int) (d
 	popup, _, _ := procGetLastActivePopup.Call(fg)
 	if popup != 0 && popup != fg {
 		vis, _, _ := procIsWindowVisible.Call(popup)
-		if vis != 0 && !slices.Contains(excludePIDs, windowPID(popup)) {
+		if vis != 0 && !slices.Contains(excludePIDs, windowPID(popup)) && !isTransientPopupWindowClass(windowClassName(popup)) {
 			if m, ok := inspectWindow(popup); ok {
 				m.IsModal = true
 				modal = &m
@@ -488,7 +491,7 @@ func (b *windowsBackend) CaptureDisplays(
 		return nil, err
 	}
 	if secure, _ := isSecureInputDesktop(); secure {
-		return nil, privacy.ErrCaptureBlockedSensitive
+		return nil, privacy.NewSensitiveBlockError(privacy.CategorySystemAuthAndLock, "system_auth_or_lock_matched")
 	}
 
 	// Prune DXGI duplication sessions for displays no longer authorized or connected.
@@ -507,13 +510,13 @@ func (b *windowsBackend) CaptureDisplays(
 		}
 		// Re-check secure desktop before and after each display capture.
 		if secure, _ := isSecureInputDesktop(); secure {
-			return nil, privacy.ErrCaptureBlockedSensitive
+			return nil, privacy.NewSensitiveBlockError(privacy.CategorySystemAuthAndLock, "system_auth_or_lock_matched")
 		}
 
 		img, dxgiErr := b.dxgi.captureDisplay(ctx, disp.ID)
 		if dxgiErr == nil && img != nil {
 			if secure, _ := isSecureInputDesktop(); secure {
-				return nil, privacy.ErrCaptureBlockedSensitive
+				return nil, privacy.NewSensitiveBlockError(privacy.CategorySystemAuthAndLock, "system_auth_or_lock_matched")
 			}
 			ib := img.Bounds()
 			exclState := windowsCaptureExclusionState(len(unprotectedOwnRectsGlobal))
@@ -541,7 +544,7 @@ func (b *windowsBackend) CaptureDisplays(
 			return nil, fmt.Errorf("windows: capture %s failed (dxgi=%v, gdi=%v)", disp.ID, dxgiErr, gdiErr)
 		}
 		if secure, _ := isSecureInputDesktop(); secure {
-			return nil, privacy.ErrCaptureBlockedSensitive
+			return nil, privacy.NewSensitiveBlockError(privacy.CategorySystemAuthAndLock, "system_auth_or_lock_matched")
 		}
 		ib := gdiImg.Bounds()
 		gdiExcl := windowsCaptureExclusionState(len(unprotectedOwnRectsGlobal))
@@ -688,11 +691,32 @@ func windowPID(hwnd uintptr) int {
 	return int(pid)
 }
 
+func isTransientPopupWindowClass(className string) bool {
+	switch strings.ToLower(strings.TrimSpace(className)) {
+	case "tooltips_class32", "sysshadow":
+		return true
+	default:
+		return false
+	}
+}
+
+func windowClassName(hwnd uintptr) string {
+	var buf [128]uint16
+	n, _, _ := procGetClassNameWPhase2.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n == 0 {
+		return ""
+	}
+	return windows.UTF16ToString(buf[:n])
+}
+
 func findTopNonExcludedWindow(excludePIDs []int) uintptr {
 	var found uintptr
 	runEnumWindows(func(hwnd uintptr) bool {
 		vis, _, _ := procIsWindowVisible.Call(hwnd)
 		if vis == 0 || IsWindowCloaked(hwnd) {
+			return true
+		}
+		if isTransientPopupWindowClass(windowClassName(hwnd)) {
 			return true
 		}
 		pid := windowPID(hwnd)

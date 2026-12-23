@@ -40,6 +40,11 @@ var (
 	darwinAXCFArrayAt       func(arr uintptr, idx int64) uintptr
 	darwinAXCFStrCreate     func(alloc uintptr, cstr *byte, encoding uint32) uintptr
 	darwinAXCFStrGetCStr    func(str uintptr, buf *byte, maxLen int64, encoding uint32) bool
+	darwinAXCFGetTypeID     func(cf uintptr) uintptr
+	darwinAXCFBoolTypeID    func() uintptr
+	darwinAXCFBoolValue     func(b uintptr) bool
+	darwinAXCFNumTypeID     func() uintptr
+	darwinAXCFNumValue      func(num uintptr, numType int32, valuePtr unsafe.Pointer) bool
 )
 
 func loadDarwinAX() error {
@@ -66,6 +71,11 @@ func loadDarwinAX() error {
 			registerLibFuncSafe(&darwinAXCFArrayAt, cfLib, "CFArrayGetValueAtIndex"),
 			registerLibFuncSafe(&darwinAXCFStrCreate, cfLib, "CFStringCreateWithCString"),
 			registerLibFuncSafe(&darwinAXCFStrGetCStr, cfLib, "CFStringGetCString"),
+			registerLibFuncSafe(&darwinAXCFGetTypeID, cfLib, "CFGetTypeID"),
+			registerLibFuncSafe(&darwinAXCFBoolTypeID, cfLib, "CFBooleanGetTypeID"),
+			registerLibFuncSafe(&darwinAXCFBoolValue, cfLib, "CFBooleanGetValue"),
+			registerLibFuncSafe(&darwinAXCFNumTypeID, cfLib, "CFNumberGetTypeID"),
+			registerLibFuncSafe(&darwinAXCFNumValue, cfLib, "CFNumberGetValue"),
 		)
 	})
 	return darwinAXLoadErr
@@ -150,6 +160,77 @@ func isSensitiveAXRole(role string) bool {
 	return lower == "axsecuretextfield" || strings.Contains(lower, "password") || strings.Contains(lower, "secure")
 }
 
+func isToggleAXRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "axcheckbox", "axradiobutton":
+		return true
+	default:
+		return false
+	}
+}
+
+func readAXBoolAttr(elem uintptr, attrName string) (bool, bool) {
+	if axCopyAttributeValue == nil || darwinAXCFGetTypeID == nil || darwinAXCFBoolTypeID == nil || darwinAXCFBoolValue == nil {
+		return false, false
+	}
+	attr := makeCFString(attrName)
+	if attr == 0 {
+		return false, false
+	}
+	defer darwinAXCFRelease(attr)
+
+	var val uintptr
+	if axCopyAttributeValue(elem, attr, &val) != 0 || val == 0 {
+		return false, false
+	}
+	defer darwinAXCFRelease(val)
+
+	if darwinAXCFGetTypeID(val) != darwinAXCFBoolTypeID() {
+		return false, false
+	}
+	return darwinAXCFBoolValue(val), true
+}
+
+// readAXCheckedAttr reads boolean/integer AXValue strictly for checkbox/switch/radio controls.
+// It NEVER reads AXValue on text fields or secure/password controls.
+func readAXCheckedAttr(elem uintptr, role string) *bool {
+	if !isToggleAXRole(role) || isSensitiveAXRole(role) || axCopyAttributeValue == nil || darwinAXCFGetTypeID == nil {
+		return nil
+	}
+	attr := makeCFString("AXValue")
+	if attr == 0 {
+		return nil
+	}
+	defer darwinAXCFRelease(attr)
+
+	var val uintptr
+	if axCopyAttributeValue(elem, attr, &val) != 0 || val == 0 {
+		return nil
+	}
+	defer darwinAXCFRelease(val)
+
+	tid := darwinAXCFGetTypeID(val)
+	if darwinAXCFBoolTypeID != nil && darwinAXCFBoolValue != nil && tid == darwinAXCFBoolTypeID() {
+		v := darwinAXCFBoolValue(val)
+		return &v
+	}
+	if darwinAXCFNumTypeID != nil && darwinAXCFNumValue != nil && tid == darwinAXCFNumTypeID() {
+		var num int64
+		const kCFNumberSInt64Type int32 = 4
+		if darwinAXCFNumValue(val, kCFNumberSInt64Type, unsafe.Pointer(&num)) {
+			if num == 0 {
+				v := false
+				return &v
+			}
+			if num == 1 {
+				v := true
+				return &v
+			}
+		}
+	}
+	return nil
+}
+
 // SnapshotUIElements probes the foreground macOS application via read-only AXUIElement with
 // mandatory AXUIElementSetMessagingTimeout (0.35s) inside a bounded worker (ADR-0005).
 // Password/secure fields are flagged sensitive and text values (AXValue) are NEVER read.
@@ -203,6 +284,32 @@ func SnapshotUIElements(ctx context.Context, runner *BoundedAXRunner, pid int) (
 		visits := 0
 		var sensitiveElems, webInteractive, chromeInteractive, otherElems []UIElement
 
+		// Check AXFocusedUIElement directly so a focused password field deep in a complex page
+		// is still flagged even if the bounded tree walk truncates before reaching it.
+		if focusedAttr := makeCFString("AXFocusedUIElement"); focusedAttr != 0 {
+			var focusedElem uintptr
+			if axCopyAttributeValue(app, focusedAttr, &focusedElem) == 0 && focusedElem != 0 {
+				fRole := readAXStringAttr(focusedElem, "AXRole")
+				fSubrole := readAXStringAttr(focusedElem, "AXSubrole")
+				if isSensitiveAXRole(fRole) || isSensitiveAXRole(fSubrole) {
+					effRole := fRole
+					if isSensitiveAXRole(fSubrole) {
+						effRole = fSubrole
+					}
+					fBounds, _ := readAXBounds(focusedElem)
+					sensitiveElems = append(sensitiveElems, UIElement{
+						Role:      effRole,
+						Bounds:    fBounds,
+						Enabled:   false,
+						Focused:   true,
+						Sensitive: true,
+					})
+				}
+				darwinAXCFRelease(focusedElem)
+			}
+			darwinAXCFRelease(focusedAttr)
+		}
+
 		var walk func(elem uintptr, depth, maxDepth int, inWeb bool, parentTitle string, ancestorSensitive bool)
 		walk = func(elem uintptr, depth, maxDepth int, inWeb bool, parentTitle string, ancestorSensitive bool) {
 			if visits >= axMaxVisits {
@@ -216,13 +323,17 @@ func SnapshotUIElements(ctx context.Context, runner *BoundedAXRunner, pid int) (
 			visits++
 
 			role := readAXStringAttr(elem, "AXRole")
+			subrole := readAXStringAttr(elem, "AXSubrole")
+			if isSensitiveAXRole(subrole) {
+				role = subrole
+			}
 			nextInWeb := inWeb || isWebAreaAXRole(role)
 			nextMaxDepth := maxDepth
 			if nextInWeb || isDeepAXContainerRole(role) {
 				nextMaxDepth = max(nextMaxDepth, axWebMaxDepth)
 			}
 
-			sensitive := ancestorSensitive || isSensitiveAXRole(role)
+			sensitive := ancestorSensitive || isSensitiveAXRole(role) || isSensitiveAXRole(subrole)
 			rawName := ""
 			if !sensitive {
 				rawName = readAXStringAttr(elem, "AXTitle")
@@ -241,6 +352,16 @@ func SnapshotUIElements(ctx context.Context, runner *BoundedAXRunner, pid int) (
 				cleanParent = parentTitle
 			}
 			interactive := isInteractiveAXRole(role)
+			focused := false
+			if sensitive || interactive {
+				if f, ok := readAXBoolAttr(elem, "AXFocused"); ok {
+					focused = f
+				}
+			}
+			var checked *bool
+			if !sensitive && isToggleAXRole(role) {
+				checked = readAXCheckedAttr(elem, role)
+			}
 			if bounds, ok := readAXBounds(elem); ok {
 				if sensitive || interactive || cleanName != "" {
 					el := UIElement{
@@ -249,7 +370,9 @@ func SnapshotUIElements(ctx context.Context, runner *BoundedAXRunner, pid int) (
 						ParentTitle: cleanParent,
 						Bounds:      bounds,
 						Enabled:     !sensitive,
+						Focused:     focused,
 						Sensitive:   sensitive,
+						Checked:     checked,
 					}
 					switch {
 					case sensitive:

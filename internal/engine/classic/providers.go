@@ -12,6 +12,7 @@ import (
 	"image/jpeg"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -59,6 +60,72 @@ func costProviderLabel(endpoint, fallback string) string {
 		return "local"
 	}
 	return fallback
+}
+
+// classicPlannerProviderLabel maps an endpoint URL and protocol to a strictly allowlisted
+// provider label for PlannerHTTPError and telemetry (zero custom hostnames leaked per AGENTS.md §3.10),
+// avoiding mislabelling Gemini/DeepSeek/Qwen/OpenRouter/custom OpenAI-compatible endpoints as "classic openai".
+func classicPlannerProviderLabel(endpoint string, protocol config.CustomProtocol) string {
+	if config.IsLoopbackEndpoint(endpoint) {
+		return "local"
+	}
+	id := config.ClassifyRemoteAIProviderID(endpoint)
+	switch id {
+	case "gemini":
+		return "gemini"
+	case "deepseek":
+		return "deepseek"
+	case "qwen":
+		return "qwen"
+	case "openrouter":
+		return "openrouter"
+	case "siliconflow":
+		return "siliconflow"
+	case "opencode":
+		return "opencode_go"
+	case "groq":
+		return "groq"
+	case "doubao":
+		return "volcengine_ark"
+	case "cloudflare":
+		return "cloudflare"
+	case "anthropic":
+		return "anthropic"
+	case "openai":
+		if protocol == config.CustomProtocolOpenAIResponses {
+			return "openai_responses"
+		}
+		return "openai"
+	default:
+		lowerHost := strings.TrimPrefix(id, "custom:")
+		switch {
+		case lowerHost == "bigmodel.cn" || strings.HasSuffix(lowerHost, ".bigmodel.cn"):
+			return "bigmodel"
+		case lowerHost == "modelscope.cn" || strings.HasSuffix(lowerHost, ".modelscope.cn"):
+			return "modelscope"
+		}
+		switch protocol {
+		case config.CustomProtocolAnthropic:
+			return "anthropic_compat"
+		case config.CustomProtocolOpenAIResponses:
+			return "openai_responses"
+		default:
+			return "openai_compat"
+		}
+	}
+}
+
+// sanitizeClassicTransportErr strips raw request URLs from *url.Error so private custom gateway
+// hostnames or query strings never leak into user-facing task failure details (Pi P2-5).
+func sanitizeClassicTransportErr(prefix string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var uErr *url.Error
+	if errors.As(err, &uErr) && uErr != nil && uErr.Err != nil {
+		return fmt.Errorf("classic %s: request failed: %w", prefix, uErr.Err)
+	}
+	return fmt.Errorf("classic %s: request failed: %w", prefix, err)
 }
 
 func recordUsageIfPresent(tracker *telemetry.CostTracker, endpoint, provider, model string, inTok, outTok, cachedTok, audioTok int64) {
@@ -690,7 +757,7 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 		}
 		resp, err := p.client.Do(httpReq)
 		if err != nil {
-			return 0, 0, nil, fmt.Errorf("classic openai: request failed: %w", err)
+			return 0, 0, nil, sanitizeClassicTransportErr(classicPlannerProviderLabel(p.endpoint, config.CustomProtocolOpenAI), err)
 		}
 		defer func() { _ = resp.Body.Close() }()
 		retryAfter := parseRetryAfterHeader(resp.Header)
@@ -790,8 +857,9 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 			}
 		}
 	}
+	providerLabel := classicPlannerProviderLabel(p.endpoint, config.CustomProtocolOpenAI)
 	if statusCode < 200 || statusCode >= 300 {
-		return PlanDecision{}, &PlannerHTTPError{Provider: "openai", StatusCode: statusCode, RetryAfter: retryAfter}
+		return PlanDecision{}, &PlannerHTTPError{Provider: providerLabel, StatusCode: statusCode, RetryAfter: retryAfter}
 	}
 
 	var parsed struct {
@@ -814,7 +882,7 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 	recordUsageIfPresent(
 		p.costTracker,
 		p.endpoint,
-		"openai",
+		providerLabel,
 		p.model,
 		parsed.Usage.PromptTokens,
 		parsed.Usage.CompletionTokens,
@@ -1063,7 +1131,7 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 		}
 		resp, err := p.client.Do(httpReq)
 		if err != nil {
-			return 0, 0, nil, fmt.Errorf("classic anthropic: request failed: %w", err)
+			return 0, 0, nil, sanitizeClassicTransportErr(classicPlannerProviderLabel(p.endpoint, config.CustomProtocolAnthropic), err)
 		}
 		defer func() { _ = resp.Body.Close() }()
 		retryAfter := parseRetryAfterHeader(resp.Header)
@@ -1110,8 +1178,9 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 			}
 		}
 	}
+	providerLabel := classicPlannerProviderLabel(p.endpoint, config.CustomProtocolAnthropic)
 	if statusCode < 200 || statusCode >= 300 {
-		return PlanDecision{}, &PlannerHTTPError{Provider: "anthropic", StatusCode: statusCode, RetryAfter: retryAfter}
+		return PlanDecision{}, &PlannerHTTPError{Provider: providerLabel, StatusCode: statusCode, RetryAfter: retryAfter}
 	}
 
 	var parsed struct {
@@ -1137,7 +1206,7 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 	recordUsageIfPresent(
 		p.costTracker,
 		p.endpoint,
-		"anthropic",
+		providerLabel,
 		p.model,
 		totalIn,
 		parsed.Usage.OutputTokens,
@@ -1352,7 +1421,7 @@ func (p *OpenAIResponsesPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 		}
 		resp, err := p.client.Do(httpReq)
 		if err != nil {
-			return 0, 0, nil, fmt.Errorf("classic openai_responses: request failed: %w", err)
+			return 0, 0, nil, sanitizeClassicTransportErr(classicPlannerProviderLabel(p.endpoint, config.CustomProtocolOpenAIResponses), err)
 		}
 		defer func() { _ = resp.Body.Close() }()
 		retryAfter := parseRetryAfterHeader(resp.Header)
@@ -1406,8 +1475,9 @@ func (p *OpenAIResponsesPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 			return PlanDecision{}, err
 		}
 	}
+	providerLabel := classicPlannerProviderLabel(p.endpoint, config.CustomProtocolOpenAIResponses)
 	if statusCode < 200 || statusCode >= 300 {
-		return PlanDecision{}, &PlannerHTTPError{Provider: "openai_responses", StatusCode: statusCode, RetryAfter: retryAfter}
+		return PlanDecision{}, &PlannerHTTPError{Provider: providerLabel, StatusCode: statusCode, RetryAfter: retryAfter}
 	}
 
 	var parsed struct {

@@ -275,25 +275,45 @@ func RunOfflineEval(ctx context.Context) EvalReport {
 // file export and read-only UI inspection (v0.5.1 Batch 2.6, Gate 2d compliant — zero mygo.Clipboard,
 // zero free text, zero raw error strings, zero custom hostnames or custom model names, zero secrets).
 type SanitizedSupportReport struct {
-	SchemaVersion       int             `json:"schema_version"`
-	AppVersion          string          `json:"app_version"`
-	GeneratedAtUTC      string          `json:"generated_at_utc"`
-	GOOS                string          `json:"goos"`
-	GOARCH              string          `json:"goarch"`
-	Language            string          `json:"language"`
-	Theme               string          `json:"theme"`
-	LiveBarDock         string          `json:"live_bar_dock"`
-	ActiveProvider      string          `json:"active_provider"`
-	DecisionStrategy    string          `json:"decision_strategy"`
-	DecisionBackend     string          `json:"decision_backend"`
-	GroundingMode       string          `json:"grounding_mode"`
-	LocalLLMEnabled     bool            `json:"local_llm_enabled"`
-	HideFromScreenShare bool            `json:"hide_from_screen_share"`
-	ScreenPermission    string          `json:"screen_permission"`
-	MicPermission       string          `json:"mic_permission"`
-	DisplayCount        int             `json:"display_count"`
-	ConfiguredKeySlots  map[string]bool `json:"configured_key_slots"`
-	RecentErrorCodes    []string        `json:"recent_error_codes,omitempty"`
+	SchemaVersion         int             `json:"schema_version"`
+	AppVersion            string          `json:"app_version"`
+	GeneratedAtUTC        string          `json:"generated_at_utc"`
+	GOOS                  string          `json:"goos"`
+	GOARCH                string          `json:"goarch"`
+	Language              string          `json:"language"`
+	Theme                 string          `json:"theme"`
+	LiveBarDock           string          `json:"live_bar_dock"`
+	ActiveProvider        string          `json:"active_provider"`
+	DecisionStrategy      string          `json:"decision_strategy"`
+	DecisionBackend       string          `json:"decision_backend"`
+	GroundingMode         string          `json:"grounding_mode"`
+	LocalLLMEnabled       bool            `json:"local_llm_enabled"`
+	HideFromScreenShare   bool            `json:"hide_from_screen_share"`
+	ScreenPermission      string          `json:"screen_permission"`
+	MicPermission         string          `json:"mic_permission"`
+	DisplayCount          int             `json:"display_count"`
+	ConfiguredKeySlots    map[string]bool `json:"configured_key_slots"`
+	LastSafetyPauseReason string          `json:"last_safety_pause_reason,omitempty"`
+	RecentErrorCodes      []string        `json:"recent_error_codes,omitempty"`
+}
+
+var allowedSafetyPauseReasons = []string{
+	"secure_input_active",
+	"os_marked_sensitive_app",
+	"password_manager_matched",
+	"system_auth_or_lock_matched",
+	"terminal_protected",
+	"browser_auth_or_payment_matched",
+	"custom_keyword_matched",
+}
+
+// SetLastSafetyPauseReason attaches an allowlisted non-PII sensitive-window pause category
+// (ignoring any unrecognized or free-text values fail-closed).
+func (r *SanitizedSupportReport) SetLastSafetyPauseReason(raw string) {
+	if r == nil {
+		return
+	}
+	r.LastSafetyPauseReason = sanitizeSupportEnum(raw, allowedSafetyPauseReasons, "")
 }
 
 var allowedSupportErrorCodes = map[string]struct{}{
@@ -306,6 +326,7 @@ var allowedSupportErrorCodes = map[string]struct{}{
 	"permission_denied":       {},
 	"budget_exhausted":        {},
 	"self_pollution_detected": {},
+	"sensitive_window_paused": {},
 	"ws_closed":               {},
 	"stt_failed":              {},
 	"tts_failed":              {},

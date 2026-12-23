@@ -28,11 +28,41 @@ type resolvedClassicPlanner struct {
 	Protocol            config.CustomProtocol
 	Endpoint            string
 	Model               string
+	RemappedFromModel   string
 	APIKey              []byte // Caller MUST call config.ZeroBytes(APIKey) once consumed.
 	Source              string
 	CLIBridge           string
 	CLIBridgeTier2OptIn bool
 	ServiceTier         string
+}
+
+// remapRealtimeOnlyHTTPPlannerModel prevents opaque HTTP 404 failures when a user accidentally
+// places a WebSocket-only Live/Realtime model ID (e.g. "gemini-4-live", "gpt-realtime-2.1",
+// "qwen3.8-omni-flash-realtime") into an official vendor's HTTP Classic Planner configuration.
+func remapRealtimeOnlyHTTPPlannerModel(endpoint, model string) (string, string) {
+	trimmed := strings.TrimSpace(model)
+	if trimmed == "" {
+		return "", ""
+	}
+	lower := strings.ToLower(strings.TrimPrefix(trimmed, "models/"))
+	switch config.ClassifyRemoteAIProviderID(endpoint) {
+	case "gemini":
+		if strings.HasPrefix(lower, "gemini-live") ||
+			strings.HasSuffix(lower, "-live") ||
+			strings.Contains(lower, "-live-") ||
+			strings.Contains(lower, "-native-audio") {
+			return "gemini-3.5-flash-lite", trimmed
+		}
+	case "openai":
+		if strings.HasPrefix(lower, "gpt-realtime") || strings.Contains(lower, "-realtime") {
+			return "gpt-4o", trimmed
+		}
+	case "qwen":
+		if strings.HasPrefix(lower, "qwen") && strings.Contains(lower, "-realtime") {
+			return "qwen3.5-plus", trimmed
+		}
+	}
+	return trimmed, ""
 }
 
 func openAIServiceTierForEndpoint(cfg config.Config, endpoint string, proto config.CustomProtocol) string {
@@ -151,7 +181,7 @@ func resolveClassicPlannerSettings(opts classicPlannerResolveOpts) (resolvedClas
 			proto = config.CustomProtocolOpenAIResponses
 		}
 		ep := normalizeClassicEndpoint(opts.FlagEndpoint, proto)
-		model := strings.TrimSpace(opts.FlagModel)
+		model, remappedFrom := remapRealtimeOnlyHTTPPlannerModel(ep, strings.TrimSpace(opts.FlagModel))
 		if ep == "" || model == "" {
 			return resolvedClassicPlanner{}, cfg, errors.New("classic planner: both -classic-endpoint and -classic-model are required when overriding via CLI")
 		}
@@ -166,12 +196,13 @@ func resolveClassicPlannerSettings(opts classicPlannerResolveOpts) (resolvedClas
 			return resolvedClassicPlanner{}, cfg, err
 		}
 		return resolvedClassicPlanner{
-			Protocol:    proto,
-			Endpoint:    ep,
-			Model:       model,
-			APIKey:      key,
-			Source:      "cli",
-			ServiceTier: openAIServiceTierForEndpoint(cfg, ep, proto),
+			Protocol:          proto,
+			Endpoint:          ep,
+			Model:             model,
+			RemappedFromModel: remappedFrom,
+			APIKey:            key,
+			Source:            "cli",
+			ServiceTier:       openAIServiceTierForEndpoint(cfg, ep, proto),
 		}, cfg, nil
 	}
 
@@ -196,7 +227,7 @@ func resolveClassicPlannerSettings(opts classicPlannerResolveOpts) (resolvedClas
 	if cfg.Planner.Enabled {
 		proto := cfg.Planner.EffectiveProtocol()
 		ep := normalizeClassicEndpoint(cfg.Planner.BaseURL, proto)
-		model := strings.TrimSpace(cfg.Planner.Model)
+		model, remappedFrom := remapRealtimeOnlyHTTPPlannerModel(ep, strings.TrimSpace(cfg.Planner.Model))
 		if ep == "" || model == "" {
 			return resolvedClassicPlanner{}, cfg, errors.New("classic planner: persisted Planner config is incomplete (BaseURL and Model required)")
 		}
@@ -205,12 +236,13 @@ func resolveClassicPlannerSettings(opts classicPlannerResolveOpts) (resolvedClas
 			return resolvedClassicPlanner{}, cfg, err
 		}
 		return resolvedClassicPlanner{
-			Protocol:    proto,
-			Endpoint:    ep,
-			Model:       model,
-			APIKey:      key,
-			Source:      "config.planner",
-			ServiceTier: openAIServiceTierForEndpoint(cfg, ep, proto),
+			Protocol:          proto,
+			Endpoint:          ep,
+			Model:             model,
+			RemappedFromModel: remappedFrom,
+			APIKey:            key,
+			Source:            "config.planner",
+			ServiceTier:       openAIServiceTierForEndpoint(cfg, ep, proto),
 		}, cfg, nil
 	}
 
@@ -218,7 +250,7 @@ func resolveClassicPlannerSettings(opts classicPlannerResolveOpts) (resolvedClas
 	if cfg.Provider.Active == config.ProviderCustom {
 		proto := cfg.Provider.EffectiveCustomProtocol()
 		ep := normalizeClassicEndpoint(cfg.Provider.CustomBaseURL, proto)
-		model := strings.TrimSpace(cfg.Provider.CustomModel)
+		model, remappedFrom := remapRealtimeOnlyHTTPPlannerModel(ep, strings.TrimSpace(cfg.Provider.CustomModel))
 		if ep == "" || model == "" {
 			return resolvedClassicPlanner{}, cfg, errors.New("classic planner: primary Custom model configuration is incomplete")
 		}
@@ -227,12 +259,13 @@ func resolveClassicPlannerSettings(opts classicPlannerResolveOpts) (resolvedClas
 			return resolvedClassicPlanner{}, cfg, err
 		}
 		return resolvedClassicPlanner{
-			Protocol:    proto,
-			Endpoint:    ep,
-			Model:       model,
-			APIKey:      key,
-			Source:      "config.provider.custom",
-			ServiceTier: openAIServiceTierForEndpoint(cfg, ep, proto),
+			Protocol:          proto,
+			Endpoint:          ep,
+			Model:             model,
+			RemappedFromModel: remappedFrom,
+			APIKey:            key,
+			Source:            "config.provider.custom",
+			ServiceTier:       openAIServiceTierForEndpoint(cfg, ep, proto),
 		}, cfg, nil
 	}
 
@@ -302,7 +335,7 @@ func resolveClassicPlannerSettings(opts classicPlannerResolveOpts) (resolvedClas
 		return resolvedClassicPlanner{
 			Protocol: config.CustomProtocolOpenAI,
 			Endpoint: ep,
-			Model:    "gemini-2.5-flash",
+			Model:    "gemini-3.5-flash-lite",
 			APIKey:   key,
 			Source:   "vendor_fallback",
 		}, cfg, nil
@@ -690,7 +723,7 @@ func resolveClassicFallbackPlanner(cfg config.Config, primary resolvedClassicPla
 		ep = normalizeClassicEndpoint("https://generativelanguage.googleapis.com/v1beta/openai", proto)
 		model = fbModel
 		if model == "" {
-			model = "gemini-2.5-flash"
+			model = "gemini-3.5-flash-lite"
 		}
 		slot = config.SecretKeyGeminiAPIKey
 		source = "vendor_fallback_secondary"
@@ -728,6 +761,7 @@ func resolveClassicFallbackPlanner(cfg config.Config, primary resolvedClassicPla
 		return resolvedClassicPlanner{}, false
 	}
 
+	model, remappedFrom := remapRealtimeOnlyHTTPPlannerModel(ep, model)
 	if strings.EqualFold(ep, primary.Endpoint) && strings.EqualFold(model, primary.Model) {
 		return resolvedClassicPlanner{}, false
 	}
@@ -742,11 +776,12 @@ func resolveClassicFallbackPlanner(cfg config.Config, primary resolvedClassicPla
 		}
 	}
 	return resolvedClassicPlanner{
-		Protocol:    proto,
-		Endpoint:    ep,
-		Model:       model,
-		APIKey:      key,
-		Source:      source,
-		ServiceTier: openAIServiceTierForEndpoint(cfg, ep, proto),
+		Protocol:          proto,
+		Endpoint:          ep,
+		Model:             model,
+		RemappedFromModel: remappedFrom,
+		APIKey:            key,
+		Source:            source,
+		ServiceTier:       openAIServiceTierForEndpoint(cfg, ep, proto),
 	}, true
 }

@@ -3,8 +3,10 @@ package ui
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	_ "image/jpeg"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,6 +21,7 @@ import (
 	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/control"
 	"github.com/web-casa/divemakeup/internal/domain"
+	"github.com/web-casa/divemakeup/internal/media/speech"
 	"github.com/web-casa/divemakeup/internal/platform/observe"
 	"github.com/web-casa/divemakeup/internal/ports"
 	"github.com/web-casa/divemakeup/internal/telemetry"
@@ -665,4 +668,598 @@ func (a *DesktopApp) retryLiveSessionWithDraftSync(ctx context.Context, focusSet
 		}
 	}
 	return a.Core.StartLiveSession(ctx)
+}
+
+func (a *DesktopApp) refreshMicDevicesAsync() {
+	if a == nil || a.opts.SmokeExit || a.Settings == nil {
+		return
+	}
+	go func() {
+		mics, err := mygoadapter.ListMicrophones(nil)
+		if err != nil {
+			if a.Logger != nil {
+				a.Logger.Warn("enumerate microphones failed", "err", err)
+			}
+			return
+		}
+		choices := make([]MicDeviceChoice, 0, len(mics))
+		for _, m := range mics {
+			if config.IsForbiddenAudioDeviceID(m.ID) {
+				continue
+			}
+			choices = append(choices, MicDeviceChoice{ID: m.ID, Name: m.Name})
+		}
+		if a.Dispatcher != nil {
+			a.Dispatcher.Post(WindowRoleSettings, func() {
+				if a.Settings != nil && a.Settings.MicDevices != nil {
+					cp := choices
+					a.Settings.MicDevices.Set(&cp)
+				}
+			})
+		}
+	}()
+}
+
+func (a *DesktopApp) runMicTestAsync() {
+	if a == nil || a.opts.SmokeExit {
+		return
+	}
+	if !a.micTestRunning.CompareAndSwap(false, true) {
+		return
+	}
+	postState := func(running bool, level float32, status, tone string, updateMsg bool) {
+		if a.Dispatcher == nil {
+			return
+		}
+		if a.Settings != nil {
+			a.Dispatcher.Post(WindowRoleSettings, func() {
+				if a.Settings == nil {
+					return
+				}
+				if a.Settings.MicTestRunning != nil {
+					a.Settings.MicTestRunning.Set(running)
+				}
+				if a.Settings.MicTestLevel != nil {
+					a.Settings.MicTestLevel.Set(level)
+				}
+				if updateMsg {
+					if a.Settings.MicTestStatus != nil {
+						a.Settings.MicTestStatus.Set(status)
+					}
+					if a.Settings.MicTestTone != nil {
+						a.Settings.MicTestTone.Set(tone)
+					}
+				}
+			})
+		}
+		if a.QuickInput != nil && a.QuickInput.QuickSettings != nil {
+			a.Dispatcher.Post(WindowRoleQuickInput, func() {
+				if a.QuickInput == nil || a.QuickInput.QuickSettings == nil {
+					return
+				}
+				qs := a.QuickInput.QuickSettings
+				if qs.MicTestRunning != nil {
+					qs.MicTestRunning.Set(running)
+				}
+				if qs.MicTestLevel != nil {
+					qs.MicTestLevel.Set(level)
+				}
+				if updateMsg {
+					if qs.MicTestStatus != nil {
+						qs.MicTestStatus.Set(status)
+					}
+					if qs.MicTestTone != nil {
+						qs.MicTestTone.Set(tone)
+					}
+				}
+			})
+		}
+	}
+	devID := ""
+	if a.Core != nil {
+		devID = strings.TrimSpace(a.Core.Config().Audio.MicDeviceID)
+	}
+	if a.Settings != nil && a.Settings.MicDeviceID != nil {
+		if d := strings.TrimSpace(a.Settings.MicDeviceID.Peek()); d != "" {
+			devID = d
+		}
+	}
+	if config.IsForbiddenAudioDeviceID(devID) {
+		devID = ""
+	}
+	postState(true, 0, "", "", true)
+
+	go func(targetID string) {
+		defer a.micTestRunning.Store(false)
+		ctx, cancel := context.WithTimeout(context.Background(), mygoadapter.DefaultMicProbeDuration+2*time.Second)
+		defer cancel()
+		var lastPost atomic.Int64
+		onLevel := func(rms float64) {
+			nowNs := time.Now().UnixNano()
+			prev := lastPost.Load()
+			if nowNs-prev < int64(60*time.Millisecond) {
+				return
+			}
+			if lastPost.CompareAndSwap(prev, nowNs) {
+				postState(true, float32(rms), "", "", false)
+			}
+		}
+		res, err := mygoadapter.ProbeMicrophoneLocal(ctx, targetID, mygoadapter.DefaultMicProbeDuration, nil, onLevel)
+		if err != nil && targetID != "" && !config.IsForbiddenAudioDeviceID(targetID) {
+			// Fallback to OS default microphone if the saved USB/Bluetooth mic was unplugged.
+			res, err = mygoadapter.ProbeMicrophoneLocal(ctx, "", mygoadapter.DefaultMicProbeDuration, nil, onLevel)
+		}
+		lang := a.currentLangSnapshot()
+		if err != nil {
+			postState(false, 0, v0715Label(lang, "mic_test_failed"), "err", true)
+			return
+		}
+		switch {
+		case res.Silent:
+			postState(false, float32(res.PeakRMS), v0715Label(lang, "mic_test_silent"), "warn", true)
+		case res.LowVolume:
+			postState(false, float32(res.PeakRMS), v0715Label(lang, "mic_test_low_volume"), "warn", true)
+		default:
+			postState(false, float32(res.PeakRMS), v0715Label(lang, "mic_test_ok"), "ok", true)
+		}
+	}(devID)
+}
+
+func (a *DesktopApp) runVisionProbeAsync() {
+	if a == nil || a.Core == nil {
+		return
+	}
+	if !a.visionProbeRunning.CompareAndSwap(false, true) {
+		return
+	}
+	postVision := func(running bool, status, tone string) {
+		if a.Dispatcher == nil {
+			return
+		}
+		if a.Settings != nil && a.Settings.SelfCheckExtra != nil {
+			a.Dispatcher.Post(WindowRoleSettings, func() {
+				if a.Settings == nil || a.Settings.SelfCheckExtra == nil {
+					return
+				}
+				ex := a.Settings.SelfCheckExtra
+				if ex.VisionRunning != nil {
+					ex.VisionRunning.Set(running)
+				}
+				if ex.VisionStatus != nil {
+					ex.VisionStatus.Set(status)
+				}
+				if ex.VisionTone != nil {
+					ex.VisionTone.Set(tone)
+				}
+			})
+		}
+		if a.QuickInput != nil && a.QuickInput.QuickSettings != nil && a.QuickInput.QuickSettings.SelfCheckExtra != nil {
+			a.Dispatcher.Post(WindowRoleQuickInput, func() {
+				if a.QuickInput == nil || a.QuickInput.QuickSettings == nil || a.QuickInput.QuickSettings.SelfCheckExtra == nil {
+					return
+				}
+				ex := a.QuickInput.QuickSettings.SelfCheckExtra
+				if ex.VisionRunning != nil {
+					ex.VisionRunning.Set(running)
+				}
+				if ex.VisionStatus != nil {
+					ex.VisionStatus.Set(status)
+				}
+				if ex.VisionTone != nil {
+					ex.VisionTone.Set(tone)
+				}
+			})
+		}
+	}
+	postVision(true, "", "")
+	go func() {
+		defer a.visionProbeRunning.Store(false)
+		cfg := a.Core.Config()
+		res := a.Core.RunSyntheticVisionProbe(context.Background(), cfg, nil)
+		lang := a.currentLangSnapshot()
+		switch res.Outcome {
+		case VisionProbeOK:
+			postVision(false, fmt.Sprintf(v0715Label(lang, "selfcheck_vision_ok_fmt"), res.LatencyMS), "ok")
+		case VisionProbeTextOnlyUnsupported:
+			postVision(false, v0715Label(lang, "selfcheck_vision_text_only"), "warn")
+		case VisionProbeUnconfigured:
+			postVision(false, v0715Label(lang, "selfcheck_vision_unconfigured"), "warn")
+		default:
+			postVision(false, v0715Label(lang, "selfcheck_vision_failed"), "err")
+		}
+	}()
+}
+
+func (a *DesktopApp) buildSelfCheckSummary() string {
+	if a == nil {
+		return FormatSanitizedSelfCheckSummary(SanitizedSupportReport{AppVersion: AppVersion}, nil)
+	}
+	cfg := config.DefaultConfig()
+	if a.Core != nil {
+		cfg = a.Core.Config()
+	}
+	perms := control.PermissionSnapshot{
+		ScreenRecording: "unknown",
+		Microphone:      "unknown",
+	}
+	if v, ok := a.lastPerms.Load().(control.PermissionSnapshot); ok {
+		perms = v
+	}
+	dispCount := 0
+	a.lastDisplaysMu.RLock()
+	dispCount = len(a.lastDisplays)
+	a.lastDisplaysMu.RUnlock()
+	rep := BuildSanitizedSupportReport(cfg, perms, dispCount, nil, nil)
+	if a.Core != nil {
+		rep.SetLastSafetyPauseReason(a.Core.LastSafetyPauseReason())
+	}
+	var sc *SelfCheckReport
+	if a.Settings != nil && a.Settings.SelfCheckReport != nil {
+		sc = a.Settings.SelfCheckReport.Peek()
+	}
+	return FormatSanitizedSelfCheckSummary(rep, sc)
+}
+
+func (a *DesktopApp) startPracticeApprovalAsync() {
+	if a == nil {
+		return
+	}
+	a.ipcMu.Lock()
+	lc := a.launcherClient
+	a.ipcMu.Unlock()
+	if lc == nil {
+		return
+	}
+	go func(client *uiclient.LauncherClient) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := client.PracticeApproval(ctx); err != nil && a.Logger != nil {
+			a.Logger.Debug("launcher practice approval skipped or failed", "err", err)
+		}
+	}(lc)
+}
+
+func (a *DesktopApp) resetMacOSTCCAsync(target string, onDone func()) {
+	if a == nil {
+		return
+	}
+	cleanTarget := strings.ToLower(strings.TrimSpace(target))
+	if cleanTarget != "accessibility" && cleanTarget != "screen_recording" {
+		return
+	}
+	a.ipcMu.Lock()
+	lc := a.launcherClient
+	a.ipcMu.Unlock()
+	postMsg := func(msg string) {
+		if a.Dispatcher == nil || a.Settings == nil {
+			return
+		}
+		a.Dispatcher.Post(WindowRoleSettings, func() {
+			if a.Settings != nil && a.Settings.PermStatusMsg != nil {
+				a.Settings.PermStatusMsg.Set(msg)
+			}
+		})
+	}
+	if lc == nil {
+		postMsg(v0715Label(a.currentLangSnapshot(), "macos_tcc_reset_failed"))
+		return
+	}
+	go func(client *uiclient.LauncherClient, tgt string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		err := client.ResetMacOSTCCPermission(ctx, tgt)
+		cancel()
+		lang := a.currentLangSnapshot()
+		if err != nil {
+			if a.Logger != nil {
+				a.Logger.Warn("reset macOS TCC permission failed", "target", tgt, "err", err)
+			}
+			postMsg(v0715Label(lang, "macos_tcc_reset_failed"))
+			return
+		}
+		if tgt == "screen_recording" {
+			a.screenPermDeniedNoAutoPrompt.Store(false)
+		}
+		postMsg(v0715Label(lang, "macos_tcc_reset_ok"))
+		if onDone != nil {
+			onDone()
+		}
+	}(lc, cleanTarget)
+}
+
+func (a *DesktopApp) setVoiceRetryUI(available bool) {
+	if a == nil || a.Dispatcher == nil {
+		return
+	}
+	if a.QuickInput != nil {
+		a.Dispatcher.Post(WindowRoleQuickInput, func() {
+			if a.QuickInput != nil && a.QuickInput.HasRetryableVoice != nil {
+				a.QuickInput.HasRetryableVoice.Set(available)
+			}
+		})
+	}
+	if a.LiveBar != nil {
+		a.Dispatcher.Post(WindowRoleLiveBar, func() {
+			if a.LiveBar != nil && a.LiveBar.HasRetryableVoice != nil {
+				a.LiveBar.HasRetryableVoice.Set(available)
+			}
+		})
+	}
+}
+
+func (a *DesktopApp) retryLastVoiceTakeAsync() {
+	if a == nil || a.Core == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_, submitted, err := a.Core.RetryLastVoiceTake(ctx)
+		if !submitted && err == nil {
+			lang := a.currentLangSnapshot()
+			a.postWindowLockHint(v0715Label(lang, "voice_retry_expired"))
+			return
+		}
+		if err != nil && a.Logger != nil {
+			a.Logger.Warn("retry last voice take failed", "err", err)
+		}
+	}()
+}
+
+func (a *DesktopApp) getLiveCursorPoint() (domain.Point, bool) {
+	if a == nil {
+		return domain.Point{}, false
+	}
+	a.cursorPointMu.RLock()
+	fn := a.cursorPointFn
+	a.cursorPointMu.RUnlock()
+	if fn != nil {
+		return fn()
+	}
+	if a.opts.SmokeExit {
+		return domain.Point{}, false
+	}
+	pt := mygo.Screen.CursorScreenPoint()
+	return domain.Point{X: float64(pt.X), Y: float64(pt.Y)}, true
+}
+
+func (a *DesktopApp) handleUndoCommandAsync() {
+	if a == nil {
+		return
+	}
+	lang := a.currentLangSnapshot()
+	a.ipcMu.Lock()
+	lc := a.launcherClient
+	a.ipcMu.Unlock()
+	if lc == nil {
+		a.postWindowLockHint(v0715Label(lang, "undo_requires_exec"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	res, err := lc.UndoLastAction(ctx)
+	cancel()
+	msg := FormatUndoResultMessage(a.currentLangSnapshot(), res, err)
+	a.postWindowLockHint(msg)
+}
+
+func (a *DesktopApp) handleHoverCommandAsync(targetLabel string, spatial SpatialHint) {
+	if a == nil || a.Core == nil {
+		return
+	}
+	lang := a.currentLangSnapshot()
+	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+	win, snap, err := a.Core.QueryActiveWindowElements(ctx)
+	cancel()
+	if err != nil {
+		a.postWindowLockHint(fmt.Sprintf(v0715Label(lang, "hover_not_found_fmt"), targetLabel))
+		return
+	}
+	el, center, ambiguous, ok := SelectHoverTargetDetailed(snap.Elements, targetLabel, spatial)
+	if !ok {
+		if ambiguous {
+			a.postWindowLockHint(fmt.Sprintf(v0715Label(lang, "hover_ambiguous_fmt"), targetLabel))
+		} else {
+			a.postWindowLockHint(fmt.Sprintf(v0715Label(lang, "hover_not_found_fmt"), targetLabel))
+		}
+		return
+	}
+	goal := formatFastMoveGoal(center, el.Name, win.WindowID)
+	_, err = a.submitControlledExecTaskWithOrigin(context.Background(), goal, nil, "")
+	if err != nil {
+		if a.Logger != nil {
+			a.Logger.Warn("hover fast-move dispatch failed", "err", err)
+		}
+		return
+	}
+	expectedCursorPt := domain.Point{
+		X: math.Round(center.X),
+		Y: math.Round(center.Y),
+	}
+	a.hoverMu.Lock()
+	a.hoverAnchor = hoverAnchor{
+		point:           center,
+		cursorAfterMove: expectedCursorPt,
+		windowID:        win.WindowID,
+		windowPID:       win.PID,
+		label:           sanitizeFastLabel(el.Name),
+		recordedAt:      time.Now(),
+	}
+	a.hoverMu.Unlock()
+	a.postWindowLockHint(fmt.Sprintf(v0715Label(lang, "hover_done_fmt"), sanitizeFastLabel(el.Name)))
+}
+
+func (a *DesktopApp) peekClarifyInterrogativeGuard(userInput string) (blocked bool, hint string) {
+	if a == nil || !IsBareConfirmationQuestion(userInput) {
+		return false, ""
+	}
+	a.execClarifyMu.Lock()
+	question := a.execClarifyQuestion
+	askedAt := a.execClarifyAt
+	a.execClarifyMu.Unlock()
+	if question == "" {
+		return false, ""
+	}
+	if !askedAt.IsZero() && time.Since(askedAt) > execClarifyExpiry {
+		return false, ""
+	}
+	return true, v0715Label(a.currentLangSnapshot(), "clarify_question_kept_paused")
+}
+
+func (a *DesktopApp) ensureSTTCoalescer() *speech.SegmentCoalescer {
+	a.sttCoalesceMu.Lock()
+	defer a.sttCoalesceMu.Unlock()
+	if a.sttCoalescer == nil {
+		win := a.sttCoalesceWindow
+		if win <= 0 {
+			win = speech.DefaultCoalescePauseWindow
+		}
+		a.sttCoalescer = speech.NewSegmentCoalescer(speech.CoalescerConfig{
+			MaxSegments: speech.DefaultCoalesceMaxSegments,
+			PauseWindow: win,
+		})
+	}
+	return a.sttCoalescer
+}
+
+func (a *DesktopApp) shouldUseLocalSTTCoalescer() bool {
+	if a == nil {
+		return false
+	}
+	if a.forceSTTCoalescer.Load() {
+		return true
+	}
+	if a.Core == nil {
+		return false
+	}
+	return a.Core.Config().Speech.EffectiveSTTProvider() == config.SpeechSTTLocalSenseVoice
+}
+
+func (a *DesktopApp) resetSTTCoalescer() {
+	if a == nil {
+		return
+	}
+	a.sttCoalesceMu.Lock()
+	a.sttCoalesceGen++
+	tm := a.sttCoalesceTimer
+	a.sttCoalesceTimer = nil
+	c := a.sttCoalescer
+	a.sttCoalesceEpoch = 0
+	a.sttCoalesceTurnID = ""
+	a.sttCoalesceCancelGen = 0
+	a.sttCoalesceMu.Unlock()
+	if tm != nil {
+		tm.Stop()
+	}
+	if c != nil {
+		c.Reset()
+	}
+}
+
+func (a *DesktopApp) setLocalSTTInFlight(inFlight bool) {
+	if a == nil {
+		return
+	}
+	if !a.shouldUseLocalSTTCoalescer() {
+		return
+	}
+	c := a.ensureSTTCoalescer()
+	if inFlight {
+		c.BeginInFlight()
+		return
+	}
+	c.EndInFlight()
+}
+
+func (a *DesktopApp) isCurrentSTTCoalesceGen(gen uint64) bool {
+	if a == nil {
+		return false
+	}
+	a.sttCoalesceMu.Lock()
+	ok := a.sttCoalesceGen == gen
+	a.sttCoalesceMu.Unlock()
+	return ok
+}
+
+func (a *DesktopApp) queueCoalescedLocalSTTTranscript(
+	ep uint64,
+	turnID, text string,
+	dispatchFn func(ep uint64, turnID, merged string, sttGen, cancelGen uint64),
+) {
+	c := a.ensureSTTCoalescer()
+	now := time.Now()
+	enqueuedCancelGen := a.currentExecVoiceCancelGen()
+
+	a.sttCoalesceMu.Lock()
+	prevTimer := a.sttCoalesceTimer
+	if prevTimer != nil {
+		prevTimer.Stop()
+		a.sttCoalesceTimer = nil
+	}
+	prevEpoch := a.sttCoalesceEpoch
+	prevTurnID := a.sttCoalesceTurnID
+	prevCancelGen := a.sttCoalesceCancelGen
+	if prevCancelGen == 0 {
+		prevCancelGen = enqueuedCancelGen
+	}
+
+	ready, pending := c.Add(text, now, false)
+	a.sttCoalesceGen++
+	myGen := a.sttCoalesceGen
+
+	readyEpoch := ep
+	readyTurnID := turnID
+	readyCancelGen := enqueuedCancelGen
+	if ready != "" && pending > 0 && prevEpoch != 0 {
+		// ready came from a prior buffered batch expiring when this new segment arrived;
+		// preserve the prior batch's provenance while stamping the new buffered batch with (ep, turnID).
+		readyEpoch = prevEpoch
+		readyTurnID = prevTurnID
+		readyCancelGen = prevCancelGen
+	}
+
+	if pending > 0 {
+		a.sttCoalesceEpoch = ep
+		a.sttCoalesceTurnID = turnID
+		a.sttCoalesceCancelGen = enqueuedCancelGen
+		win := c.PauseWindow()
+		var scheduleFlush func()
+		scheduleFlush = func() {
+			a.sttCoalesceTimer = time.AfterFunc(win, func() {
+				a.sttCoalesceMu.Lock()
+				if a.sttCoalesceGen != myGen {
+					a.sttCoalesceMu.Unlock()
+					return
+				}
+				merged, flushed := c.FlushExpired(time.Now())
+				if !flushed {
+					if c.Pending() > 0 {
+						scheduleFlush()
+					} else {
+						a.sttCoalesceTimer = nil
+					}
+					a.sttCoalesceMu.Unlock()
+					return
+				}
+				a.sttCoalesceTimer = nil
+				epOut := a.sttCoalesceEpoch
+				tidOut := a.sttCoalesceTurnID
+				cGenOut := a.sttCoalesceCancelGen
+				a.sttCoalesceEpoch = 0
+				a.sttCoalesceTurnID = ""
+				a.sttCoalesceCancelGen = 0
+				a.sttCoalesceMu.Unlock()
+				if merged != "" && dispatchFn != nil && a.isCurrentSTTCoalesceGen(myGen) {
+					dispatchFn(epOut, tidOut, merged, myGen, cGenOut)
+				}
+			})
+		}
+		scheduleFlush()
+	} else {
+		a.sttCoalesceEpoch = 0
+		a.sttCoalesceTurnID = ""
+		a.sttCoalesceCancelGen = 0
+	}
+	a.sttCoalesceMu.Unlock()
+	if ready != "" && dispatchFn != nil && a.isCurrentSTTCoalesceGen(myGen) {
+		dispatchFn(readyEpoch, readyTurnID, ready, myGen, readyCancelGen)
+	}
 }

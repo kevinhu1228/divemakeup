@@ -18,7 +18,7 @@ const (
 	QuickSettingsDrawerWidth = 368
 	// MaxCustomInstructionsRunes caps user-entered guidance instructions safely.
 	MaxCustomInstructionsRunes = 2000
-	defaultQuickSettingsVer    = "v0.7.14"
+	defaultQuickSettingsVer    = "v0.7.15"
 )
 
 // QuickSettingsPage identifies the active page inside the inline Quick Settings drawer.
@@ -92,6 +92,11 @@ type QuickSettingsState struct {
 	// Row 3: Voice & Sound
 	VoiceEnabled         *ui.Signal[bool]
 	MicPermissionOK      *ui.Signal[bool]
+	MicTestRunning       *ui.Signal[bool]
+	MicTestLevel         *ui.Signal[float32]
+	MicTestStatus        *ui.Signal[string]
+	MicTestTone          *ui.Signal[string]
+	OnTestMicrophone     func()
 	AutoListen           *ui.Signal[bool]
 	EarconsEnabled       *ui.Signal[bool]
 	OnVoiceEnabledChange func(enabled bool)
@@ -122,6 +127,7 @@ type QuickSettingsState struct {
 	ScreenPermissionOK   *ui.Signal[bool]
 	SelfCheckReport      *ui.Signal[*SelfCheckReport]
 	SelfCheckRunning     *ui.Signal[bool]
+	SelfCheckExtra       *SelfCheckExtra
 	OnRunSelfCheck       func()
 	OnOpenOSSettings     func(target string) // "screen" or "mic"
 	OnRevealAppInFinder  func()
@@ -177,6 +183,10 @@ func NewQuickSettingsStateWithLang(langSig *ui.Signal[Language]) *QuickSettingsS
 		Skills:               ui.NewSignalFunc[[]QuickSettingsSkillItem](nil, slices.Equal),
 		VoiceEnabled:         ui.NewSignal(true),
 		MicPermissionOK:      ui.NewSignal(false),
+		MicTestRunning:       ui.NewSignal(false),
+		MicTestLevel:         ui.NewSignal(float32(0)),
+		MicTestStatus:        ui.NewSignal(""),
+		MicTestTone:          ui.NewSignal(""),
 		AutoListen:           ui.NewSignal(false),
 		EarconsEnabled:       ui.NewSignal(true),
 		ExecMode:             ui.NewSignal(false),
@@ -193,11 +203,22 @@ func NewQuickSettingsStateWithLang(langSig *ui.Signal[Language]) *QuickSettingsS
 		ScreenPermissionOK:   ui.NewSignal(false),
 		SelfCheckReport:      ui.NewSignal[*SelfCheckReport](nil),
 		SelfCheckRunning:     ui.NewSignal(false),
-		ShortcutLabel:        ui.NewSignal(defaultShortcutForOS(runtime.GOOS)),
-		ShowIn:               ui.NewSignal(ShowInBoth),
-		OpenAtLogin:          ui.NewSignal(false),
-		ActionMotionMode:     ui.NewSignal(config.ActionMotionFollowSystem),
-		CustomInstructions:   ui.NewSignal(""),
+		SelfCheckExtra: &SelfCheckExtra{
+			VisionRunning:   ui.NewSignal(false),
+			VisionStatus:    ui.NewSignal(""),
+			VisionTone:      ui.NewSignal(""),
+			CopyStatus:      ui.NewSignal(""),
+			CopyError:       ui.NewSignal(false),
+			PracticeOpen:    ui.NewSignal(false),
+			PracticeArmed:   ui.NewSignal(false),
+			PracticeStatus:  ui.NewSignal(""),
+			PracticeGesture: &practiceApprovalArmGesture{},
+		},
+		ShortcutLabel:      ui.NewSignal(defaultShortcutForOS(runtime.GOOS)),
+		ShowIn:             ui.NewSignal(ShowInBoth),
+		OpenAtLogin:        ui.NewSignal(false),
+		ActionMotionMode:   ui.NewSignal(config.ActionMotionFollowSystem),
+		CustomInstructions: ui.NewSignal(""),
 	}
 }
 
@@ -417,8 +438,17 @@ var (
 // RenderQuickSettings renders the inline 8-row instant-apply Quick Settings drawer
 // modeled on ~/jietu/002.png using Glacier Ceramic tokens and platform-adaptive radii.
 func RenderQuickSettings(state *QuickSettingsState) {
+	RenderQuickSettingsWithContext(nil, state)
+}
+
+// RenderQuickSettingsWithContext renders Quick Settings with an owning ui.Context so
+// write-only clipboard actions (e.g. Copy Summary) comply with Gate 2d.
+func RenderQuickSettingsWithContext(ctx *ui.Context, state *QuickSettingsState) {
 	if state == nil {
 		return
+	}
+	if ctx == nil {
+		ctx = ui.Current()
 	}
 	rad := ActiveRadiusSpec()
 	ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
@@ -443,7 +473,7 @@ func RenderQuickSettings(state *QuickSettingsState) {
 				case QSSafety:
 					renderQSSafety(state, rad)
 				case QSAccess:
-					renderQSAccess(state, rad)
+					renderQSAccess(ctx, state, rad)
 				case QSShortcut:
 					renderQSShortcut(state, rad)
 				case QSMore:
@@ -938,6 +968,55 @@ func renderQSVoice(state *QuickSettingsState, rad RadiusSpec) {
 				})
 			}
 		})
+		// Compact 6s local microphone silence self-test (P0-1)
+		if state.OnTestMicrophone != nil {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+				testingMic := state.MicTestRunning != nil && state.MicTestRunning.Get()
+				testLbl := v0715Label(lang, "mic_test_btn")
+				if testingMic {
+					testLbl = v0715Label(lang, "mic_testing_btn")
+				}
+				level := float32(0)
+				if state.MicTestLevel != nil {
+					level = state.MicTestLevel.Get()
+				}
+				pct := int(min(100, max(0, int(level*400.0))))
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(3, 10)), s.Radius(rad.Button), s.NoShrink(true)).Label(testLbl).Disabled(testingMic).OnClick(func() {
+						if !testingMic && state.OnTestMicrophone != nil {
+							state.OnTestMicrophone()
+						}
+					}).Children(func() {
+						ui.Text(testLbl).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+					})
+					ui.Box().Style(s.Grow(1), s.Height(6), s.Radius(3), s.Background(tokBorder), s.Overflow(s.Clip)).Children(func() {
+						barCol := tokAccent
+						if pct >= 12 {
+							barCol = tokStatusOKFg
+						} else if pct < 4 {
+							barCol = tokStatusWarnFg
+						}
+						ui.Box().Style(s.Width(s.Percent(float32(pct))), s.Height(s.Fill), s.Radius(3), s.Background(barCol))
+					})
+				})
+				if state.MicTestStatus != nil {
+					if stTxt := strings.TrimSpace(state.MicTestStatus.Get()); stTxt != "" {
+						col := tokInkSecondary
+						if state.MicTestTone != nil {
+							switch state.MicTestTone.Get() {
+							case "ok":
+								col = tokStatusOKFg
+							case "warn":
+								col = tokStatusWarnFg
+							case "err":
+								col = tokStatusDangerFg
+							}
+						}
+						ui.Text(stTxt).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(col))
+					}
+				}
+			})
+		}
 	})
 }
 
@@ -1339,7 +1418,7 @@ func renderQSSafety(state *QuickSettingsState, rad RadiusSpec) {
 	})
 }
 
-func renderQSAccess(state *QuickSettingsState, rad RadiusSpec) {
+func renderQSAccess(ctx *ui.Context, state *QuickSettingsState, rad RadiusSpec) {
 	lang := state.effectiveLang()
 	v := v070For(lang)
 	title := v.QSAccess
@@ -1430,7 +1509,7 @@ func renderQSAccess(state *QuickSettingsState, rad RadiusSpec) {
 			execPermRow(v76.AccessAccessibilityLabel, "accessibility")
 			execPermRow(v76.AccessInputMonLabel, "input_monitoring")
 		}
-		renderSelfCheckCard(lang, state.SelfCheckReport, state.SelfCheckRunning, rad, true, state.OnRunSelfCheck)
+		renderSelfCheckCardWithActions(ctx, lang, state.SelfCheckReport, state.SelfCheckRunning, rad, true, state.OnRunSelfCheck, state.SelfCheckExtra)
 		if runtime.GOOS == "darwin" || state.OnRevealAppInFinder != nil {
 			ui.Row().Style(styleGhostPillBtn, s.Width(s.Fill), s.Radius(rad.Button)).Label(finderBtn).OnClick(func() {
 				if state.OnRevealAppInFinder != nil {

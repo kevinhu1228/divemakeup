@@ -20,6 +20,8 @@ const (
 	postVerifyLumaThreshold    = 12
 	postVerifyMinCaretSpan     = 4
 	postVerifyMinPatchPx       = 16
+	postVerifySpinnerMaxBox    = 18
+	postVerifySpinnerMaxPx     = 80
 	postVerifyTileCols         = 8
 	postVerifyTileRows         = 8
 	postVerifyTileDelta        = 4
@@ -252,26 +254,30 @@ func classifyObservablePostActionChange(before, after domain.ObservationSnapshot
 	digestChanged := before.TargetRegionDigest != "" &&
 		after.TargetRegionDigest != "" &&
 		after.TargetRegionDigest != before.TargetRegionDigest
-	if digestChanged {
-		return true, "post-action observation confirmed target region digest change"
-	}
 
 	if len(before.EncodedJPEG) > 0 && len(after.EncodedJPEG) > 0 {
 		beforeImg, bErr := jpeg.Decode(bytes.NewReader(before.EncodedJPEG))
 		afterImg, aErr := jpeg.Decode(bytes.NewReader(after.EncodedJPEG))
 		if bErr == nil && aErr == nil && beforeImg != nil && afterImg != nil &&
 			!beforeImg.Bounds().Empty() && !afterImg.Bounds().Empty() {
+			globalChanged := hasGlobalFrameChange(beforeImg, afterImg)
 			if act.TargetPoint.Valid() && isPointerPostVerifyAction(act.Kind) {
 				if px, py, ok := mapDesktopPointForDisplay(act.TargetPoint, act.DisplayID, before, beforeImg.Bounds()); ok {
 					if hasLocalPatchChange(beforeImg, afterImg, px, py) {
+						if !globalChanged && isDiscretePointerClickKind(act.Kind) && isTinyIsolatedSpinnerPatch(beforeImg, afterImg, px, py) {
+							return false, postVerifyNoChangeDetail
+						}
 						return true, "post-action observation confirmed local target visual change"
 					}
 				}
 			}
-			if hasGlobalFrameChange(beforeImg, afterImg) {
+			if globalChanged {
 				return true, "post-action observation confirmed visual frame change"
 			}
 		}
+	}
+	if digestChanged {
+		return true, "post-action observation confirmed target region digest change"
 	}
 	return false, ""
 }
@@ -408,6 +414,63 @@ func hasLocalPatchChange(before, after image.Image, cx, cy int) bool {
 		return false
 	}
 	return true
+}
+
+// isTinyIsolatedSpinnerPatch detects when all changed pixels within ±64px of (cx, cy) are
+// confined to a tiny <=18x18 bounding box (<=80 changed pixels) with zero changed pixels in the
+// surrounding [18..64px] button label/chrome ring so an initial spinner tick triggers resample.
+func isTinyIsolatedSpinnerPatch(before, after image.Image, cx, cy int) bool {
+	if before.Bounds().Size() != after.Bounds().Size() {
+		return false
+	}
+	b := before.Bounds()
+	x0 := max(b.Min.X, cx-postVerifyPatchRadiusPx)
+	y0 := max(b.Min.Y, cy-postVerifyPatchRadiusPx)
+	x1 := min(b.Max.X, cx+postVerifyPatchRadiusPx)
+	y1 := min(b.Max.Y, cy+postVerifyPatchRadiusPx)
+	if x0 >= x1 || y0 >= y1 {
+		return false
+	}
+	changed := 0
+	minX, maxX := x1, x0
+	minY, maxY := y1, y0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			if pixelLumaDiff(before, after, x, y) >= postVerifyLumaThreshold {
+				dx := x - cx
+				if dx < 0 {
+					dx = -dx
+				}
+				dy := y - cy
+				if dy < 0 {
+					dy = -dy
+				}
+				if dx >= postVerifySpinnerMaxBox || dy >= postVerifySpinnerMaxBox {
+					return false
+				}
+				changed++
+				if changed > postVerifySpinnerMaxPx {
+					return false
+				}
+				if x < minX {
+					minX = x
+				}
+				if x > maxX {
+					maxX = x
+				}
+				if y < minY {
+					minY = y
+				}
+				if y > maxY {
+					maxY = y
+				}
+			}
+		}
+	}
+	if changed == 0 {
+		return false
+	}
+	return (maxX-minX+1) <= postVerifySpinnerMaxBox && (maxY-minY+1) <= postVerifySpinnerMaxBox
 }
 
 // hasGlobalFrameChange compares an 8x8 tile luma grid and strided pixel fraction across the interior frame.

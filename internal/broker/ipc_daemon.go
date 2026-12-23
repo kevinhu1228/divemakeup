@@ -624,6 +624,9 @@ func (d *Daemon) handleIPC(ctx context.Context, vp ipc.VerifiedPrincipal, msgTyp
 		if err := d.store.FinalizeStepForTask(ctx, req.TaskID, req.ClaimGen, req.ActionID, authOutcome, authVerified, req.LatencyMS, req.AnnotationsJSON); err != nil {
 			return nil, sanitizeStoreError(err)
 		}
+		if !authVerified {
+			d.broker.InvalidateJournalAction(req.ActionID)
+		}
 		return nil, nil
 
 	case ipc.MsgVFSRead:
@@ -769,6 +772,12 @@ func (d *Daemon) handleIPC(ctx context.Context, vp ipc.VerifiedPrincipal, msgTyp
 			"reset": reset,
 			"epoch": d.broker.epochs.Current(),
 		}, nil
+
+	case ipc.MsgUndoLastAction:
+		if vp.Role != domain.RoleLauncher {
+			return nil, ipc.ErrForbiddenRole
+		}
+		return d.broker.UndoLastAction(ctx), nil
 
 	case ipc.MsgBrokerObserve:
 		if vp.Role != domain.RoleMCP && vp.Role != domain.RoleRuntime {

@@ -25,6 +25,7 @@ import (
 	"github.com/web-casa/divemakeup/internal/decision"
 	"github.com/web-casa/divemakeup/internal/domain"
 	"github.com/web-casa/divemakeup/internal/ipc"
+	"github.com/web-casa/divemakeup/internal/platform/observe"
 	"github.com/web-casa/divemakeup/internal/ports"
 	"github.com/web-casa/divemakeup/internal/privacy"
 	"github.com/web-casa/divemakeup/internal/telemetry"
@@ -235,6 +236,7 @@ type approvalTarget struct {
 	Layout                     domain.CompositionLayout
 	DesktopActionAllowed       *bool
 	InheritedForegroundBrowser bool
+	TargetControlSensitive     bool
 }
 
 type pendingChallenge struct {
@@ -271,6 +273,9 @@ type SafetyBroker struct {
 	executor               Executor
 	verifier               TargetVerifier
 	patchSampler           PatchSampler
+	axSnapshotFn           func(ctx context.Context, pid int) (observe.AXSnapshot, error)
+	axRunner               *observe.BoundedAXRunner
+	journal                *ActionJournal
 	windowLockObserver     func(ctx context.Context) (domain.ObservationSnapshot, error)
 	observerFn             func(ctx context.Context, includeImage bool, maxEdge int) (domain.ObservationSnapshot, error)
 	preDispatchSettleDelay time.Duration
@@ -339,6 +344,7 @@ type Config struct {
 	Executor               Executor
 	Verifier               TargetVerifier
 	PatchSampler           PatchSampler
+	AXSnapshotFn           func(ctx context.Context, pid int) (observe.AXSnapshot, error)
 	WindowLockObserver     func(ctx context.Context) (domain.ObservationSnapshot, error)
 	ObserverFn             func(ctx context.Context, includeImage bool, maxEdge int) (domain.ObservationSnapshot, error)
 	SelfPIDs               []int
@@ -426,6 +432,9 @@ func NewSafetyBroker(cfg Config) (*SafetyBroker, error) {
 		executor:               cfg.Executor,
 		verifier:               cfg.Verifier,
 		patchSampler:           cfg.PatchSampler,
+		axSnapshotFn:           cfg.AXSnapshotFn,
+		axRunner:               observe.NewBoundedAXRunner(2, 250*time.Millisecond),
+		journal:                NewActionJournal(defaultMaxJournalEntries),
 		windowLockObserver:     cfg.WindowLockObserver,
 		observerFn:             cfg.ObserverFn,
 		preDispatchSettleDelay: settleDelay,
@@ -823,6 +832,191 @@ func (b *SafetyBroker) ResetWebTaint() {
 	b.mu.Unlock()
 }
 
+// UndoLastAction pops and executes the top LIFO ActionJournal entry if and only if it belongs
+// to the current epoch, is deterministically reversible, passes fail-closed broker health checks,
+// and (for window-pinned inverses) the active foreground window still matches the original target.
+// The inverse action is NOT pushed back onto the journal.
+func (b *SafetyBroker) UndoLastAction(ctx context.Context) ipc.UndoActionResponse {
+	if b == nil || b.journal == nil || b.executor == nil || b.verifier == nil {
+		return ipc.UndoActionResponse{Status: "failed", Detail: "broker undo dependencies unavailable"}
+	}
+	if b.draining.Load() || b.stopping.Load() || b.readOnlyLocked.Load() || !b.monitorHealthy.Load() {
+		return ipc.UndoActionResponse{Status: "failed", Detail: "broker is not accepting undo actions"}
+	}
+	if err := ctx.Err(); err != nil {
+		return ipc.UndoActionResponse{Status: "failed", Detail: "undo context cancelled"}
+	}
+	if !b.dispatchMu.TryLock() {
+		return ipc.UndoActionResponse{Status: "failed", Detail: "another desktop action is currently executing"}
+	}
+	defer b.dispatchMu.Unlock()
+
+	if b.draining.Load() || b.stopping.Load() || b.readOnlyLocked.Load() || !b.monitorHealthy.Load() {
+		return ipc.UndoActionResponse{Status: "failed", Detail: "broker is not accepting undo actions"}
+	}
+
+	activeEpoch := b.CurrentEpoch()
+	entry, err := b.journal.PeekUndo(activeEpoch)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrJournalEmpty):
+			return ipc.UndoActionResponse{Status: "empty"}
+		case errors.Is(err, ErrUndoIrreversible):
+			return ipc.UndoActionResponse{Status: "irreversible", Detail: "last action cannot be undone automatically"}
+		case errors.Is(err, ErrUndoEpochMismatch):
+			return ipc.UndoActionResponse{Status: "epoch_mismatch"}
+		default:
+			return ipc.UndoActionResponse{Status: "failed", Detail: sanitizeActionReason(err.Error())}
+		}
+	}
+	if entry.InverseAction == nil {
+		return ipc.UndoActionResponse{
+			Status:     "irreversible",
+			UndoneKind: string(entry.Kind),
+			Detail:     "last action cannot be undone automatically",
+		}
+	}
+
+	inv := *entry.InverseAction
+	inv.Keys = slices.Clone(inv.Keys)
+	if lockErr := isWindowLockAllowedAction(b.WindowLock(), inv); lockErr != nil {
+		return ipc.UndoActionResponse{
+			Status:     "irreversible",
+			UndoneKind: string(entry.Kind),
+			Detail:     sanitizeActionReason(lockErr.Error()),
+		}
+	}
+
+	var obsWin domain.WindowIdentity
+	var obsLayout domain.CompositionLayout
+	var hasWin bool
+	if strings.TrimSpace(inv.TargetWindowID) != "" {
+		probe := domain.ActionProposal{
+			SessionID:     b.sessionID,
+			Epoch:         entry.Epoch,
+			ObservationID: fmt.Sprintf("undo-probe-%d", b.nowFn().UnixNano()),
+			Action:        inv,
+		}
+		obs, vErr := b.verifier(ctx, probe)
+		if vErr != nil {
+			return ipc.UndoActionResponse{
+				Status:     "failed",
+				UndoneKind: string(entry.Kind),
+				Detail:     "failed to verify active window before undo",
+			}
+		}
+		if obs.ActiveWindow.WindowID != inv.TargetWindowID ||
+			(inv.TargetPID > 0 && obs.ActiveWindow.PID > 0 && obs.ActiveWindow.PID != inv.TargetPID) {
+			return ipc.UndoActionResponse{
+				Status:     "irreversible",
+				UndoneKind: string(entry.Kind),
+				Detail:     "active window changed since last action",
+			}
+		}
+		if isLockscreenWindow(obs.ActiveWindow) {
+			return ipc.UndoActionResponse{
+				Status:     "irreversible",
+				UndoneKind: string(entry.Kind),
+				Detail:     "active target is OS lockscreen",
+			}
+		}
+		if b.ApprovalTier() != ApprovalTierFullAuto &&
+			(obs.ActiveWindow.IsSecureInput || obs.ActiveWindow.SensitiveApp || privacy.DefaultPolicy().ClassifyWindow(obs.ActiveWindow).HardFloor) {
+			return ipc.UndoActionResponse{
+				Status:     "irreversible",
+				UndoneKind: string(entry.Kind),
+				Detail:     "active window is sensitive; refusing automatic undo",
+			}
+		}
+		if lock := b.WindowLock(); lock.Enabled {
+			if lockErr := isWindowLockTargetAllowed(lock, inv, obs); lockErr != nil {
+				return ipc.UndoActionResponse{
+					Status:     "irreversible",
+					UndoneKind: string(entry.Kind),
+					Detail:     sanitizeActionReason(lockErr.Error()),
+				}
+			}
+		}
+		if inv.Kind == domain.ActionScroll && inv.CoordinateLess &&
+			inv.TargetPoint.X == 0 && inv.TargetPoint.Y == 0 && obs.ActiveWindow.Bounds.Valid() {
+			inv.TargetPoint = domain.Point{
+				X: obs.ActiveWindow.Bounds.X + obs.ActiveWindow.Bounds.Width/2,
+				Y: obs.ActiveWindow.Bounds.Y + obs.ActiveWindow.Bounds.Height/2,
+			}
+			inv.CoordinateLess = false
+		}
+		obsWin = obs.ActiveWindow
+		obsLayout = obs.Layout
+		hasWin = true
+	}
+
+	execCtx, cancel := context.WithCancel(ctx)
+	b.cancelMu.Lock()
+	if b.draining.Load() || b.stopping.Load() || b.readOnlyLocked.Load() || !b.monitorHealthy.Load() || !b.epochs.IsValid(entry.Epoch) {
+		b.cancelMu.Unlock()
+		cancel()
+		if b.readOnlyLocked.Load() {
+			return ipc.UndoActionResponse{Status: "failed", Detail: "broker is locked in read-only mode"}
+		}
+		return ipc.UndoActionResponse{Status: "epoch_mismatch"}
+	}
+	b.inflightCancel = cancel
+	b.inflightActionID = "undo-" + entry.ActionID
+	b.inflightLeaseGen = 0
+	b.inflightIsVerify = false
+	b.cancelMu.Unlock()
+
+	outcome, execErr := b.executor.Execute(execCtx, inv)
+	b.clearInflightCancel()
+	cancel()
+
+	if execErr != nil || (outcome != domain.OutcomeVerified && outcome != domain.OutcomeSubmitted) {
+		// Definite pre-dispatch rejection/cancellation preserves the entry for user retry;
+		// uncertain/partial execution marks the top entry irreversible so LIFO never skips it.
+		definiteNoSideEffect := (outcome == domain.OutcomeNotStarted || outcome == domain.OutcomeRejected)
+		if !definiteNoSideEffect {
+			b.journal.MarkTopIrreversible(entry.Epoch, entry.ActionID)
+		}
+		detail := "undo execution failed"
+		if execErr != nil {
+			detail = sanitizeActionReason(execErr.Error())
+		}
+		return ipc.UndoActionResponse{
+			Status:        "failed",
+			UndoneKind:    string(entry.Kind),
+			UndoneSummary: sanitizeActionReason(entry.Summary),
+			Detail:        detail,
+		}
+	}
+	_, _ = b.journal.PopUndoIfMatch(entry.Epoch, entry.ActionID)
+
+	b.mu.Lock()
+	if b.epochs.IsValid(entry.Epoch) {
+		var winPtr *domain.WindowIdentity
+		if hasWin {
+			w := obsWin
+			winPtr = &w
+		}
+		b.recordActionVisualLocked("completed", entry.Epoch, domain.ActionProposal{Action: inv}, winPtr, obsLayout, "Undo")
+	}
+	b.mu.Unlock()
+
+	return ipc.UndoActionResponse{
+		Status:        "undone",
+		UndoneKind:    string(entry.Kind),
+		UndoneSummary: sanitizeActionReason(entry.Summary),
+	}
+}
+
+// InvalidateJournalAction marks a journal entry irreversible when post-verification determines
+// that an executed action (such as a boundary scroll) produced zero actual displacement.
+func (b *SafetyBroker) InvalidateJournalAction(actionID string) {
+	if b == nil || b.journal == nil {
+		return
+	}
+	b.journal.InvalidateAction(actionID)
+}
+
 // AcquireWriteLease grants exclusive write control to one authenticated principal in this login session.
 func (b *SafetyBroker) AcquireWriteLease(principalID string, role domain.PrincipalRole) error {
 	return b.acquireWriteLeaseInternal(principalID, role, 0)
@@ -1072,6 +1266,9 @@ func (b *SafetyBroker) CancelPrincipalAction(caller ipc.VerifiedPrincipal, actio
 	}
 
 	ev := b.epochs.Revoke(domain.RevokeApprovalCancelled, "principal cancelled active action")
+	if b.journal != nil {
+		b.journal.ClearOnEpochChange(ev.NewEpoch)
+	}
 	targetCancel()
 
 	b.dispatchMu.Lock()
@@ -1118,6 +1315,8 @@ func cloneActionVisual(src *ipc.ActionVisualFeedback) *ipc.ActionVisualFeedback 
 
 func mapVisualActionKind(kind domain.ActionKind) string {
 	switch kind {
+	case domain.ActionMove:
+		return "move"
 	case domain.ActionClick:
 		return "click"
 	case domain.ActionDoubleClick:
@@ -1189,6 +1388,8 @@ const maxHotkeyBadgeRunes = 16
 
 func sanitizeActionVisualBadge(proposal domain.ActionProposal) string {
 	switch proposal.Action.Kind {
+	case domain.ActionMove:
+		return "Hover"
 	case domain.ActionClick:
 		return "Click"
 	case domain.ActionDoubleClick:
@@ -1302,7 +1503,7 @@ func (b *SafetyBroker) recordActionVisualLocked(phase string, epoch uint64, prop
 				av.TargetX = proposal.Action.EndPoint.X
 				av.TargetY = proposal.Action.EndPoint.Y
 			}
-		case domain.ActionClick, domain.ActionDoubleClick, domain.ActionRightClick, domain.ActionScroll:
+		case domain.ActionMove, domain.ActionClick, domain.ActionDoubleClick, domain.ActionRightClick, domain.ActionScroll:
 			if finiteFloat(proposal.Action.TargetPoint.X) && finiteFloat(proposal.Action.TargetPoint.Y) {
 				av.TargetX = proposal.Action.TargetPoint.X
 				av.TargetY = proposal.Action.TargetPoint.Y
@@ -1374,6 +1575,13 @@ func (b *SafetyBroker) HandleTakeover(reason domain.RevocationReason, detail str
 		delete(b.challenges, id)
 	}
 	b.mu.Unlock()
+	if b.journal != nil {
+		if reason == domain.RevokeMCPControlChange && !canceledInflight && !clearedChallenges {
+			b.journal.AdvanceEpochOnCleanLeaseRelease(ev.OldEpoch, ev.NewEpoch)
+		} else {
+			b.journal.ClearOnEpochChange(ev.NewEpoch)
+		}
+	}
 	if clearedChallenges && b.onChallengesEmpty != nil {
 		b.onChallengesEmpty()
 	}
@@ -1691,7 +1899,29 @@ func (b *SafetyBroker) proposeInternal(ctx context.Context, rawProposal domain.A
 	if b.approvalPolicy != nil {
 		tier = b.approvalPolicy.Tier()
 	}
-	floorVerdict := ClassifyActionFloor(proposal.Action, targetWin, tier, b.webTaint != nil && b.webTaint.IsTainted())
+	webTainted := b.webTaint != nil && b.webTaint.IsTainted()
+	var verifiedTarget VerifiedTarget
+	if tier != ApprovalTierFullAuto {
+		verifiedTarget = b.inspectVerifiedTarget(ctx, proposal.Action, targetWin)
+	}
+	floorVerdict := ClassifyActionFloor(proposal.Action, targetWin, tier, webTainted)
+	if tier != ApprovalTierFullAuto {
+		if proposal.Action.Kind == domain.ActionText && verifiedTarget.TargetControlSensitive {
+			floorVerdict = ActionFloorVerdict{
+				HardFloor:       true,
+				NeedsHand:       true,
+				FloorCategory:   "password_field",
+				EffectiveRisk:   domain.RiskL3HighRisk,
+				RequireApproval: true,
+				Reason:          "typing into password or sensitive input field requires physical approval",
+			}
+		} else if (proposal.Action.Kind == domain.ActionClick || proposal.Action.Kind == domain.ActionDoubleClick) && verifiedTarget.UnderCursorLabel != "" && !floorVerdict.HardFloor {
+			labelVerdict := ClassifyTargetLabelFloor(proposal.Action, verifiedTarget.UnderCursorLabel, targetWin, tier, webTainted)
+			if labelVerdict.HardFloor {
+				floorVerdict = labelVerdict
+			}
+		}
+	}
 	if floorVerdict.EffectiveRisk > riskEval.EffectiveRisk {
 		riskEval.EffectiveRisk = floorVerdict.EffectiveRisk
 		riskEval.Reason = floorVerdict.Reason
@@ -1718,6 +1948,7 @@ func (b *SafetyBroker) proposeInternal(ctx context.Context, rawProposal domain.A
 			Layout:                     cloneLayout(obs.Layout),
 			DesktopActionAllowed:       &rawDesktopAllowed,
 			InheritedForegroundBrowser: inheritedForegroundBrowser,
+			TargetControlSensitive:     verifiedTarget.TargetControlSensitive,
 		}
 		prompt, err := b.mintChallenge(proposal, target, obs.Layout, policyRev, leaseGen, riskEval.EffectiveRisk, floorVerdict.NeedsHand, irreversible)
 		if err != nil {
@@ -1746,6 +1977,7 @@ func (b *SafetyBroker) proposeInternal(ctx context.Context, rawProposal domain.A
 		Layout:                     cloneLayout(obs.Layout),
 		DesktopActionAllowed:       &rawDesktopAllowed,
 		InheritedForegroundBrowser: inheritedForegroundBrowser,
+		TargetControlSensitive:     verifiedTarget.TargetControlSensitive,
 	}
 	res, err := b.dispatch(ctx, proposal, &directTarget, policyRev, leaseGen, irreversible, false, false, time.Time{})
 	var esc *repeatClickEscalationError
@@ -2720,6 +2952,39 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 	if hasVerifiedObs {
 		b.recordClickOutcome(proposal, verifiedObs, submittedAtMono, outcome)
 	}
+	if b.journal != nil && b.epochs.IsValid(proposal.Epoch) {
+		switch outcome {
+		case domain.OutcomeVerified, domain.OutcomeSubmitted:
+			var resolvedWin domain.WindowIdentity
+			if visualTargetWin != nil {
+				resolvedWin = *visualTargetWin
+			} else {
+				resolvedWin = domain.WindowIdentity{
+					WindowID: proposal.Action.TargetWindowID,
+					PID:      proposal.Action.TargetPID,
+				}
+			}
+			ctrlSensitive := expected != nil && expected.TargetControlSensitive
+			isPureHoverMove := proposal.Action.Kind == domain.ActionMove &&
+				!proposal.Action.Hold &&
+				proposal.Action.MouseButton == "" &&
+				len(proposal.Action.Keys) == 0
+			if !isPureHoverMove {
+				b.journal.Record(buildJournalEntry(proposal, resolvedWin, ctrlSensitive, runtime.GOOS, completedAtMono))
+			}
+		case domain.OutcomeUnknown:
+			// Uncertain dispatch may have partially delivered OS input; push an irreversible barrier
+			// so Undo never skips over it to revert an older action underneath.
+			b.journal.Record(JournalEntry{
+				ActionID:   proposal.ActionID,
+				Epoch:      proposal.Epoch,
+				Kind:       proposal.Action.Kind,
+				Summary:    journalSummaryForAction(proposal.Action),
+				Reversible: false,
+				RecordedAt: completedAtMono,
+			})
+		}
+	}
 
 	// Reconcile pending hold states based strictly on actual executor outcome.
 	if proposal.Action.Hold {
@@ -2905,7 +3170,7 @@ func (b *SafetyBroker) mintChallenge(
 	}
 	b.mu.Unlock()
 
-	sensitiveTarget := target.Window.IsSecureInput || target.Window.SensitiveApp || privacy.DefaultPolicy().ClassifyWindow(target.Window).HardFloor
+	sensitiveTarget := target.TargetControlSensitive || target.Window.IsSecureInput || target.Window.SensitiveApp || privacy.DefaultPolicy().ClassifyWindow(target.Window).HardFloor
 	typedEcho := ch.proposal.Action.Text
 	if sensitiveTarget {
 		typedEcho = "<redacted>"

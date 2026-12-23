@@ -93,6 +93,7 @@ func (a IssueAction) Label(lang string) string {
 // be embedded in any field of Issue.
 type Issue struct {
 	Code       IssueCode
+	SubReason  string // Optional allowlisted non-PII sub-reason (e.g. "secure_input_active", "terminal_protected").
 	Severity   IssueSeverity
 	TitleZH    string
 	TitleEN    string
@@ -100,6 +101,57 @@ type Issue struct {
 	SummaryEN  string
 	Actions    []IssueAction
 	OccurredAt time.Time
+}
+
+// SanitizeSensitiveSubReason enforces a closed allowlist of non-PII sensitive pause reason tokens.
+func SanitizeSensitiveSubReason(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "secure_input_active",
+		"os_marked_sensitive_app",
+		"password_manager_matched",
+		"system_auth_or_lock_matched",
+		"terminal_protected",
+		"browser_auth_or_payment_matched",
+		"custom_keyword_matched":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+
+func extractSensitiveSubReasonFromMsg(lowerMsg string) string {
+	for _, tok := range []string{
+		"secure_input_active",
+		"terminal_protected",
+		"browser_auth_or_payment_matched",
+		"password_manager_matched",
+		"system_auth_or_lock_matched",
+		"os_marked_sensitive_app",
+		"custom_keyword_matched",
+	} {
+		if strings.Contains(lowerMsg, "["+tok+"]") || strings.Contains(lowerMsg, tok) {
+			return tok
+		}
+	}
+	return ""
+}
+
+// NewSensitiveWindowIssue constructs an IssueSensitiveWindowPaused card enriched with a
+// strictly allowlisted, zero-PII sub-reason so users immediately see whether macOS global
+// Secure Keyboard Entry, a protected terminal, a sign-in browser tab, or a password manager
+// triggered Safety Paused.
+func NewSensitiveWindowIssue(subReason string) Issue {
+	iss := NewIssue(IssueSensitiveWindowPaused)
+	clean := SanitizeSensitiveSubReason(subReason)
+	if clean == "" {
+		return iss
+	}
+	iss.SubReason = clean
+	if zh, en, ok := sensitiveSubReasonSummariesBilingual(clean); ok {
+		iss.SummaryZH = zh
+		iss.SummaryEN = en
+	}
+	return iss
 }
 
 // Title returns the localized title for lang across all 8 supported languages (default zh).
@@ -122,6 +174,13 @@ func (i Issue) Title(lang string) string {
 // Summary returns the localized summary for lang across all 8 supported languages (default zh).
 func (i Issue) Summary(lang string) string {
 	norm := normalizeIssueLang(lang)
+	if i.Code == IssueSensitiveWindowPaused {
+		if sub := SanitizeSensitiveSubReason(i.SubReason); sub != "" {
+			if txt, ok := localizedSensitiveSubReasonSummary(norm, sub); ok {
+				return txt
+			}
+		}
+	}
 	if norm == "zh" {
 		return i.SummaryZH
 	}
@@ -470,7 +529,7 @@ func ClassifyError(err error) Issue {
 		return NewIssue(IssueSelfPollutionDetected)
 	case strings.Contains(msg, "sensitive window") || strings.Contains(msg, "sensitive or secure-input") ||
 		strings.Contains(msg, "secure-input") || strings.Contains(msg, "secure input"):
-		return NewIssue(IssueSensitiveWindowPaused)
+		return NewSensitiveWindowIssue(extractSensitiveSubReasonFromMsg(msg))
 	case strings.Contains(msg, "no authorized display") || strings.Contains(msg, "screen sharing disabled") || strings.Contains(msg, "share disabled"):
 		return NewIssue(IssueNoAuthorizedDisplay)
 	case strings.Contains(msg, "workspace_id") || strings.Contains(msg, "workspace id"):

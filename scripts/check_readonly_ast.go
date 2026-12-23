@@ -158,6 +158,7 @@ var allowedNativeSymbols = map[string]struct{}{
 	"EnumDisplaySettingsW":          {},
 	"GetForegroundWindow":           {},
 	"GetWindowThreadProcessId":      {},
+	"GetGUIThreadInfo":              {},
 	"GetWindowTextW":                {},
 	"GetWindowRect":                 {},
 	"GetWindowDisplayAffinity":      {},

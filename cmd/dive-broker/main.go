@@ -1240,6 +1240,7 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 		timing := daemon.Broker().HandleTakeover(sig.Reason, sig.Detail)
 		logger.Info("human takeover handled",
 			"reason", sig.Reason,
+			"detail", sig.Detail,
 			"old_epoch", timing.OldEpoch,
 			"new_epoch", timing.NewEpoch,
 			"t0_to_t3", timing.T0ToT3,

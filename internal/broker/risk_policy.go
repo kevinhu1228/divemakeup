@@ -289,6 +289,59 @@ func isAppQuitAction(act domain.Action) bool {
 	return containsAnyToken(hay, appQuitTargets)
 }
 
+// IsPasswordElementRoleOrClass reports whether an accessibility/UIA role or window class name
+// identifies a password or credential input control across macOS, Windows, and Linux.
+func IsPasswordElementRoleOrClass(role string) bool {
+	lower := strings.ToLower(strings.TrimSpace(role))
+	if lower == "" {
+		return false
+	}
+	switch lower {
+	case "axsecuretextfield", "passwordbox", "role_password_text", "password_text", "password":
+		return true
+	}
+	return strings.Contains(lower, "password") || strings.Contains(lower, "credential")
+}
+
+// ClassifyTargetLabelFloor evaluates the actual accessibility/UIA label of the control under the
+// cursor against the 8-language high-risk verb matrix (and positive currency amounts) so omitted
+// or softened proposer summaries cannot bypass Scheme 2 A hard-floor approvals.
+// ApprovalTierFullAuto remains unrestricted for unattended VM operation.
+func ClassifyTargetLabelFloor(act domain.Action, label string, win domain.WindowIdentity, tier ApprovalTier, webTainted bool) ActionFloorVerdict {
+	_ = win
+	_ = webTainted
+	if tier != ApprovalTierStandard && tier != ApprovalTierStrict && tier != ApprovalTierRelaxedSafe && tier != ApprovalTierFullAuto {
+		tier = ApprovalTierStandard
+	}
+	cleanLabel := strings.ToLower(strings.TrimSpace(label))
+	if tier == ApprovalTierFullAuto || cleanLabel == "" {
+		return ActionFloorVerdict{EffectiveRisk: act.BaseRisk}
+	}
+	for _, cat := range []string{"pay", "delete", "run", "send"} {
+		if containsAnyToken(cleanLabel, highRiskVerbsForTier(cat, tier)) {
+			return ActionFloorVerdict{
+				HardFloor:       true,
+				NeedsHand:       true,
+				FloorCategory:   cat,
+				EffectiveRisk:   domain.RiskL3HighRisk,
+				RequireApproval: true,
+				Reason:          "under_cursor_high_risk_verb_" + cat,
+			}
+		}
+	}
+	if isCurrencyInteractiveAction(act.Kind) && containsPositiveCurrencyAmount(cleanLabel) {
+		return ActionFloorVerdict{
+			HardFloor:       true,
+			NeedsHand:       true,
+			FloorCategory:   "pay",
+			EffectiveRisk:   domain.RiskL3HighRisk,
+			RequireApproval: true,
+			Reason:          "under_cursor_currency_amount_pay",
+		}
+	}
+	return ActionFloorVerdict{EffectiveRisk: act.BaseRisk}
+}
+
 // ClassifyActionFloor applies deterministic, non-bypassable floor checks across 8 languages,
 // foreground application context (terminal Enter/Paste=run, chat Enter=send), window-close/quit
 // hard floor (S29), unnamed clicks, password/sensitive targets, and session WebTaint.

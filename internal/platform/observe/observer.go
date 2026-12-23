@@ -408,6 +408,7 @@ func (o *Observer) CaptureMetadata(ctx context.Context, req ports.CaptureRequest
 		return domain.ObservationSnapshot{}, err
 	}
 	pol := o.privacySnapshot()
+	clsMeta := pol.ClassifyBlockingWindows(win, modal)
 	win.SensitiveApp = win.SensitiveApp || pol.IsSensitiveWindow(win)
 	if modal != nil {
 		mc := *modal
@@ -419,8 +420,10 @@ func (o *Observer) CaptureMetadata(ctx context.Context, req ports.CaptureRequest
 
 	blocked := win.IsSecureInput || win.SensitiveApp ||
 		(modal != nil && (modal.IsSecureInput || modal.SensitiveApp))
+	blockErr := privacy.NewSensitiveBlockError(clsMeta.Category, clsMeta.ReasonCode)
 	if allowSensitive {
 		blocked = isLockscreenWindow(win) || (modal != nil && isLockscreenWindow(*modal))
+		blockErr = privacy.NewSensitiveBlockError(privacy.CategorySystemAuthAndLock, "system_auth_or_lock_matched")
 	}
 	if blocked {
 		return domain.ObservationSnapshot{
@@ -431,7 +434,7 @@ func (o *Observer) CaptureMetadata(ctx context.Context, req ports.CaptureRequest
 			CapturedAt:      captureStartedAt,
 			ActiveWindow:    win,
 			TopModalWindow:  modal,
-		}, privacy.ErrCaptureBlockedSensitive
+		}, blockErr
 	}
 
 	activeDispID := o.backend.ActiveDisplayID(capCtx, displays, win)
@@ -714,6 +717,7 @@ func (o *Observer) captureAttemptWithTimeout(ctx context.Context, req ports.Capt
 		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, errors.Is(capCtx.Err(), context.DeadlineExceeded), err
 	}
 	pol := o.privacySnapshot()
+	clsBefore := pol.ClassifyBlockingWindows(winBefore, modalBefore)
 	winBefore.SensitiveApp = winBefore.SensitiveApp || pol.IsSensitiveWindow(winBefore)
 	if modalBefore != nil {
 		mc := *modalBefore
@@ -727,8 +731,10 @@ func (o *Observer) captureAttemptWithTimeout(ctx context.Context, req ports.Capt
 	// (or, in full_auto VM mode, strictly on OS lockscreens).
 	blockedBefore := winBefore.IsSecureInput || winBefore.SensitiveApp ||
 		(modalBefore != nil && (modalBefore.IsSecureInput || modalBefore.SensitiveApp))
+	blockErrBefore := privacy.NewSensitiveBlockError(clsBefore.Category, clsBefore.ReasonCode)
 	if allowSensitive {
 		blockedBefore = isLockscreenWindow(winBefore) || (modalBefore != nil && isLockscreenWindow(*modalBefore))
+		blockErrBefore = privacy.NewSensitiveBlockError(privacy.CategorySystemAuthAndLock, "system_auth_or_lock_matched")
 	}
 	if blockedBefore {
 		return domain.ObservationSnapshot{
@@ -739,7 +745,7 @@ func (o *Observer) captureAttemptWithTimeout(ctx context.Context, req ports.Capt
 			CapturedAt:      captureStartedAt,
 			ActiveWindow:    winBefore,
 			TopModalWindow:  modalBefore,
-		}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, false, privacy.ErrCaptureBlockedSensitive
+		}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, false, blockErrBefore
 	}
 
 	activeDispID := o.backend.ActiveDisplayID(capCtx, displaysBefore, winBefore)
@@ -776,6 +782,7 @@ func (o *Observer) captureAttemptWithTimeout(ctx context.Context, req ports.Capt
 	if err != nil {
 		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, errors.Is(capCtx.Err(), context.DeadlineExceeded), err
 	}
+	clsAfter := pol.ClassifyBlockingWindows(winAfter, modalAfter)
 	winAfter.SensitiveApp = winAfter.SensitiveApp || pol.IsSensitiveWindow(winAfter)
 	if modalAfter != nil {
 		mc := *modalAfter
@@ -784,8 +791,10 @@ func (o *Observer) captureAttemptWithTimeout(ctx context.Context, req ports.Capt
 	}
 	blockedAfter := winAfter.IsSecureInput || winAfter.SensitiveApp ||
 		(modalAfter != nil && (modalAfter.IsSecureInput || modalAfter.SensitiveApp))
+	blockErrAfter := privacy.NewSensitiveBlockError(clsAfter.Category, clsAfter.ReasonCode)
 	if allowSensitive {
 		blockedAfter = isLockscreenWindow(winAfter) || (modalAfter != nil && isLockscreenWindow(*modalAfter))
+		blockErrAfter = privacy.NewSensitiveBlockError(privacy.CategorySystemAuthAndLock, "system_auth_or_lock_matched")
 	}
 	if blockedAfter {
 		o.updateTargetRevision(winAfter, modalAfter)
@@ -797,7 +806,7 @@ func (o *Observer) captureAttemptWithTimeout(ctx context.Context, req ports.Capt
 			CapturedAt:      captureStartedAt,
 			ActiveWindow:    winAfter,
 			TopModalWindow:  modalAfter,
-		}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, false, privacy.ErrCaptureBlockedSensitive
+		}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, false, blockErrAfter
 	}
 	if o.excludeRev.Load() != exclRevBefore {
 		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, false, ErrObservationChanged

@@ -27,6 +27,37 @@ type SensitiveClassification struct {
 	ReasonCode string
 }
 
+// SanitizeSensitiveReasonCode enforces a strict closed allowlist of non-PII sensitive-window
+// reason tokens so raw window titles, app names, or paths can never cross diagnostic boundaries.
+func SanitizeSensitiveReasonCode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "secure_input_active",
+		"os_marked_sensitive_app",
+		"password_manager_matched",
+		"system_auth_or_lock_matched",
+		"terminal_protected",
+		"browser_auth_or_payment_matched",
+		"custom_keyword_matched":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+
+// ClassifyBlockingWindows evaluates active and optional modal windows in order before any
+// caller mutates SensitiveApp, returning the first matching non-PII SensitiveClassification.
+func (p Policy) ClassifyBlockingWindows(active domain.WindowIdentity, modal *domain.WindowIdentity) SensitiveClassification {
+	if cls := p.ClassifyWindow(active); cls.Matched {
+		return cls
+	}
+	if modal != nil {
+		if cls := p.ClassifyWindow(*modal); cls.Matched {
+			return cls
+		}
+	}
+	return SensitiveClassification{Category: CategoryNone}
+}
+
 // Hard-floor password manager substrings (non-disableable in M1/M1.5).
 var passwordManagerKeywords = []string{
 	"1password",

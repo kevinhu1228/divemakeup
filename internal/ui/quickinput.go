@@ -64,6 +64,8 @@ type QuickInputState struct {
 	StatusHint             *ui.Signal[string]
 	ActionHintLabel        *ui.Signal[string]
 	OnActionHint           func()
+	HasRetryableVoice      *ui.Signal[bool]
+	OnRetryLastVoice       func()
 	AINotConnected         *ui.Signal[bool] // Real question asked while only the offline practice provider exists.
 	OnConnectAI            func()
 	OnOpenPractice         func()
@@ -124,6 +126,7 @@ func NewQuickInputStateWithLang(langSig *ui.Signal[Language]) *QuickInputState {
 		MicRMS:              ui.NewSignal(float32(0)),
 		StatusHint:          ui.NewSignal(""),
 		ActionHintLabel:     ui.NewSignal(""),
+		HasRetryableVoice:   ui.NewSignal(false),
 		AINotConnected:      ui.NewSignal(false),
 		PlaceholderOverride: ui.NewSignal(""),
 		ReplyParagraphs:     ui.NewSignalFunc[[]string](nil, slices.Equal),
@@ -1012,7 +1015,8 @@ func RenderQuickInput(state *QuickInputState) {
 			if state.ActionHintLabel != nil {
 				actLbl = strings.TrimSpace(state.ActionHintLabel.Get())
 			}
-			if hint == "" && actLbl == "" {
+			retryVoice := state.HasRetryableVoice != nil && state.HasRetryableVoice.Get()
+			if hint == "" && actLbl == "" && !retryVoice {
 				return
 			}
 			ui.Row().Style(
@@ -1031,6 +1035,16 @@ func RenderQuickInput(state *QuickInputState) {
 						s.Grow(1),
 						s.MinWidth(0),
 					)
+				}
+				if retryVoice {
+					retryLbl := v0715Label(state.Lang.Get(), "voice_retry_last_btn")
+					ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(5, 10)), s.NoShrink(true)).Label(retryLbl).OnClick(func() {
+						if state.OnRetryLastVoice != nil {
+							state.OnRetryLastVoice()
+						}
+					}).Children(func() {
+						ui.Text(retryLbl).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(tokAccentInk), s.NoWrap(true))
+					})
 				}
 				if actLbl != "" {
 					ui.Row().Style(stylePrimaryPillBtn, s.Padding(s.Pad(5, 10)), s.NoShrink(true)).Label(actLbl).OnClick(func() {
@@ -1106,7 +1120,7 @@ func RenderQuickInput(state *QuickInputState) {
 					s.MinHeight(0),
 					s.Overflow(s.Clip),
 				).Material(glacierGlassMaterial(false)).Children(func() {
-					RenderQuickSettings(state.QuickSettings)
+					RenderQuickSettingsWithContext(ctx, state.QuickSettings)
 				})
 			}
 		})

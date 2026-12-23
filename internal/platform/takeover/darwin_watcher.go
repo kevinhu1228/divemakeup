@@ -337,6 +337,7 @@ func (r *darwinRunner) Run(ctx context.Context, emit func(rawInputEvent), report
 	}
 
 	report(monitorStatus{LoopAlive: true, KeyboardMonitorValid: true, PointerMonitorValid: true})
+	accessTick := 0
 	for ctx.Err() == nil {
 		rc := r.syms.cfRunLoopRunInMode(r.syms.modeCommon, 0.2, false)
 		if rc == kCFRunLoopRunFinished {
@@ -347,9 +348,13 @@ func (r *darwinRunner) Run(ctx context.Context, emit func(rawInputEvent), report
 			report(monitorStatus{LoopAlive: true, FaultReason: "darwin CGEventTap is no longer enabled"})
 			return fmt.Errorf("darwin takeover: CGEventTap became disabled")
 		}
-		if err := r.syms.checkExecutionAccess(); err != nil {
-			report(monitorStatus{LoopAlive: true, FaultReason: err.Error()})
-			return err
+		accessTick++
+		if accessTick >= 5 {
+			accessTick = 0
+			if err := r.syms.checkExecutionAccess(); err != nil {
+				report(monitorStatus{LoopAlive: true, FaultReason: err.Error()})
+				return err
+			}
 		}
 		report(monitorStatus{LoopAlive: true, KeyboardMonitorValid: true, PointerMonitorValid: true})
 	}

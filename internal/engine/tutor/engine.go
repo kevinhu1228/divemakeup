@@ -1287,6 +1287,11 @@ func (e *TutorEngine) handleEvent(ev realtime.Event) {
 				e.state.SetMediaForEpoch(ev.Epoch, control.MediaMuted)
 			}
 		}
+		// Normal server-side barge-in interruption (e.g. Gemini Live serverContent.interrupted)
+		// settles the interrupted turn cleanly without raising a false-positive disconnect error banner.
+		if ev.ReasonCode == "response_interrupted" {
+			return
+		}
 		if e.callbacks.OnError != nil && ev.Err != nil {
 			cb := e.callbacks.OnError
 			err := ev.Err

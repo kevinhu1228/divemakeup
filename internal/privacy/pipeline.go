@@ -49,6 +49,50 @@ var (
 	ErrEncodedSizeExceeded = errors.New("privacy: encoded JPEG exceeds configured byte budget")
 )
 
+// SensitiveBlockError wraps ErrCaptureBlockedSensitive with a strictly allowlisted, zero-PII
+// ReasonCode (e.g. "secure_input_active", "terminal_protected", "browser_auth_or_payment_matched")
+// while preserving errors.Is(err, ErrCaptureBlockedSensitive) == true across all callers.
+type SensitiveBlockError struct {
+	Category   SensitiveCategory
+	ReasonCode string
+}
+
+// NewSensitiveBlockError returns a SensitiveBlockError when reasonCode is in the closed non-PII
+// allowlist, or plain ErrCaptureBlockedSensitive otherwise.
+func NewSensitiveBlockError(category SensitiveCategory, reasonCode string) error {
+	clean := SanitizeSensitiveReasonCode(reasonCode)
+	if clean == "" {
+		return ErrCaptureBlockedSensitive
+	}
+	return &SensitiveBlockError{
+		Category:   category,
+		ReasonCode: clean,
+	}
+}
+
+func (e *SensitiveBlockError) Error() string {
+	if e == nil {
+		return ErrCaptureBlockedSensitive.Error()
+	}
+	if clean := SanitizeSensitiveReasonCode(e.ReasonCode); clean != "" {
+		return ErrCaptureBlockedSensitive.Error() + " [" + clean + "]"
+	}
+	return ErrCaptureBlockedSensitive.Error()
+}
+
+func (e *SensitiveBlockError) Unwrap() error {
+	return ErrCaptureBlockedSensitive
+}
+
+// SensitiveReasonCodeFromError extracts the allowlisted non-PII sensitive-window ReasonCode from err.
+func SensitiveReasonCodeFromError(err error) string {
+	var sb *SensitiveBlockError
+	if errors.As(err, &sb) && sb != nil {
+		return SanitizeSensitiveReasonCode(sb.ReasonCode)
+	}
+	return ""
+}
+
 // ExclusionState explicitly models how own-window exclusion was handled for a captured frame.
 type ExclusionState uint8
 
@@ -352,7 +396,8 @@ func (p Policy) FilterAndCompose(
 		capturedAt = time.Now()
 	}
 
-	activeWindow.SensitiveApp = activeWindow.SensitiveApp || pol.IsSensitiveWindow(activeWindow)
+	activeCls := pol.ClassifyWindow(activeWindow)
+	activeWindow.SensitiveApp = activeWindow.SensitiveApp || activeCls.Matched
 	if activeWindow.IsSecureInput || activeWindow.SensitiveApp {
 		return domain.ObservationSnapshot{
 			SessionID:       req.SessionID,
@@ -362,11 +407,12 @@ func (p Policy) FilterAndCompose(
 			CapturedAt:      capturedAt,
 			ActiveWindow:    activeWindow,
 			TopModalWindow:  topModal,
-		}, SelfPollutionResult{}, ErrCaptureBlockedSensitive
+		}, SelfPollutionResult{}, NewSensitiveBlockError(activeCls.Category, activeCls.ReasonCode)
 	}
 	if topModal != nil {
 		modalCopy := *topModal
-		modalCopy.SensitiveApp = modalCopy.SensitiveApp || pol.IsSensitiveWindow(modalCopy)
+		modalCls := pol.ClassifyWindow(modalCopy)
+		modalCopy.SensitiveApp = modalCopy.SensitiveApp || modalCls.Matched
 		topModal = &modalCopy
 		if modalCopy.IsSecureInput || modalCopy.SensitiveApp {
 			return domain.ObservationSnapshot{
@@ -377,7 +423,7 @@ func (p Policy) FilterAndCompose(
 				CapturedAt:      capturedAt,
 				ActiveWindow:    activeWindow,
 				TopModalWindow:  topModal,
-			}, SelfPollutionResult{}, ErrCaptureBlockedSensitive
+			}, SelfPollutionResult{}, NewSensitiveBlockError(modalCls.Category, modalCls.ReasonCode)
 		}
 	}
 

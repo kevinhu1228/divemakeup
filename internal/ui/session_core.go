@@ -145,6 +145,8 @@ type SessionCoreCallbacks struct {
 	OnPrepareLiveCaptureProtection func(active bool) bool
 	OnAudioDuck                    func(ducked bool, gain float32)
 	OnHonestActionNotice           func(notice string)
+	OnVoiceRetryAvailable          func(available bool)
+	OnLocalSTTInFlight             func(inFlight bool)
 }
 
 // SessionCoreOptions configures the pure-Go, zero-MyGo M1 Tutor session orchestrator.
@@ -169,6 +171,7 @@ type SessionCoreOptions struct {
 	Callbacks         SessionCoreCallbacks
 	NowFn             func() time.Time
 	IdleCheckInterval time.Duration // Defaults to 5s; injectable for deterministic idle-timeout tests.
+	IsExecTaskActive  func() bool   // Optional gate so ambient slams/rumble (<220ms) never interrupt active exec tasks.
 }
 
 // SessionCore encapsulates ALL pure-Go M1 session orchestration (Zero-MyGo dependencies):
@@ -245,18 +248,24 @@ type SessionCore struct {
 	hfCancel              context.CancelFunc
 	idleCancel            context.CancelFunc
 
-	hfMu             sync.Mutex
-	hfFrames         []tutor.AudioFrame
-	hfEpoch          uint64
-	sleepWake        *media.SleepWakeController
-	ledger           *tutor.SessionLedger
-	scheduler        *tutor.PoliteScheduler
-	decisionLog      *tutor.DecisionLogger
-	turnJudge        tutor.TurnJudge
-	utteranceSeq     atomic.Uint64
-	privacyPaused    atomic.Bool
-	lastActivityNano atomic.Int64
-	hfLoopWg         sync.WaitGroup
+	hfMu                  sync.Mutex
+	hfFrames              []tutor.AudioFrame
+	hfEpoch               uint64
+	sleepWake             *media.SleepWakeController
+	ledger                *tutor.SessionLedger
+	scheduler             *tutor.PoliteScheduler
+	decisionLog           *tutor.DecisionLogger
+	turnJudge             tutor.TurnJudge
+	utteranceSeq          atomic.Uint64
+	privacyPaused         atomic.Bool
+	lastSafetyPauseReason atomic.Value // Stores allowlisted string from privacy.SensitiveReasonCodeFromError
+	lastActivityNano      atomic.Int64
+	hfLoopWg              sync.WaitGroup
+	voiceRetry            *failedVoiceTake
+	voiceRetryMu          sync.Mutex
+	voiceRetryTimer       *time.Timer
+	bargeInGuard          *speech.BargeInNoiseGuard
+	isExecTaskActiveFn    atomic.Value // func() bool
 
 	// Ephemeral, in-memory-only runtime endpoint/token for managed local SenseVoice-Small STT.
 	// NEVER persisted to config files or emitted in logs.
@@ -611,6 +620,11 @@ func NewSessionCore(opts SessionCoreOptions) *SessionCore {
 		cfg:               cfg,
 		onboarding:        onb,
 		decisionLog:       tutor.NewDecisionLogger(512, nowFn),
+		voiceRetry:        newFailedVoiceTake(nowFn),
+		bargeInGuard:      speech.NewBargeInNoiseGuard(),
+	}
+	if opts.IsExecTaskActive != nil {
+		sc.isExecTaskActiveFn.Store(opts.IsExecTaskActive)
 	}
 	sc.recoveredFromCorrupt.Store(recoveredFromCorrupt)
 	sc.lastActivityNano.Store(nowFn().UnixNano())
@@ -2993,7 +3007,7 @@ func (c *SessionCore) verifyExclusionHealth(ctx context.Context, pol config.Sess
 
 		out, capErr := c.observer.CaptureDetailed(ctx, pol.CaptureRequest(1920))
 		if errors.Is(capErr, privacy.ErrCaptureBlockedSensitive) {
-			c.emitIssue(control.NewIssue(control.IssueSensitiveWindowPaused))
+			c.emitIssue(control.NewSensitiveWindowIssue(c.recordSafetyPauseError(capErr)))
 			return capErr
 		}
 		if errors.Is(capErr, privacy.ErrNoAuthorizedDisplay) || errors.Is(capErr, privacy.ErrShareDisabled) {
@@ -3196,7 +3210,7 @@ func (c *SessionCore) capturePhysicalForTurn(ctx context.Context, pol config.Ses
 			c.SetPrivacyPaused(true)
 			c.AbortPTT(PTTSourceAny, 0, false)
 			eng.SafetyStop(control.StopSourceSensitiveWindow, "sensitive window blocked capture")
-			c.emitIssue(control.NewIssue(control.IssueSensitiveWindowPaused))
+			c.emitIssue(control.NewSensitiveWindowIssue(c.recordSafetyPauseError(err)))
 			return domain.ObservationSnapshot{}, err
 		}
 		dispRev, targetRev = c.overlays.CurrentRevisions()
@@ -3667,12 +3681,14 @@ func (c *SessionCore) CommitPTT(ctx context.Context, source PTTSource, token uin
 	if len(frames) == 0 {
 		return "", false, nil
 	}
+	c.voiceRetry.RecordPending(frames, 16000)
 
 	var obsPtr *domain.ObservationSnapshot
 	var obsSrc tutor.ObservationSource
 	if sandbox == "" && pol.ScreenSharingAllowed() && c.observer != nil {
 		obs, err := c.capturePhysicalForTurn(ctx, *pol, eng)
 		if err != nil {
+			c.voiceRetry.ClearPending()
 			return "", false, err
 		}
 		obsPtr = &obs
@@ -3682,12 +3698,23 @@ func (c *SessionCore) CommitPTT(ctx context.Context, source PTTSource, token uin
 	if sandbox == "" && c.overlays != nil {
 		c.overlays.NotifyNewTurnStarted()
 	}
+	if c.cb.OnLocalSTTInFlight != nil && c.IsStandaloneSTTSession() {
+		c.cb.OnLocalSTTInFlight(true)
+	}
 	turnID, err := eng.SubmitTurn(ctx, tutor.TurnRequest{
 		AudioFrames:       frames,
 		Observation:       obsPtr,
 		ObservationSource: obsSrc,
 	})
 	if err != nil {
+		if c.cb.OnLocalSTTInFlight != nil {
+			c.cb.OnLocalSTTInFlight(false)
+		}
+		if isRetryableVoiceSubmitErr(err) {
+			c.promotePendingVoiceTake()
+		} else {
+			c.voiceRetry.ClearPending()
+		}
 		c.emitIssue(control.ClassifyError(err))
 		eng.SetMicMutedHint(context.Background(), true)
 		return "", false, err
@@ -3764,6 +3791,7 @@ func (c *SessionCore) AbortMicIfOwnedBy(owner PTTSource) bool {
 func (c *SessionCore) SetPrivacyPaused(paused bool) {
 	c.privacyPaused.Store(paused)
 	if paused {
+		c.ClearFailedVoiceTake()
 		c.opMu.Lock()
 		pol := c.activePolicy
 		eng := c.activeEngine
@@ -4288,6 +4316,13 @@ func (c *SessionCore) FeedHandsFreeFrame(ctx context.Context, epoch uint64, pcm1
 	}
 
 	if dec.BargeInOverride {
+		// Guard active controlled execution tasks against transient percussive spikes (<220ms)
+		// and unvoiced low-frequency rumble (door slam, cough, desk tap) without recognized words.
+		if fn, ok := c.isExecTaskActiveFn.Load().(func() bool); ok && fn != nil && fn() {
+			if c.bargeInGuard != nil && !c.bargeInGuard.EvaluateFrame(framePCM, c.nowFn()) {
+				return dec, "", nil
+			}
+		}
 		// Codex P1-4: Interrupt reply first, obtain fresh legal rep.NewEpoch, verify session still
 		// active & non-paused, and carry the triggering near-end frame into the new epoch!
 		rep := c.InterruptReply(control.StopSourceNewPTT, "hands-free high-energy barge-in")
@@ -4376,12 +4411,24 @@ func (c *SessionCore) FeedHandsFreeFrame(ctx context.Context, epoch uint64, pcm1
 		if sandbox == "" && c.overlays != nil {
 			c.overlays.NotifyNewTurnStarted()
 		}
+		c.voiceRetry.RecordPending(frames, 16000)
+		if c.cb.OnLocalSTTInFlight != nil && c.IsStandaloneSTTSession() {
+			c.cb.OnLocalSTTInFlight(true)
+		}
 		turnID, err := eng.SubmitTurn(ctx, tutor.TurnRequest{
 			AudioFrames:       frames,
 			Observation:       obsPtr,
 			ObservationSource: obsSrc,
 		})
 		if err != nil {
+			if c.cb.OnLocalSTTInFlight != nil {
+				c.cb.OnLocalSTTInFlight(false)
+			}
+			if isRetryableVoiceSubmitErr(err) {
+				c.promotePendingVoiceTake()
+			} else {
+				c.voiceRetry.ClearPending()
+			}
 			c.emitIssue(control.ClassifyError(err))
 			return dec, "", err
 		}
@@ -4419,6 +4466,9 @@ func (c *SessionCore) resetHandsFreeBuffers(newEpoch uint64) {
 	c.hfEpoch = newEpoch
 	c.hfFrames = nil
 	c.hfMu.Unlock()
+	if c.bargeInGuard != nil {
+		c.bargeInGuard.Reset()
+	}
 }
 
 // ResumePausedSession transitions an active paused session back to listening-ready
@@ -4502,6 +4552,7 @@ func (c *SessionCore) InterruptReply(source control.StopSource, detail string) c
 // asynchronously so the UI main thread never freezes (Pi P2-3).
 func (c *SessionCore) StopSession(source control.StopSource, detail string) control.StopReport {
 	c.stopSeq.Add(1)
+	c.ClearFailedVoiceTake()
 	c.revokeAllVoicePipelinesSync()
 	c.opMu.Lock()
 	startCancel := c.startCancel
@@ -4570,6 +4621,7 @@ func (c *SessionCore) VerifySandbox(sandboxID string, overlayInset domain.Point)
 // Close shuts down any active TutorEngine, pending async closes, microphone, observer, and audio sink cleanly (Pi P2-4).
 func (c *SessionCore) Close() {
 	c.stopSeq.Add(1)
+	c.ClearFailedVoiceTake()
 	c.revokeAllVoicePipelinesSync()
 	c.hfLoopWg.Wait()
 
@@ -4643,6 +4695,10 @@ func (c *SessionCore) buildEngineCallbacks(sandboxID, sessionID string) tutor.Ca
 			if !isCurrentSession() {
 				return
 			}
+			if c.cb.OnLocalSTTInFlight != nil {
+				c.cb.OnLocalSTTInFlight(false)
+			}
+			c.voiceRetry.ClearPending()
 			c.lastActivityNano.Store(c.nowFn().UnixNano())
 			c.opMu.Lock()
 			pol := c.activePolicy
@@ -4753,10 +4809,18 @@ func (c *SessionCore) buildEngineCallbacks(sandboxID, sessionID string) tutor.Ca
 			case "budget_hard_limit":
 				c.emitIssue(control.NewIssue(control.IssueBudgetHardLimitReached))
 			case "stt_short_confirm":
+				if c.cb.OnLocalSTTInFlight != nil {
+					c.cb.OnLocalSTTInFlight(false)
+				}
+				c.voiceRetry.ClearPending()
 				if c.cb.OnShortUtterance != nil && strings.TrimSpace(detail) != "" {
 					c.cb.OnShortUtterance(strings.TrimSpace(detail))
 				}
 			case "stt_empty_or_noise":
+				if c.cb.OnLocalSTTInFlight != nil {
+					c.cb.OnLocalSTTInFlight(false)
+				}
+				c.voiceRetry.ClearPending()
 				if c.cb.OnEmptyUtterance != nil {
 					c.cb.OnEmptyUtterance()
 				}
@@ -4771,7 +4835,15 @@ func (c *SessionCore) buildEngineCallbacks(sandboxID, sessionID string) tutor.Ca
 			if !isCurrentSession() {
 				return
 			}
+			if c.cb.OnLocalSTTInFlight != nil {
+				c.cb.OnLocalSTTInFlight(false)
+			}
 			if err != nil {
+				if isRetryableVoiceSubmitErr(err) {
+					c.promotePendingVoiceTake()
+				} else {
+					c.voiceRetry.ClearPending()
+				}
 				c.emitIssue(control.ClassifyError(err))
 			}
 		},
@@ -4780,6 +4852,10 @@ func (c *SessionCore) buildEngineCallbacks(sandboxID, sessionID string) tutor.Ca
 			if !isCurrentSession() {
 				return
 			}
+			if c.cb.OnLocalSTTInFlight != nil {
+				c.cb.OnLocalSTTInFlight(false)
+			}
+			c.ClearFailedVoiceTake()
 			cutRevoked := c.consumeCutRevokedSession(sessionID)
 			if rep.ResultPhase == control.SessionPhaseStopped || rep.ResultPhase == control.SessionPhaseStoppedForSafety {
 				var stopGen uint64
@@ -5278,6 +5354,29 @@ func (c *SessionCore) ResolvePendingAction(res domain.ActionResult, localizedFai
 		return
 	}
 	eng.ResolvePendingAction(pol.SessionID(), eng.CurrentEpoch(), res, localizedFailureNotice)
+}
+
+func (c *SessionCore) recordSafetyPauseError(err error) string {
+	if c == nil {
+		return ""
+	}
+	code := privacy.SensitiveReasonCodeFromError(err)
+	if code != "" {
+		c.lastSafetyPauseReason.Store(code)
+	}
+	return code
+}
+
+// LastSafetyPauseReason returns the most recent allowlisted non-PII sensitive-window pause reason
+// observed during this app session (or "" if none).
+func (c *SessionCore) LastSafetyPauseReason() string {
+	if c == nil {
+		return ""
+	}
+	if v, ok := c.lastSafetyPauseReason.Load().(string); ok {
+		return privacy.SanitizeSensitiveReasonCode(v)
+	}
+	return ""
 }
 
 // IsOnsetLocked reports whether TutorEngine's acoustic onset pre-lock is currently active and unexpired.

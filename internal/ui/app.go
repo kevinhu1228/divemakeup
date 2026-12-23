@@ -193,28 +193,63 @@ func (mygoPermissionAdapter) CheckAll() (control.PermissionSnapshot, error) {
 // audio hardware prior to App.Run or user interaction; Pi P2-4), binds SessionID + Epoch provenance
 // onto every tutor.AudioFrame (Pi P1-1), and aborts fail-closed if maxMicBufferedFrames is exceeded (Pi P2-9).
 type mygoMicAdapter struct {
-	mu           sync.Mutex
-	capturer     *mygoadapter.MicCapturer
-	onError      func(error)
-	rmsMeter     *AtomicRMSMeter
-	onRMSNotify  func(epoch uint64)
-	onRawRMS     func(epoch uint64, rms float64)
-	curSessionID string
-	buf          []tutor.AudioFrame
-	streamSink   chan tutor.AudioFrame
-	capExceeded  bool
-	closed       bool
-	stopCh       chan struct{}
-	flushCh      chan chan struct{}
-	drainWg      sync.WaitGroup
+	mu                 sync.Mutex
+	capturer           *mygoadapter.MicCapturer
+	desiredDeviceID    string
+	activeDeviceID     string
+	openedWithFallback bool
+	onError            func(error)
+	rmsMeter           *AtomicRMSMeter
+	onRMSNotify        func(epoch uint64)
+	onRawRMS           func(epoch uint64, rms float64)
+	curSessionID       string
+	buf                []tutor.AudioFrame
+	streamSink         chan tutor.AudioFrame
+	capExceeded        bool
+	closed             bool
+	capStopCh          chan struct{}
+	capFlushCh         chan chan struct{}
+	capDoneCh          chan struct{}
 }
 
 func newMyGoMicAdapter(onError func(error)) *mygoMicAdapter {
 	return &mygoMicAdapter{
 		onError:  onError,
 		rmsMeter: NewAtomicRMSMeter(),
-		stopCh:   make(chan struct{}),
-		flushCh:  make(chan chan struct{}),
+	}
+}
+
+// SetDeviceID configures the preferred microphone device ID for subsequent captures.
+// Hot-swaps cleanly when idle without interrupting an active recording turn.
+func (a *mygoMicAdapter) SetDeviceID(deviceID string) {
+	if a == nil {
+		return
+	}
+	clean := strings.TrimSpace(deviceID)
+	a.mu.Lock()
+	a.desiredDeviceID = clean
+	if a.curSessionID != "" || a.capturer == nil || (!a.openedWithFallback && a.activeDeviceID == clean) {
+		a.mu.Unlock()
+		return
+	}
+	capHandle := a.capturer
+	stopCh := a.capStopCh
+	doneCh := a.capDoneCh
+	a.capturer = nil
+	a.activeDeviceID = ""
+	a.openedWithFallback = false
+	a.capStopCh = nil
+	a.capFlushCh = nil
+	a.capDoneCh = nil
+	a.mu.Unlock()
+	if stopCh != nil {
+		close(stopCh)
+	}
+	if capHandle != nil {
+		_ = capHandle.Close()
+		if doneCh != nil {
+			<-doneCh
+		}
 	}
 }
 
@@ -236,10 +271,14 @@ func (a *mygoMicAdapter) appendFrameLocked(capHandle *mygoadapter.MicCapturer, f
 	if a.curSessionID == "" || a.capExceeded {
 		return false, nil, 0
 	}
+	pcmOut, _, _ := mygoadapter.ApplyBoundedLowVolumeGainPCM16(fr.PCM16)
+	if len(pcmOut) == 0 {
+		pcmOut = fr.PCM16
+	}
 	af := tutor.AudioFrame{
 		SessionID: a.curSessionID,
 		Epoch:     fr.Epoch,
-		PCM16:     fr.PCM16,
+		PCM16:     pcmOut,
 	}
 	if a.streamSink != nil {
 		// Production continuous Hands-Free streaming path: non-blocking forward to SessionCore consumer.
@@ -276,38 +315,92 @@ func (a *mygoMicAdapter) ensureOpenedLocked() error {
 	if a.closed {
 		return mygoadapter.ErrMicClosed
 	}
-	if a.capturer != nil {
+	if a.capturer != nil && !a.openedWithFallback && a.activeDeviceID == a.desiredDeviceID {
 		return nil
 	}
+	if a.capturer != nil {
+		oldCap := a.capturer
+		oldStop := a.capStopCh
+		oldDone := a.capDoneCh
+		a.capturer = nil
+		a.activeDeviceID = ""
+		a.openedWithFallback = false
+		a.capStopCh = nil
+		a.capFlushCh = nil
+		a.capDoneCh = nil
+		a.mu.Unlock()
+		if oldStop != nil {
+			close(oldStop)
+		}
+		_ = oldCap.Close()
+		if oldDone != nil {
+			<-oldDone
+		}
+		a.mu.Lock()
+		if a.closed {
+			return mygoadapter.ErrMicClosed
+		}
+		if a.capturer != nil {
+			return nil
+		}
+	}
+	desired := a.desiredDeviceID
+	if desired != "" && config.IsForbiddenAudioDeviceID(desired) {
+		return mygoadapter.ErrDisallowedAudioDevice
+	}
+	openedID := desired
+	usedFallback := false
 	capHandle, err := mygoadapter.NewMicCapturer(mygoadapter.MicOptions{
+		DeviceID:   desired,
 		SampleRate: mygoadapter.DefaultMicSampleRate,
 		HighPass:   true,
 		OnError:    a.onError,
 	})
+	if err != nil && desired != "" {
+		// Saved USB/Bluetooth mic unplugged or unavailable: fall back gracefully to system default,
+		// while marking openedWithFallback=true so future Start() calls retry desired once reconnected.
+		capHandle, err = mygoadapter.NewMicCapturer(mygoadapter.MicOptions{
+			DeviceID:   "",
+			SampleRate: mygoadapter.DefaultMicSampleRate,
+			HighPass:   true,
+			OnError:    a.onError,
+		})
+		if err == nil {
+			openedID = ""
+			usedFallback = true
+		}
+	}
 	if err != nil {
 		return err
 	}
+	stopCh := make(chan struct{})
+	flushCh := make(chan chan struct{})
+	doneCh := make(chan struct{})
 	a.capturer = capHandle
-	a.drainWg.Add(1)
-	go func() {
-		defer a.drainWg.Done()
+	a.activeDeviceID = openedID
+	a.openedWithFallback = usedFallback
+	a.capStopCh = stopCh
+	a.capFlushCh = flushCh
+	a.capDoneCh = doneCh
+	go func(ch *mygoadapter.MicCapturer, sCh chan struct{}, fCh chan chan struct{}, dCh chan struct{}) {
+		defer close(dCh)
 		// Codex P2-6: Single exclusive consumer for capHandle.Frames() preserving strict FIFO order
 		// and synchronized flush barriers on StopAndCommit.
 		for {
 			select {
-			case <-a.stopCh:
+			case <-sCh:
 				return
-			case ack := <-a.flushCh:
+			case ack := <-fCh:
 			drainAll:
 				for {
 					select {
-					case fr, ok := <-capHandle.Frames():
+					case fr, ok := <-ch.Frames():
 						if !ok {
 							close(ack)
 							return
 						}
 						a.mu.Lock()
-						notify, fn, ep := a.appendFrameLocked(capHandle, fr)
+						notify, fn, ep := a.appendFrameLocked(ch, fr)
 						var rawFn func(uint64, float64)
 						if a.curSessionID != "" && !a.capExceeded {
 							rawFn = a.onRawRMS
@@ -324,12 +417,12 @@ func (a *mygoMicAdapter) ensureOpenedLocked() error {
 					}
 				}
 				close(ack)
-			case fr, ok := <-capHandle.Frames():
+			case fr, ok := <-ch.Frames():
 				if !ok {
 					return
 				}
 				a.mu.Lock()
-				notify, fn, ep := a.appendFrameLocked(capHandle, fr)
+				notify, fn, ep := a.appendFrameLocked(ch, fr)
 				var rawFn func(uint64, float64)
 				if a.curSessionID != "" && !a.capExceeded {
 					rawFn = a.onRawRMS
@@ -343,7 +436,7 @@ func (a *mygoMicAdapter) ensureOpenedLocked() error {
 				}
 			}
 		}
-	}()
+	}(capHandle, stopCh, flushCh, doneCh)
 	return nil
 }
 
@@ -430,6 +523,8 @@ func (a *mygoMicAdapter) StopAndCommit() ([]tutor.AudioFrame, error) {
 	a.mu.Lock()
 	capHandle := a.capturer
 	sid := a.curSessionID
+	flushCh := a.capFlushCh
+	stopCh := a.capStopCh
 	a.mu.Unlock()
 	if capHandle == nil {
 		a.mu.Lock()
@@ -446,14 +541,16 @@ func (a *mygoMicAdapter) StopAndCommit() ([]tutor.AudioFrame, error) {
 
 	// Synchronize with the single Frames() consumer so every already-emitted 20ms frame is
 	// appended in exact FIFO capture order BEFORE reading a.buf (Codex P2-6).
-	ack := make(chan struct{})
-	select {
-	case a.flushCh <- ack:
+	if flushCh != nil && stopCh != nil {
+		ack := make(chan struct{})
 		select {
-		case <-ack:
-		case <-a.stopCh:
+		case flushCh <- ack:
+			select {
+			case <-ack:
+			case <-stopCh:
+			}
+		case <-stopCh:
 		}
-	case <-a.stopCh:
 	}
 
 	a.mu.Lock()
@@ -514,6 +611,14 @@ func (a *mygoMicAdapter) Close() error {
 	}
 	a.closed = true
 	capHandle := a.capturer
+	stopCh := a.capStopCh
+	doneCh := a.capDoneCh
+	a.capturer = nil
+	a.activeDeviceID = ""
+	a.openedWithFallback = false
+	a.capStopCh = nil
+	a.capFlushCh = nil
+	a.capDoneCh = nil
 	a.curSessionID = ""
 	a.buf = nil
 	if a.streamSink != nil {
@@ -522,8 +627,10 @@ func (a *mygoMicAdapter) Close() error {
 	}
 	a.ensureRMSMeterLocked().Reset(0)
 	notifyFn := a.onRMSNotify
-	close(a.stopCh)
 	a.mu.Unlock()
+	if stopCh != nil {
+		close(stopCh)
+	}
 	if notifyFn != nil {
 		notifyFn(0)
 	}
@@ -531,7 +638,9 @@ func (a *mygoMicAdapter) Close() error {
 	var err error
 	if capHandle != nil {
 		err = capHandle.Close()
-		a.drainWg.Wait()
+		if doneCh != nil {
+			<-doneCh
+		}
 	}
 	return err
 }
@@ -785,6 +894,20 @@ type DesktopApp struct {
 	brokerMonitorHealthy               atomic.Bool
 	brokerLockdownMode                 atomic.Bool
 	selfCheckRunning                   atomic.Bool
+	visionProbeRunning                 atomic.Bool
+	micTestRunning                     atomic.Bool
+	screenPermDeniedNoAutoPrompt       atomic.Bool
+	sttCoalesceMu                      sync.Mutex
+	sttCoalescer                       *speech.SegmentCoalescer
+	sttCoalesceTimer                   *time.Timer
+	sttCoalesceEpoch                   uint64
+	sttCoalesceTurnID                  string
+	sttCoalesceCancelGen               uint64
+	sttCoalesceGen                     uint64
+	sttCoalesceWindow                  time.Duration
+	forceSTTCoalescer                  atomic.Bool
+	hoverMu                            sync.Mutex
+	hoverAnchor                        hoverAnchor
 	hideFromScreenShare                atomic.Bool
 	liveSharingActive                  atomic.Bool
 	livePreProbeActive                 atomic.Bool
@@ -1009,6 +1132,12 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 		HostOS:          runtime.GOOS,
 		MarkerEnabled:   opts.EnableSelfPollutionMarker,
 		Callbacks: SessionCoreCallbacks{
+			OnVoiceRetryAvailable: func(available bool) {
+				app.setVoiceRetryUI(available)
+			},
+			OnLocalSTTInFlight: func(inFlight bool) {
+				app.setLocalSTTInFlight(inFlight)
+			},
 			OnIssue: func(iss control.Issue) {
 				app.setVoiceConnecting(PTTSourceAny, false)
 				if !app.turnBusy.Load() || iss.Severity == control.IssueSeverityError || iss.Severity == control.IssueSeverityCritical {
@@ -1447,6 +1576,10 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 
 	// Apply ephemeral CLI overrides in memory ONLY (never overwriting user's config.json; Pi P1-4).
 	initCfg := core.Config()
+	core.SetExecTaskActiveFn(app.isExecTaskActiveOrSubmitting)
+	if micAdapter != nil {
+		micAdapter.SetDeviceID(initCfg.Audio.MicDeviceID)
+	}
 	app.hideFromScreenShare.Store(initCfg.Privacy.HideWindowsFromScreenShare)
 	// Honor persisted UI.Language from config.json unless CLI explicitly passed -lang (Audit P1-10).
 	if !opts.LangExplicit && !opts.SmokeExit {
@@ -1691,6 +1824,9 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 	lb.OnCancelExecTask = func() {
 		app.cancelControlledExecTask()
 	}
+	lb.OnRetryLastVoice = func() {
+		app.retryLastVoiceTakeAsync()
+	}
 	lb.OnStop = func() {
 		app.playEarcon(EarconStop)
 		app.clearLastSubmittedDraftAndUI()
@@ -1835,6 +1971,9 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 			}
 			app.broadcastReduceMotion(cfg.UI.ReduceMotion)
 			app.hideFromScreenShare.Store(cfg.Privacy.HideWindowsFromScreenShare)
+			if app.micAdapter != nil {
+				app.micAdapter.SetDeviceID(cfg.Audio.MicDeviceID)
+			}
 			if fn, ok := app.onProtectionChangeFunc.Load().(func(bool, bool)); ok && fn != nil {
 				fn(cfg.Privacy.HideWindowsFromScreenShare, app.effectiveLiveCaptureActive())
 			}
@@ -3163,6 +3302,10 @@ func (a *DesktopApp) submitActivePromptWithOrigin(ctx context.Context, text, qui
 		return "", errAINotConnected
 	}
 	if a.isExecModeActive() {
+		if blocked, hint := a.peekClarifyInterrogativeGuard(text); blocked {
+			a.postWindowLockHint(hint)
+			return "", nil
+		}
 		prompt, _ := a.consumeClarifyResumePrompt(text)
 		return a.submitControlledExecTaskWithOrigin(ctx, prompt, nil, quickInputDraft)
 	}
@@ -4671,6 +4814,11 @@ func formatExecTaskStage(lang Language, st uiclient.ExecTaskStatus) string {
 		return c.ExecStagePaused
 	case "cancelled":
 		return c.ExecStageCancelled
+	case "denied":
+		if det := cleanSlogErrorDetail(sanitizeDiagDetail(st.Detail)); det != "" {
+			return c.ExecStagePaused + ": " + det
+		}
+		return c.ExecStagePaused
 	case "failed":
 		if det := cleanSlogErrorDetail(sanitizeDiagDetail(st.Detail)); det != "" {
 			return c.ExecStageFailed + ": " + det
@@ -4960,8 +5108,14 @@ func (a *DesktopApp) applyExecTaskStatusForGen(gen uint64, st uiclient.ExecTaskS
 				}
 			case "denied":
 				outcome = domain.OutcomeRejected
+				if stage := formatExecTaskStage(lang, st); stage != "" {
+					notice = stage + " — " + notice
+				}
 			default:
 				outcome = domain.OutcomeFailed
+				if stage := formatExecTaskStage(lang, st); stage != "" && stage != copyFor(lang).ExecStageFailed {
+					notice = stage + " — " + notice
+				}
 			}
 			a.Core.ResolvePendingAction(domain.ActionResult{
 				ActionID: stJobID,
@@ -6198,6 +6352,9 @@ func (a *DesktopApp) setPendingConsentExec(prompt string) {
 	a.pendingConsentMu.Lock()
 	a.pendingConsentExec = strings.TrimSpace(prompt)
 	a.pendingConsentMu.Unlock()
+	if strings.TrimSpace(prompt) != "" {
+		a.resetSTTCoalescer()
+	}
 }
 
 func (a *DesktopApp) takePendingConsentExec() string {
@@ -6898,61 +7055,84 @@ func (a *DesktopApp) handleUserTranscript(ep uint64, turnID, text string) {
 	isStandalone := a.Core != nil && a.Core.IsStandaloneSTTSession()
 	isBatchFinal := a.Core != nil && a.Core.IsBatchFinalUserTranscriptSession()
 	if isStandalone || isBatchFinal {
-		if a.isExecTaskActiveOrSubmitting() {
-			if a.Logger != nil {
-				a.Logger.Debug("ignoring final voice transcript while controlled execution task is active", "epoch", ep)
+		dispatchFinal := func(fEp uint64, _ string, fText string, sttGen, enqueuedCancelGen uint64) {
+			if sttGen != 0 && !a.isCurrentSTTCoalesceGen(sttGen) {
+				return
 			}
-			return
-		}
-		voiceCancelGen := a.currentExecVoiceCancelGen()
-		if isStandalone {
-			if !a.turnBusy.CompareAndSwap(false, true) {
+			if enqueuedCancelGen != 0 && a.currentExecVoiceCancelGen() != enqueuedCancelGen {
+				return
+			}
+			if fEp != 0 && a.Epochs != nil && !a.Epochs.IsValid(fEp) {
+				return
+			}
+			if a.isExecTaskActiveOrSubmitting() {
 				if a.Logger != nil {
-					a.Logger.Debug("ignoring standalone STT transcript while turn is busy", "epoch", ep)
+					a.Logger.Debug("ignoring final voice transcript while controlled execution task is active", "epoch", fEp)
 				}
 				return
 			}
-		} else {
-			if _, active := a.Core.ActivePolicy(); active {
-				a.Core.InterruptReply(control.StopSourceNewPTT, "controlled_exec_voice_routing")
+			if blocked, hint := a.peekClarifyInterrogativeGuard(fText); blocked {
+				a.postWindowLockHint(hint)
+				return
 			}
-			a.turnBusy.Store(true)
-		}
-		prompt, _ := a.consumeClarifyResumePrompt(trimmed)
-		a.clearLastSubmittedDraftAndUI()
-		promptTok := a.showPreExecutionThinkingVisual(prompt)
-		a.showPreExecutionLiveBarThinking()
-		a.triggerTrayRefresh()
-		go func(promptText string, cancelGen uint64, thinkTok uint64) {
-			guard := func() bool {
-				return a.isExecModeActive() && a.currentExecVoiceCancelGen() == cancelGen
+			voiceCancelGen := enqueuedCancelGen
+			if voiceCancelGen == 0 {
+				voiceCancelGen = a.currentExecVoiceCancelGen()
 			}
-			if _, err := a.submitControlledExecTaskWithGuard(context.Background(), promptText, guard); err != nil {
-				if !errors.Is(err, errExecTaskBusy) && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrThirdPartyAIConsentRequired) {
-					a.turnBusy.Store(false)
-					a.resetLiveBarOrb()
-					a.clearPreExecutionThinkingVisualIfToken(thinkTok)
-					a.clearPreExecutionLiveBarThinking()
-					appLog := a.Logger
-					a.triggerTrayRefresh()
-					if appLog != nil {
-						appLog.Warn("controlled execution task from final voice transcript rejected", "epoch", ep, "err", err)
+			if isStandalone {
+				if !a.turnBusy.CompareAndSwap(false, true) {
+					if a.Logger != nil {
+						a.Logger.Debug("ignoring standalone STT transcript while turn is busy", "epoch", fEp)
 					}
 					return
 				}
-				if errors.Is(err, context.Canceled) {
-					a.turnBusy.Store(false)
-					a.resetLiveBarOrb()
-					a.clearPreExecutionThinkingVisualIfToken(thinkTok)
-					a.clearPreExecutionLiveBarThinking()
-					a.triggerTrayRefresh()
-					return
+			} else {
+				if _, active := a.Core.ActivePolicy(); active {
+					a.Core.InterruptReply(control.StopSourceNewPTT, "controlled_exec_voice_routing")
 				}
-				if a.Logger != nil {
-					a.Logger.Warn("controlled execution task from final voice transcript rejected", "epoch", ep, "err", err)
-				}
+				a.turnBusy.Store(true)
 			}
-		}(prompt, voiceCancelGen, promptTok)
+			prompt, _ := a.consumeClarifyResumePrompt(fText)
+			a.clearLastSubmittedDraftAndUI()
+			promptTok := a.showPreExecutionThinkingVisual(prompt)
+			a.showPreExecutionLiveBarThinking()
+			a.triggerTrayRefresh()
+			go func(promptText string, cancelGen uint64, thinkTok uint64) {
+				guard := func() bool {
+					return a.isExecModeActive() && a.currentExecVoiceCancelGen() == cancelGen
+				}
+				if _, err := a.submitControlledExecTaskWithGuard(context.Background(), promptText, guard); err != nil {
+					if !errors.Is(err, errExecTaskBusy) && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrThirdPartyAIConsentRequired) {
+						a.turnBusy.Store(false)
+						a.resetLiveBarOrb()
+						a.clearPreExecutionThinkingVisualIfToken(thinkTok)
+						a.clearPreExecutionLiveBarThinking()
+						appLog := a.Logger
+						a.triggerTrayRefresh()
+						if appLog != nil {
+							appLog.Warn("controlled execution task from final voice transcript rejected", "epoch", fEp, "err", err)
+						}
+						return
+					}
+					if errors.Is(err, context.Canceled) {
+						a.turnBusy.Store(false)
+						a.resetLiveBarOrb()
+						a.clearPreExecutionThinkingVisualIfToken(thinkTok)
+						a.clearPreExecutionLiveBarThinking()
+						a.triggerTrayRefresh()
+						return
+					}
+					if a.Logger != nil {
+						a.Logger.Warn("controlled execution task from final voice transcript rejected", "epoch", fEp, "err", err)
+					}
+				}
+			}(prompt, voiceCancelGen, promptTok)
+		}
+		if isStandalone && a.shouldUseLocalSTTCoalescer() {
+			a.queueCoalescedLocalSTTTranscript(ep, turnID, trimmed, dispatchFinal)
+			return
+		}
+		dispatchFinal(ep, turnID, trimmed, 0, a.currentExecVoiceCancelGen())
 		return
 	}
 	a.queueRealtimeVoiceExecTranscript(ep, turnID, trimmed)
@@ -7107,6 +7287,7 @@ func (a *DesktopApp) cancelPendingRealtimeVoiceExec() {
 	if a == nil {
 		return
 	}
+	a.resetSTTCoalescer()
 	a.execVoiceMu.Lock()
 	a.execVoiceGen++
 	a.execVoiceCancelGen++
@@ -7161,6 +7342,12 @@ func (a *DesktopApp) dispatchRealtimeVoicePrompt(prompt string, epoch, cancelGen
 		if _, active := a.Core.ActivePolicy(); active {
 			a.Core.InterruptReply(control.StopSourceNewPTT, "controlled_exec_voice_routing")
 		}
+	}
+	if blocked, hint := a.peekClarifyInterrogativeGuard(prompt); blocked {
+		a.clearPreExecutionThinkingVisualIfToken(voiceTok)
+		a.clearPreExecutionLiveBarThinking()
+		a.postWindowLockHint(hint)
+		return
 	}
 	finalPrompt, _ := a.consumeClarifyResumePrompt(prompt)
 	if resolved, handledLocal, hint := a.resolveFollowUpOrBadgePrompt(finalPrompt); handledLocal {
@@ -8363,6 +8550,45 @@ func (a *DesktopApp) resolveFollowUpOrBadgePrompt(raw string) (resolved string, 
 	}
 	now := time.Now()
 	lang := a.currentLangSnapshot()
+	// P1-5: Standalone Undo command routes straight to LauncherClient.UndoLastAction (0 LLM calls).
+	if IsStandaloneUndoCommand(raw) {
+		if !a.isExecModeActive() {
+			return "", true, v0715Label(lang, "undo_requires_exec")
+		}
+		go a.handleUndoCommandAsync()
+		return "", true, ""
+	}
+	// P1-7: Re-verified 15s Hover -> "Click it" fast click (0 LLM calls).
+	if mode, ok := ParseClickItCommand(raw); ok {
+		a.hoverMu.Lock()
+		anchor := a.hoverAnchor
+		a.hoverAnchor = hoverAnchor{}
+		a.hoverMu.Unlock()
+		curPt, hasLive := a.getLiveCursorPoint()
+		var curWin domain.WindowIdentity
+		winOK := false
+		if a.Core != nil {
+			checkCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+			if w, err := a.Core.QueryActiveWindowIdentity(checkCtx); err == nil {
+				curWin = w
+				winOK = true
+			}
+			cancel()
+		}
+		if !winOK || !VerifyHoverAnchor(anchor, now, hasLive, curPt, curWin) {
+			return "", true, v0715Label(lang, "hover_stale_or_moved")
+		}
+		if a.isExecModeActive() {
+			target := NumberedTarget{Label: anchor.label, Center: anchor.point}
+			return FormatFastClickGoalWithWindow(target, mode, anchor.windowID), false, ""
+		}
+		return "", true, v0715Label(lang, "hover_stale_or_moved")
+	}
+	// P1-7: Pure "Hover over X" command with spatial disambiguation (left/right/top/bottom).
+	if targetLabel, spatial, ok := ParseHoverCommand(raw); ok && a.isExecModeActive() {
+		go a.handleHoverCommandAsync(targetLabel, spatial)
+		return "", true, ""
+	}
 	if idx, mode, ok := ParseNumberClickCommand(raw); ok {
 		target, total, winID, winPID, found := a.numberBadges.LookupWithMeta(idx, now)
 		if total == 0 {
@@ -12192,6 +12418,11 @@ func (a *DesktopApp) Run() error {
 			go func() {
 				perms, _ := mygoPermissionAdapter{}.CheckAll()
 				a.lastPerms.Store(perms)
+				if perms.ScreenGranted() {
+					a.screenPermDeniedNoAutoPrompt.Store(false)
+				} else if strings.EqualFold(strings.TrimSpace(perms.ScreenRecording), "denied") {
+					a.screenPermDeniedNoAutoPrompt.Store(true)
+				}
 				ts := time.Now().Format("15:04:05")
 				needsRestart := runtime.GOOS == "darwin" && !perms.ScreenGranted()
 				a.Dispatcher.Post(WindowRoleOnboarding, func() {
@@ -12277,9 +12508,18 @@ func (a *DesktopApp) Run() error {
 					// Audit P0-1 & P0-3: On macOS, invoke CGRequestScreenCaptureAccess first so Dive Makeup
 					// registers in System Settings -> Screen Recording before deep-linking to the pane.
 					if runtime.GOOS == "darwin" {
-						ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-						_, _ = mygoadapter.RequestM1Permission(ctx, mygoadapter.PermissionScreenRecording)
-						cancel()
+						curPerm := string(mygoadapter.PermissionUnknown)
+						if v, ok := a.lastPerms.Load().(control.PermissionSnapshot); ok {
+							curPerm = v.ScreenRecording
+						}
+						if shouldAutoPromptScreenPermission(curPerm, a.screenPermDeniedNoAutoPrompt.Load()) {
+							ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+							res, _ := mygoadapter.RequestM1Permission(ctx, mygoadapter.PermissionScreenRecording)
+							cancel()
+							if res == mygoadapter.PermissionDenied {
+								a.screenPermDeniedNoAutoPrompt.Store(true)
+							}
+						}
 					}
 					_ = mygoadapter.OpenM1PermissionSettings(mygoadapter.PermissionScreenRecording)
 					a.Dispatcher.Post(WindowRoleOnboarding, func() {
@@ -12740,6 +12980,17 @@ func (a *DesktopApp) Run() error {
 		a.Settings.OnOpenMicSetting = func() { executeIssueAction(control.ActionOpenMicSettings) }
 		a.Settings.OnRecheckPerms = func() { refreshPermissionsUI(true) }
 		a.Settings.OnRunSelfCheck = func() { a.runSelfCheckAsync() }
+		a.Settings.OnRefreshMicDevices = func() { a.refreshMicDevicesAsync() }
+		a.Settings.OnTestMicrophone = func() { a.runMicTestAsync() }
+		a.Settings.OnResetMacOSTCC = func(target string) {
+			a.resetMacOSTCCAsync(target, func() { refreshPermissionsUI(true) })
+		}
+		if a.Settings.SelfCheckExtra != nil {
+			a.Settings.SelfCheckExtra.OnTestVision = func() { a.runVisionProbeAsync() }
+			a.Settings.SelfCheckExtra.OnBuildSummary = func() string { return a.buildSelfCheckSummary() }
+			a.Settings.SelfCheckExtra.OnPracticeApproval = func() { a.startPracticeApprovalAsync() }
+		}
+		a.refreshMicDevicesAsync()
 		a.Settings.OnRestartAfterTCC = func() { executeIssueAction(control.ActionRestartAfterTCC) }
 		a.Settings.OnOpenReplay = openReplay
 		buildSupportReport := func() SanitizedSupportReport {
@@ -12758,10 +13009,12 @@ func (a *DesktopApp) Run() error {
 			if a.Settings.Displays != nil && a.Settings.Displays.Get() != nil {
 				displayCount = len(*a.Settings.Displays.Get())
 			}
-			return BuildSanitizedSupportReport(cfg, perms, displayCount, func(sk config.SecretKey) bool {
+			rep := BuildSanitizedSupportReport(cfg, perms, displayCount, func(sk config.SecretKey) bool {
 				ok, _ := a.Core.HasAPIKey(sk)
 				return ok
 			}, nil)
+			rep.SetLastSafetyPauseReason(a.Core.LastSafetyPauseReason())
+			return rep
 		}
 		a.Settings.OnBuildSupportReport = func() (string, error) {
 			raw, err := FormatSupportReportJSON(buildSupportReport())
@@ -13185,9 +13438,13 @@ func (a *DesktopApp) Run() error {
 				a.triggerTrayRefresh()
 			})
 		}
+		a.QuickInput.OnRetryLastVoice = func() {
+			a.retryLastVoiceTakeAsync()
+		}
 		a.QuickInput.OnDraftNonEmpty = func() {
 			a.cancelIslandDoneTimer()
 			a.cancelPendingRealtimeVoiceExec()
+			a.resetSTTCoalescer()
 		}
 		a.QuickInput.OnToggleMic = func() {
 			if a.aiNotConnected() {
@@ -13359,6 +13616,17 @@ func (a *DesktopApp) Run() error {
 					a.QuickInput.StatusHint.Set(hint)
 				}
 				return
+			}
+			if a.isExecModeActive() {
+				if blocked, guardHint := a.peekClarifyInterrogativeGuard(resolved); blocked {
+					if a.QuickInput.LastSubmittedText != nil {
+						a.QuickInput.LastSubmittedText.Set("")
+					}
+					if guardHint != "" && a.QuickInput.StatusHint != nil {
+						a.QuickInput.StatusHint.Set(guardHint)
+					}
+					return
+				}
 			}
 			a.islandBusy.Store(true)
 			a.turnBusy.Store(true)
@@ -13797,6 +14065,14 @@ func (a *DesktopApp) Run() error {
 			}
 			qs.OnRunSelfCheck = func() {
 				a.runSelfCheckAsync()
+			}
+			qs.OnTestMicrophone = func() {
+				a.runMicTestAsync()
+			}
+			if qs.SelfCheckExtra != nil {
+				qs.SelfCheckExtra.OnTestVision = func() { a.runVisionProbeAsync() }
+				qs.SelfCheckExtra.OnBuildSummary = func() string { return a.buildSelfCheckSummary() }
+				qs.SelfCheckExtra.OnPracticeApproval = func() { a.startPracticeApprovalAsync() }
 			}
 			qs.OnOpenExecPermSettings = openExecPermSettings
 			qs.OnRetryEnableExec = retryEnableExec

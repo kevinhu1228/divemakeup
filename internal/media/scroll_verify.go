@@ -10,24 +10,29 @@ import (
 )
 
 const (
-	scrollScanlineCount        = 9
-	scrollEdgeMarginFrac       = 0.06
-	scrollContrastThreshold    = 105
-	scrollMinAnchors           = 12
-	scrollMaxAnchorsPerLine    = 32
-	scrollMinLineAnchors       = 4
-	scrollMaxLagPxCap          = 384
-	scrollCoarseStride         = 3
-	scrollMinZeroImprove       = 20.0
-	scrollMaxMatchErr          = 75.0
-	scrollDirectionMargin      = 15.0
-	scrollMovingLineZeroErr    = 25.0
-	scrollConsensusLagTolPx    = 12
-	scrollLargeJumpZeroErrMin  = 100.0
-	scrollChangedAnchorErrMin  = 45.0
-	scrollLargeJumpChangedFrac = 0.45
-	scrollGlobalTopCoarseK     = 6
-	scrollPerLineTopCoarseK    = 3
+	scrollScanlineCount           = 9
+	scrollEdgeMarginFrac          = 0.06
+	scrollContrastThreshold       = 105
+	scrollSparseContrastThreshold = 24
+	scrollSparseMaxMatchErr       = 35.0
+	scrollSparseMinZeroImprove    = 8.0
+	scrollSparseDirectionMargin   = 6.0
+	scrollSparseMovingLineZeroErr = 10.0
+	scrollMinAnchors              = 12
+	scrollMaxAnchorsPerLine       = 32
+	scrollMinLineAnchors          = 4
+	scrollMaxLagPxCap             = 384
+	scrollCoarseStride            = 3
+	scrollMinZeroImprove          = 20.0
+	scrollMaxMatchErr             = 75.0
+	scrollDirectionMargin         = 15.0
+	scrollMovingLineZeroErr       = 25.0
+	scrollConsensusLagTolPx       = 12
+	scrollLargeJumpZeroErrMin     = 100.0
+	scrollChangedAnchorErrMin     = 45.0
+	scrollLargeJumpChangedFrac    = 0.45
+	scrollGlobalTopCoarseK        = 6
+	scrollPerLineTopCoarseK       = 3
 )
 
 // ScrollVerifyStatus classifies the pixel-level directional verification result for a scroll action.
@@ -314,9 +319,6 @@ func VerifyScrollDirection(before, after image.Image, cx, cy int, expectedConten
 	nLines := len(lineCoords)
 	beforeLines := make([][]rgb8, nLines)
 	afterLines := make([][]rgb8, nLines)
-	lineAnchors := make([][]int, nLines)
-	totalAnchors := 0
-	sampledTotal := 0
 
 	for li, coord := range lineCoords {
 		bl := make([]rgb8, lineLen)
@@ -336,35 +338,32 @@ func VerifyScrollDirection(before, after image.Image, cx, cy int, expectedConten
 		}
 		beforeLines[li] = bl
 		afterLines[li] = al
-		// Reserve 1-pixel neighborhood margin for 3-tap stencil correlation.
-		var rawPos []int
-		for i := 1; i < lineLen-1; i++ {
-			if rgbL1(bl[i], bl[i-1]) > scrollContrastThreshold {
-				rawPos = append(rawPos, i)
-			}
-		}
-		totalAnchors += len(rawPos)
-		// Cap anchors independently per scanline so a busy static sidebar can never starve
-		// a narrow scrollable panel of anchor coverage.
-		if len(rawPos) > scrollMaxAnchorsPerLine {
-			capped := make([]int, 0, scrollMaxAnchorsPerLine)
-			for i := 0; i < scrollMaxAnchorsPerLine; i++ {
-				idx := (i * len(rawPos)) / scrollMaxAnchorsPerLine
-				capped = append(capped, rawPos[idx])
-			}
-			lineAnchors[li] = capped
-		} else {
-			lineAnchors[li] = rawPos
-		}
-		sampledTotal += len(lineAnchors[li])
 	}
 
+	lineAnchors, totalAnchors, sampledTotal := extractScrollAnchors(beforeLines, scrollContrastThreshold)
+	maxMatchErr := scrollMaxMatchErr
+	minZeroImprove := scrollMinZeroImprove
+	directionMargin := scrollDirectionMargin
+	movingLineZeroErr := scrollMovingLineZeroErr
+	sparseMode := false
 	if totalAnchors < scrollMinAnchors {
-		return ScrollVerifyResult{
-			Status:      ScrollInconclusiveLowContrast,
-			Axis:        axis,
-			AnchorCount: totalAnchors,
-			Detail:      fmt.Sprintf("only %d high-contrast anchor points found across %d scanlines (need >= %d)", totalAnchors, nLines, scrollMinAnchors),
+		sparseAnchors, sparseTotal, sparseSampled := extractScrollAnchors(beforeLines, scrollSparseContrastThreshold)
+		if sparseTotal >= scrollMinAnchors {
+			lineAnchors = sparseAnchors
+			totalAnchors = sparseTotal
+			sampledTotal = sparseSampled
+			maxMatchErr = scrollSparseMaxMatchErr
+			minZeroImprove = scrollSparseMinZeroImprove
+			directionMargin = scrollSparseDirectionMargin
+			movingLineZeroErr = scrollSparseMovingLineZeroErr
+			sparseMode = true
+		} else {
+			return ScrollVerifyResult{
+				Status:      ScrollInconclusiveLowContrast,
+				Axis:        axis,
+				AnchorCount: sparseTotal,
+				Detail:      fmt.Sprintf("only %d anchor points found across %d scanlines at contrast threshold %d (need >= %d)", sparseTotal, nLines, scrollSparseContrastThreshold, scrollMinAnchors),
+			}
 		}
 	}
 
@@ -423,7 +422,7 @@ func VerifyScrollDirection(before, after image.Image, cx, cy int, expectedConten
 			if z > maxLineZeroErr {
 				maxLineZeroErr = z
 			}
-			if z >= scrollMovingLineZeroErr {
+			if z >= movingLineZeroErr {
 				movingLines++
 			}
 			if z >= scrollLargeJumpZeroErrMin && lineChangedFrac[li] >= scrollLargeJumpChangedFrac {
@@ -444,7 +443,7 @@ func VerifyScrollDirection(before, after image.Image, cx, cy int, expectedConten
 	globalChangedFrac := float64(globalChangedCnt) / float64(globalZeroCnt)
 
 	// Fast exact exit when every scanline still closely matches at zero lag.
-	if zeroErr < scrollMinZeroImprove && maxLineZeroErr < scrollMovingLineZeroErr {
+	if zeroErr < minZeroImprove && maxLineZeroErr < movingLineZeroErr {
 		return ScrollVerifyResult{
 			Status:      ScrollNoDirectionalShift,
 			Axis:        axis,
@@ -499,7 +498,7 @@ func VerifyScrollDirection(before, after image.Image, cx, cy int, expectedConten
 			}
 			gSum += lSum
 			gCnt += lCnt
-			if lineZeroValid[li] && lineZeroErr[li] >= scrollMovingLineZeroErr && lCnt >= lineMinOverlap[li] {
+			if lineZeroValid[li] && lineZeroErr[li] >= movingLineZeroErr && lCnt >= lineMinOverlap[li] {
 				cand := lagCandidate{lag: lag, err: lSum / float64(lCnt)}
 				if isExp {
 					lineExpCoarse[li] = pushTopCandidate(lineExpCoarse[li], cand, scrollPerLineTopCoarseK)
@@ -597,7 +596,7 @@ func VerifyScrollDirection(before, after image.Image, cx, cy int, expectedConten
 			}
 			gSum += lSum
 			gCnt += lCnt
-			if lineZeroValid[li] && lineZeroErr[li] >= scrollMovingLineZeroErr && lCnt >= lineMinOverlap[li] {
+			if lineZeroValid[li] && lineZeroErr[li] >= movingLineZeroErr && lCnt >= lineMinOverlap[li] {
 				score := lSum / float64(lCnt)
 				if score < lBestErr[li] {
 					lBestErr[li] = score
@@ -642,7 +641,7 @@ func VerifyScrollDirection(before, after image.Image, cx, cy int, expectedConten
 	}
 
 	// 1. Check global directional correlation first.
-	if !math.IsInf(bestErr, 1) && bestErr <= scrollMaxMatchErr && zeroErr-bestErr >= scrollMinZeroImprove {
+	if !math.IsInf(bestErr, 1) && bestErr <= maxMatchErr && zeroErr-bestErr >= minZeroImprove {
 		res.BestLagPx = bestLag
 		res.BestError = bestErr
 		if zeroErr > 0 {
@@ -656,21 +655,25 @@ func VerifyScrollDirection(before, after image.Image, cx, cy int, expectedConten
 		}
 		// Reject ambiguous periodic patterns where expected and opposite lags score nearly identically.
 		if !math.IsInf(bestExpErr, 1) && !math.IsInf(bestOppErr, 1) {
-			if math.Abs(bestExpErr-bestOppErr) < scrollDirectionMargin {
+			if math.Abs(bestExpErr-bestOppErr) < directionMargin {
 				res.Status = ScrollNoDirectionalShift
 				res.BestLagPx = 0
 				res.Detail = fmt.Sprintf("ambiguous %s scroll correlation (exp=%.1f opp=%.1f)", axis, bestExpErr, bestOppErr)
 				return res
 			}
 		}
+		modeTag := ""
+		if sparseMode {
+			modeTag = " sparse"
+		}
 		if bestLag*expectedSign > 0 {
 			res.Status = ScrollVerified
-			res.Detail = fmt.Sprintf("verified %s scroll displacement lag=%+dpx (zeroErr=%.1f bestErr=%.1f)", axis, bestLag, zeroErr, bestErr)
+			res.Detail = fmt.Sprintf("verified%s %s scroll displacement lag=%+dpx (zeroErr=%.1f bestErr=%.1f)", modeTag, axis, bestLag, zeroErr, bestErr)
 			return res
 		}
 		res.Status = ScrollReversed
-		res.Detail = fmt.Sprintf("reversed %s scroll displacement lag=%+dpx (expected sign %+d, bestExpLag=%+dpx zeroErr=%.1f bestErr=%.1f)",
-			axis, bestLag, expectedSign, bestExpLag, zeroErr, bestErr)
+		res.Detail = fmt.Sprintf("reversed%s %s scroll displacement lag=%+dpx (expected sign %+d, bestExpLag=%+dpx zeroErr=%.1f bestErr=%.1f)",
+			modeTag, axis, bestLag, expectedSign, bestExpLag, zeroErr, bestErr)
 		return res
 	}
 
@@ -680,14 +683,14 @@ func VerifyScrollDirection(before, after image.Image, cx, cy int, expectedConten
 	var expErrSum, expZeroSum, oppErrSum, oppZeroSum float64
 	ambigLines := 0
 	for li := 0; li < nLines; li++ {
-		if !lineZeroValid[li] || lineZeroErr[li] < scrollMovingLineZeroErr {
+		if !lineZeroValid[li] || lineZeroErr[li] < movingLineZeroErr {
 			continue
 		}
-		if math.IsInf(lBestErr[li], 1) || lBestErr[li] > scrollMaxMatchErr || lineZeroErr[li]-lBestErr[li] < scrollMinZeroImprove {
+		if math.IsInf(lBestErr[li], 1) || lBestErr[li] > maxMatchErr || lineZeroErr[li]-lBestErr[li] < minZeroImprove {
 			continue
 		}
 		if !math.IsInf(lBestExpErr[li], 1) && !math.IsInf(lBestOppErr[li], 1) &&
-			math.Abs(lBestExpErr[li]-lBestOppErr[li]) < scrollDirectionMargin {
+			math.Abs(lBestExpErr[li]-lBestOppErr[li]) < directionMargin {
 			ambigLines++
 			continue
 		}
@@ -758,4 +761,32 @@ func VerifyScrollDirection(before, after image.Image, cx, cy int, expectedConten
 	res.BestError = zeroErr
 	res.Detail = fmt.Sprintf("no directional %s displacement (zeroErr=%.1f bestNonZeroErr=%.1f)", axis, zeroErr, bestErr)
 	return res
+}
+
+func extractScrollAnchors(beforeLines [][]rgb8, contrastThreshold int) (lineAnchors [][]int, totalAnchors int, sampledTotal int) {
+	lineAnchors = make([][]int, len(beforeLines))
+	for li, bl := range beforeLines {
+		var rawPos []int
+		// Reserve 1-pixel neighborhood margin for 3-tap stencil correlation.
+		for i := 1; i < len(bl)-1; i++ {
+			if rgbL1(bl[i], bl[i-1]) > contrastThreshold {
+				rawPos = append(rawPos, i)
+			}
+		}
+		totalAnchors += len(rawPos)
+		// Cap anchors independently per scanline so a busy static sidebar can never starve
+		// a narrow scrollable panel of anchor coverage.
+		if len(rawPos) > scrollMaxAnchorsPerLine {
+			capped := make([]int, 0, scrollMaxAnchorsPerLine)
+			for i := 0; i < scrollMaxAnchorsPerLine; i++ {
+				idx := (i * len(rawPos)) / scrollMaxAnchorsPerLine
+				capped = append(capped, rawPos[idx])
+			}
+			lineAnchors[li] = capped
+		} else {
+			lineAnchors[li] = rawPos
+		}
+		sampledTotal += len(lineAnchors[li])
+	}
+	return lineAnchors, totalAnchors, sampledTotal
 }

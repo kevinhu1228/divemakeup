@@ -45,8 +45,12 @@ const (
 	// gentle pointer-jitter dead-zone so pointer takeover can NEVER be silently disabled (Codex P0-1).
 	MaxGentleMouseDeadZonePx  = 24.0
 	MaxGentleMouseDeadZoneDur = 250 * time.Millisecond
-	rawEventQueueSize         = 256
-	escUrgentQueueSize        = 16
+	// postAutomationTapDrainGrace bounds how long CSPRNG-authenticated ExpectedSourceTag events
+	// draining from asynchronous OS EventTap runloops (e.g. macOS CGEventTap during ScreenCaptureKit
+	// post-action verification on loaded hosts/VMs) are correlated after SetAutomationActive(false).
+	postAutomationTapDrainGrace = 650 * time.Millisecond
+	rawEventQueueSize           = 256
+	escUrgentQueueSize          = 16
 )
 
 var (
@@ -104,12 +108,13 @@ const (
 )
 
 type rawInputEvent struct {
-	kind      rawInputKind
-	sourceTag uint64
-	isRepeat  bool
-	hasPoint  bool
-	point     domain.Point
-	detail    string
+	kind       rawInputKind
+	sourceTag  uint64
+	isRepeat   bool
+	hasPoint   bool
+	point      domain.Point
+	detail     string
+	observedAt time.Time
 }
 
 type watcherLifecycle uint8
@@ -304,10 +309,11 @@ func (w *Watcher) SetMouseButtonHeldForTest(held bool) {
 }
 
 // SetAutomationActive indicates whether the broker is actively injecting synthetic OS input.
-// When transitioning from active (true) to inactive (false), a bounded 250ms trailing grace window
+// When transitioning from active (true) to inactive (false), a bounded 650ms trailing grace window
 // permits late-arriving OS EventTap callbacks that carry the exact CSPRNG ExpectedSourceTag to drain
-// without self-triggering takeover (real macOS CGEventTap lag is ~35-95ms). Calling SetAutomationActive(false)
-// when already inactive keeps grace disabled; Escape and untagged physical events are NEVER filtered.
+// without self-triggering takeover (real macOS CGEventTap lag under ScreenCaptureKit post-verify load
+// can reach ~300-500ms on Intel/VM hosts). Calling SetAutomationActive(false) when already inactive
+// keeps grace disabled; Escape and untagged physical events are NEVER filtered.
 func (w *Watcher) SetAutomationActive(active bool) {
 	if active {
 		w.automationGraceUntilNano.Store(-1)
@@ -316,7 +322,7 @@ func (w *Watcher) SetAutomationActive(active bool) {
 	}
 	wasActive := w.automationActive.Swap(false)
 	if wasActive {
-		until := w.nowFn().Sub(w.baseTime) + 250*time.Millisecond
+		until := w.nowFn().Sub(w.baseTime) + postAutomationTapDrainGrace
 		if until < 0 {
 			until = 0
 		}
@@ -650,6 +656,9 @@ func (w *Watcher) Start(ctx context.Context, onSignal func(ports.TakeoverSignal)
 		if !w.isCurrentGen(gen) || runCtx.Err() != nil {
 			return
 		}
+		if ev.observedAt.IsZero() {
+			ev.observedAt = w.nowFn()
+		}
 		if ev.kind == rawEscapeDown || ev.kind == rawEscapeUp {
 			select {
 			case escCh <- ev:
@@ -856,7 +865,10 @@ func (w *Watcher) isCurrentGen(gen uint64) bool {
 }
 
 func (w *Watcher) processRawEvent(ev rawInputEvent) (ports.TakeoverSignal, bool) {
-	now := w.nowFn()
+	now := ev.observedAt
+	if now.IsZero() {
+		now = w.nowFn()
+	}
 	switch ev.kind {
 	case rawEscapeUp:
 		w.escMu.Lock()

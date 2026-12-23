@@ -179,6 +179,14 @@ func TestV078MouseButtonHeldTrackingTTLExpiryAndReset(t *testing.T) {
 		t.Fatal("synthetic automation click must not mark physical mouse button held")
 	}
 	w.SetAutomationActive(false)
+	// Late-draining CSPRNG-tagged wheel event within 650ms post-automation grace (e.g. 420ms VM ScreenCaptureKit lag)
+	// MUST NOT self-trigger takeover, while untagged physical wheel ALWAYS triggers immediately.
+	if sig, fired := w.processRawEvent(rawInputEvent{kind: rawMouseWheel, sourceTag: 0xABCD, observedAt: w.nowFn().Add(420 * time.Millisecond)}); fired {
+		t.Fatalf("late CSPRNG-tagged wheel within 650ms drain grace must not self-trigger takeover, got %+v", sig)
+	}
+	if sig, fired := w.processRawEvent(rawInputEvent{kind: rawMouseWheel, sourceTag: 0xABCD, observedAt: w.nowFn().Add(700 * time.Millisecond)}); !fired || sig.Reason != domain.RevokeHumanTakeover {
+		t.Fatalf("tagged wheel after 650ms drain grace expiry must trigger takeover, got fired=%v sig=%+v", fired, sig)
+	}
 
 	// Physical button press -> held=true; release -> held=false.
 	_, _ = w.processRawEvent(rawInputEvent{kind: rawMouseClick, hasPoint: true, point: domain.Point{X: 10, Y: 10}})

@@ -186,6 +186,10 @@ func RunSelfCheck5(ctx context.Context, deps SelfCheckDeps) SelfCheckReport {
 				winRow.Detail = fmt.Sprintf(v0710Label(lang, "selfcheck_window_ok_fmt"), tier)
 			}
 			winRow.Status = SelfCheckOK
+			if win.IsSecureInput {
+				winRow.Detail += " · " + v0711Label(lang, "selfcheck_secure_input_suffix")
+				winRow.Status = SelfCheckWarn
+			}
 		} else if !deps.ExecModeActive {
 			winRow.Status = SelfCheckNeutral
 			winRow.Detail = v0710Label(lang, "selfcheck_window_readonly")
@@ -298,7 +302,29 @@ func selfCheckStatusLabel(lang Language, st SelfCheckStatus) string {
 	}
 }
 
+// SelfCheckExtra wires the 3 opt-in actions inside the 4-in-1 "Check my computer" card.
+// Running "Check my computer" itself still executes ONLY the 5 local zero-network, zero-cost checks.
+type SelfCheckExtra struct {
+	VisionRunning      *ui.Signal[bool]
+	VisionStatus       *ui.Signal[string]
+	VisionTone         *ui.Signal[string] // "ok" | "warn" | "err" | ""
+	CopyStatus         *ui.Signal[string]
+	CopyError          *ui.Signal[bool]
+	PracticeOpen       *ui.Signal[bool]
+	PracticeArmed      *ui.Signal[bool]
+	PracticeStatus     *ui.Signal[string]
+	PracticeGesture    *practiceApprovalArmGesture
+	OnTestVision       func()
+	OnBuildSummary     func() string
+	OnCopySummary      func(summary string) error
+	OnPracticeApproval func()
+}
+
 func renderSelfCheckCard(lang Language, reportSig *ui.Signal[*SelfCheckReport], runningSig *ui.Signal[bool], rad RadiusSpec, compact bool, onRun func()) {
+	renderSelfCheckCardWithActions(nil, lang, reportSig, runningSig, rad, compact, onRun, nil)
+}
+
+func renderSelfCheckCardWithActions(ctx *ui.Context, lang Language, reportSig *ui.Signal[*SelfCheckReport], runningSig *ui.Signal[bool], rad RadiusSpec, compact bool, onRun func(), extra *SelfCheckExtra) {
 	pad := s.Pad(12, 16)
 	rowPad := s.Pad(6, 8)
 	gap := float32(6)
@@ -343,27 +369,265 @@ func renderSelfCheckCard(lang Language, reportSig *ui.Signal[*SelfCheckReport], 
 			if reportSig != nil {
 				rep = reportSig.Get()
 			}
-			if rep == nil || len(rep.Rows) == 0 {
+			if rep != nil && len(rep.Rows) > 0 {
+				for _, row := range rep.Rows {
+					r := row
+					dotCol := selfCheckDotColor(r.Status)
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Padding(rowPad),
+						s.Gap(6),
+						s.Align(s.Center),
+						s.Radius(6),
+						s.Background(tokSurfaceSubtle),
+					).Children(func() {
+						ui.Box().Style(s.Width(7), s.Height(7), s.Radius(999), s.NoShrink(true), s.Background(dotCol))
+						ui.Text(r.Label).Style(s.FontSize(labelSize), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+						ui.Spacer()
+						ui.Text(r.Detail).Style(s.FontSize(detailSize), s.TextColor(tokInkSecondary), s.MaxLines(1))
+						if !compact {
+							ui.Text(selfCheckStatusLabel(lang, r.Status)).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(dotCol), s.NoWrap(true))
+						}
+					})
+				}
+			}
+
+			if extra == nil {
 				return
 			}
-			for _, row := range rep.Rows {
-				r := row
-				dotCol := selfCheckDotColor(r.Status)
-				ui.Row().Style(
-					s.Width(s.Fill),
-					s.Padding(rowPad),
-					s.Gap(6),
-					s.Align(s.Center),
-					s.Radius(6),
-					s.Background(tokSurfaceSubtle),
-				).Children(func() {
-					ui.Box().Style(s.Width(7), s.Height(7), s.Radius(999), s.NoShrink(true), s.Background(dotCol))
-					ui.Text(r.Label).Style(s.FontSize(labelSize), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
-					ui.Spacer()
-					ui.Text(r.Detail).Style(s.FontSize(detailSize), s.TextColor(tokInkSecondary), s.MaxLines(1))
-					if !compact {
-						ui.Text(selfCheckStatusLabel(lang, r.Status)).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(dotCol), s.NoWrap(true))
+			// 3 opt-in actions: Test Vision, Copy Summary, Practice Approval.
+			visionRunning := extra.VisionRunning != nil && extra.VisionRunning.Get()
+			visionLbl := v0715Label(lang, "selfcheck_vision_btn")
+			if visionRunning {
+				visionLbl = v0715Label(lang, "selfcheck_vision_testing")
+			}
+			copyLbl := v0715Label(lang, "selfcheck_copy_summary_btn")
+			practiceLbl := v0715Label(lang, "selfcheck_practice_approval_btn")
+
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6), s.Align(s.Center)).Children(func() {
+				if extra.OnTestVision != nil {
+					ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(3, 9)), s.Radius(rad.Button), s.NoShrink(true)).Label(visionLbl).Disabled(visionRunning).OnClick(func() {
+						if !visionRunning {
+							extra.OnTestVision()
+						}
+					}).Children(func() {
+						ui.Text(visionLbl).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+					})
+				}
+				if extra.OnBuildSummary != nil || extra.OnCopySummary != nil {
+					ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(3, 9)), s.Radius(rad.Button), s.NoShrink(true)).Label(copyLbl).OnClick(func() {
+						summary := ""
+						if extra.OnBuildSummary != nil {
+							summary = extra.OnBuildSummary()
+						} else {
+							summary = FormatSanitizedSelfCheckSummary(SanitizedSupportReport{AppVersion: AppVersion}, rep)
+						}
+						if extra.OnCopySummary != nil {
+							if err := extra.OnCopySummary(summary); err != nil {
+								if extra.CopyError != nil {
+									extra.CopyError.Set(true)
+								}
+								if extra.CopyStatus != nil {
+									extra.CopyStatus.Set(v0715Label(lang, "selfcheck_copy_summary_failed"))
+								}
+								return
+							}
+							if extra.CopyError != nil {
+								extra.CopyError.Set(false)
+							}
+							if extra.CopyStatus != nil {
+								extra.CopyStatus.Set(v0715Label(lang, "selfcheck_copied_summary"))
+							}
+							return
+						}
+						if ctx == nil {
+							if extra.CopyError != nil {
+								extra.CopyError.Set(true)
+							}
+							if extra.CopyStatus != nil {
+								extra.CopyStatus.Set(v0715Label(lang, "selfcheck_copy_summary_failed"))
+							}
+							return
+						}
+						// Strictly write-only ui.Context clipboard API (Gate 2d compliant).
+						ctx.WriteClipboardThen(summary, func(err error) {
+							if err != nil {
+								if extra.CopyError != nil {
+									extra.CopyError.Set(true)
+								}
+								if extra.CopyStatus != nil {
+									extra.CopyStatus.Set(v0715Label(lang, "selfcheck_copy_summary_failed"))
+								}
+								return
+							}
+							if extra.CopyError != nil {
+								extra.CopyError.Set(false)
+							}
+							if extra.CopyStatus != nil {
+								extra.CopyStatus.Set(v0715Label(lang, "selfcheck_copied_summary"))
+							}
+						})
+					}).Children(func() {
+						ui.Text(copyLbl).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+					})
+				}
+				if extra.PracticeOpen != nil || extra.OnPracticeApproval != nil {
+					ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(3, 9)), s.Radius(rad.Button), s.NoShrink(true)).Label(practiceLbl).OnClick(func() {
+						if extra.PracticeStatus != nil {
+							extra.PracticeStatus.Set("")
+						}
+						if extra.PracticeGesture != nil {
+							extra.PracticeGesture.markShown(time.Now())
+						}
+						if extra.PracticeArmed != nil {
+							extra.PracticeArmed.Set(false)
+						}
+						if extra.PracticeOpen != nil {
+							extra.PracticeOpen.Set(true)
+						}
+						if extra.OnPracticeApproval != nil {
+							extra.OnPracticeApproval()
+						}
+						if extra.PracticeArmed != nil {
+							go func() {
+								time.Sleep(defaultPracticeApprovalArmDelay)
+								if ctx != nil {
+									ctx.Post(func() {
+										if extra.PracticeOpen != nil && extra.PracticeOpen.Peek() {
+											extra.PracticeArmed.Set(true)
+										}
+									})
+								}
+							}()
+						}
+					}).Children(func() {
+						ui.Text(practiceLbl).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+					})
+				}
+			})
+
+			// Status line(s) for Vision / Copy Summary / Practice completion.
+			if extra.VisionStatus != nil {
+				if vStatus := strings.TrimSpace(extra.VisionStatus.Get()); vStatus != "" {
+					col := tokInkSecondary
+					if extra.VisionTone != nil {
+						switch extra.VisionTone.Get() {
+						case "ok":
+							col = tokStatusOKFg
+						case "warn":
+							col = tokStatusWarnFg
+						case "err":
+							col = tokStatusDangerFg
+						}
 					}
+					ui.Text(vStatus).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(col))
+				}
+			}
+			if extra.CopyStatus != nil {
+				if cStatus := strings.TrimSpace(extra.CopyStatus.Get()); cStatus != "" {
+					col := tokStatusOKFg
+					if extra.CopyError != nil && extra.CopyError.Get() {
+						col = tokStatusDangerFg
+					}
+					ui.Text(cStatus).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(col))
+				}
+			}
+			if extra.PracticeStatus != nil {
+				if pStatus := strings.TrimSpace(extra.PracticeStatus.Get()); pStatus != "" {
+					ui.Text(pStatus).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(tokStatusOKFg))
+				}
+			}
+
+			// Inline zero-write [PRACTICE] 350ms-armed primary-pointer press-and-release card.
+			if extra.PracticeOpen != nil && extra.PracticeOpen.Get() {
+				armed := extra.PracticeArmed != nil && extra.PracticeArmed.Get()
+				if !armed && extra.PracticeGesture != nil && extra.PracticeGesture.isArmed(time.Now()) {
+					armed = true
+				}
+				confirmLbl := v0715Label(lang, "selfcheck_practice_arming")
+				confirmStyle := styleGhostPillBtn
+				confirmTextCol := tokInkMuted
+				if armed {
+					confirmLbl = v0715Label(lang, "selfcheck_practice_confirm")
+					confirmStyle = stylePrimaryPillBtn
+					confirmTextCol = s.Hex("#FFFFFF")
+				}
+				cancelLbl := copyFor(lang).Cancel
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.Padding(s.Pad(8, 10)),
+					s.Gap(6),
+					s.Radius(rad.Input),
+					s.Background(tokStatusWarnBg),
+					s.BorderWidth(1),
+					s.BorderColor(s.LightDark(s.Hex("#FDE68A"), s.RGBA(245, 158, 11, 0.38))),
+				).Children(func() {
+					ui.Text(v0715Label(lang, "selfcheck_practice_title")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokStatusWarnFg))
+					ui.Text(v0715Label(lang, "selfcheck_practice_desc")).Style(s.FontSize(11.5), s.TextColor(tokInkSecondary))
+					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End), s.Align(s.Center)).Children(func() {
+						ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(3, 10)), s.Radius(rad.Button)).Label(cancelLbl).OnClick(func() {
+							if extra.PracticeGesture != nil {
+								extra.PracticeGesture.cancel()
+							}
+							if extra.PracticeArmed != nil {
+								extra.PracticeArmed.Set(false)
+							}
+							extra.PracticeOpen.Set(false)
+						}).Children(func() {
+							ui.Text(cancelLbl).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+						})
+						// Fresh armed primary-pointer press-and-release ONLY (Enter/Space intentionally blocked).
+						ui.Row().Style(confirmStyle, s.Padding(s.Pad(3, 10)), s.Radius(rad.Button)).Label(confirmLbl).OnKey(func(k ui.KeyEvent) bool {
+							if k.Key == ui.KeyEnter || k.Key == ui.KeySpace {
+								if extra.PracticeGesture != nil {
+									extra.PracticeGesture.cancel()
+								}
+								return true
+							}
+							return false
+						}).OnKeyUp(func(k ui.KeyEvent) bool {
+							if k.Key == ui.KeyEnter || k.Key == ui.KeySpace {
+								if extra.PracticeGesture != nil {
+									extra.PracticeGesture.cancel()
+								}
+								return true
+							}
+							return false
+						}).OnFocus(func(focused bool) {
+							if !focused && extra.PracticeGesture != nil {
+								extra.PracticeGesture.cancel()
+							}
+						}).OnPointer(func(ev ui.PointerEvent) {
+							if extra.PracticeGesture == nil {
+								return
+							}
+							now := time.Now()
+							switch ev.Kind {
+							case ui.PointerPress:
+								if ev.Button == 0 {
+									extra.PracticeGesture.pressPrimary(now)
+								} else {
+									extra.PracticeGesture.cancel()
+								}
+							case ui.PointerRelease:
+								if ev.Button == 0 && extra.PracticeGesture.releasePrimary(now) && extra.PracticeGesture.consumeConfirmed(now) {
+									if extra.PracticeArmed != nil {
+										extra.PracticeArmed.Set(false)
+									}
+									extra.PracticeOpen.Set(false)
+									if extra.PracticeStatus != nil {
+										extra.PracticeStatus.Set(v0715Label(lang, "selfcheck_practice_done"))
+									}
+								} else {
+									extra.PracticeGesture.cancel()
+								}
+							case ui.PointerCancel:
+								extra.PracticeGesture.cancel()
+							}
+						}).Children(func() {
+							ui.Text(confirmLbl).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(confirmTextCol), s.NoWrap(true))
+						})
+					})
 				})
 			}
 		})

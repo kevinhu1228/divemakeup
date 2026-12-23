@@ -485,6 +485,14 @@ type ExecTaskStatusPayload struct {
 	UpdatedAtUnixMs  int64  `json:"updated_at_unix_ms,omitempty"`
 }
 
+// UndoActionResponse reports the sanitized result of a single LIFO ActionJournal undo request.
+type UndoActionResponse struct {
+	Status        string `json:"status"` // "undone" | "empty" | "irreversible" | "epoch_mismatch" | "failed"
+	UndoneKind    string `json:"undone_kind,omitempty"`
+	UndoneSummary string `json:"undone_summary,omitempty"`
+	Detail        string `json:"detail,omitempty"`
+}
+
 // UserIntentRequest is accepted ONLY by cmd/dive-launcher's local control server from RoleUI.
 type UserIntentRequest struct {
 	Action              string   `json:"action"` // "status" | "enable_execution" | "disable_execution" | "emergency_stop" | "set_approval_tier" | "set_window_lock" | "open_os_execution_settings" | "local_llm_status" | "local_llm_download" | "local_llm_cancel" | "local_llm_start" | "local_llm_stop" | "local_stt_download" | "local_stt_cancel_download" | "local_stt_start" | "local_stt_stop" | "reveal_app_in_finder" | "run_exec_task" | "exec_task_status" | "cancel_exec_task"
@@ -525,6 +533,7 @@ type UserIntentResponse struct {
 	LocalLLM          *LocalLLMStatusPayload `json:"local_llm,omitempty"`
 	LocalSTT          *LocalSTTStatusPayload `json:"local_stt,omitempty"`
 	ExecTask          *ExecTaskStatusPayload `json:"exec_task,omitempty"`
+	UndoResult        *UndoActionResponse    `json:"undo_result,omitempty"`
 }
 
 // CLIBridgeRequest carries one bounded read-only CLI subscription bridge command (v0.7.0).

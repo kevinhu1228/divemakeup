@@ -129,6 +129,14 @@ type ExecTaskStatus struct {
 	UpdatedAtUnixMs  int64
 }
 
+// UndoResult reports the sanitized outcome of a user-initiated LIFO undo action.
+type UndoResult struct {
+	Status        string // "undone" | "empty" | "irreversible" | "epoch_mismatch" | "failed"
+	UndoneKind    string
+	UndoneSummary string
+	Detail        string
+}
+
 // LauncherState is the sanitized mode status returned by dive-launcher's local control socket.
 type LauncherState struct {
 	Mode              string
@@ -145,6 +153,7 @@ type LauncherState struct {
 	LocalLLM          *LocalLLMStatus
 	LocalSTT          *LocalSTTStatus
 	ExecTask          *ExecTaskStatus
+	UndoResult        *UndoResult
 }
 
 // ActionVisualFeedback is the sanitized, zero-secret action visual state mirrored from
@@ -519,6 +528,42 @@ func (lc *LauncherClient) CancelExecTask(ctx context.Context, jobID string) (Exe
 	return ExecTaskStatus{State: "cancelled"}, nil
 }
 
+// UndoLastAction requests a deterministic LIFO rollback of the most recent reversible desktop action
+// strictly via dive-launcher -> SafetyBroker (MsgUserIntent -> MsgUndoLastAction).
+func (lc *LauncherClient) UndoLastAction(ctx context.Context) (UndoResult, error) {
+	st, err := lc.sendIntent(ctx, ipc.UserIntentRequest{
+		Action: "undo_last_action",
+	})
+	if err != nil {
+		return UndoResult{}, err
+	}
+	if st.UndoResult != nil {
+		return *st.UndoResult, nil
+	}
+	return UndoResult{Status: "empty"}, nil
+}
+
+// ResetMacOSTCCPermission asks dive-launcher to reset a single macOS TCC category ("accessibility"
+// or "screen_recording") for Dive Makeup without resetting other granted permissions.
+func (lc *LauncherClient) ResetMacOSTCCPermission(ctx context.Context, target string) error {
+	trimmed := strings.ToLower(strings.TrimSpace(target))
+	if trimmed != "accessibility" && trimmed != "screen_recording" {
+		return errors.New("uiclient: unsupported TCC permission reset target")
+	}
+	_, err := lc.sendIntent(ctx, ipc.UserIntentRequest{
+		Action: "reset_macos_tcc_permission",
+		Target: trimmed,
+	})
+	return err
+}
+
+// PracticeApproval asks dive-launcher to run a zero-write approval rehearsal prompt.
+func (lc *LauncherClient) PracticeApproval(ctx context.Context) (LauncherState, error) {
+	return lc.sendIntent(ctx, ipc.UserIntentRequest{
+		Action: "practice_approval",
+	})
+}
+
 func (lc *LauncherClient) activeClient() (*ipc.Client, error) {
 	lc.mu.Lock()
 	defer lc.mu.Unlock()
@@ -739,6 +784,14 @@ func (lc *LauncherClient) sendIntent(ctx context.Context, req ipc.UserIntentRequ
 			UpdatedAtUnixMs:  resp.ExecTask.UpdatedAtUnixMs,
 		}
 	}
+	if resp.UndoResult != nil {
+		out.UndoResult = &UndoResult{
+			Status:        sanitizeVisualText(resp.UndoResult.Status, 32),
+			UndoneKind:    sanitizeVisualText(resp.UndoResult.UndoneKind, 32),
+			UndoneSummary: sanitizeVisualText(resp.UndoResult.UndoneSummary, 160),
+			Detail:        sanitizeVisualText(resp.UndoResult.Detail, 240),
+		}
+	}
 	return out, nil
 }
 
@@ -859,7 +912,7 @@ func isValidActionVisualPhase(phase string) bool {
 
 func isValidActionVisualKind(kind string) bool {
 	switch kind {
-	case "", "click", "double_click", "right_click", "drag", "scroll", "hotkey", "type", "focus_window":
+	case "", "move", "click", "double_click", "right_click", "drag", "scroll", "hotkey", "type", "focus_window", "open_url", "open_app":
 		return true
 	default:
 		return false

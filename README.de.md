@@ -49,7 +49,7 @@
 
 Wenn Sie den Live-Bildschirm-Annotations- und Sprach-Workflow von **OpenAI Skydive** schätzen, aber **Windows 10/11- &amp; Linux-Unterstützung**, **macOS 14+-Kompatibilität**, **Quellcode-Prüfbarkeit** oder **BYOK (eigene API-Keys) &amp; lokale 0-€-Modelle** benötigen, wurde **Dive Makeup** sauber von Grund auf genau dafür entwickelt:
 
-| Kriterium | OpenAI Skydive (Proprietär) | Dive Makeup v0.7.14 (Open-Source-Alternative) |
+| Kriterium | OpenAI Skydive (Proprietär) | Dive Makeup v0.7.15 (Open-Source-Alternative) |
 | :--- | :--- | :--- |
 | **Betriebssysteme** | Zum Start nur macOS 26+ | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **Lizenz &amp; Laufzeit** | Geschlossener Client in ChatGPT | **100 % Clean-Room Apache-2.0** (OSI-zertifiziertes Open Source), reines Go + MyGo `v1.0.0-beta.14` Native GPU (~30 MB RAM, kein Electron/WebView) |
@@ -62,7 +62,7 @@ Wenn Sie den Live-Bildschirm-Annotations- und Sprach-Workflow von **OpenAI Skydi
 
 ## Produkt-Screenshots
 
-Alle folgenden Screenshots stammen direkt von Dive Makeup `v0.7.14` nativ auf macOS (2× Retina CoreText) und Windows 11 24H2 (Direct3D 11).
+Alle folgenden Screenshots stammen direkt von Dive Makeup `v0.7.15` nativ auf macOS (2× Retina CoreText) und Windows 11 24H2 (Direct3D 11).
 
 <table>
   <tr>
@@ -404,9 +404,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.7.14 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.14 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.14 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.15 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.15 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.15 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -463,7 +463,8 @@ Details zur echten Desktop-Verifikation finden Sie in **[`qa/README.md`](qa/READ
 | **`v0.7.11`** | Veröffentlicht | **Spracheingabe &amp; Echtzeit-Wiederverbindung** (hybrides Tap `&lt;300ms`/Hold `&gt;=300ms`, blaues `[🎤]` im Leerlauf, 3-Stufen-Feedback, stille WebSocket-Freigabe &amp; Auto-Reconnect, Entwurfssync, Bailian/Qwen-Fallback &amp; `IssueCaptureTransientBusy`) &amp; **Browser-/macOS-Zuverlässigkeit (`#18`)** (HTTP+CLI-Bridge-Alias-Normalisierung &amp; atomare Mikro-Batches, nicht-blockierendes `ErrObservationChanged`-Retry, Stage Manager-Filter + `"desktop"`-Start + `Bounds`-Settle, Lockdown Mode `AXFrontmost` &amp; `LDMGlobalEnabled`, `220ms` Klick-Nachprüfung) |
 | **`v0.7.12`** | Veröffentlicht | **3-stufiges browsergezieltes `open_url`-Routing** (explizites `Action.App`, Vordergrundbrowser-Vererbung `1 A` + `LastOpenedBrowser`, verankerte 0-Token-Verbundbefehle), **`windowLock`-URL-Sperre &amp; vertrauenswürdiger Browserstart** (keine rohen Anführungszeichen, macOS `-b &lt;BundleID&gt;`, Windows `HKLM`/Systempfade, Linux asynchron), **lokalisierungsunabhängiges macOS-`proc_pidpath`**, **adaptiver HTTP-`413`-Retry** &amp; **native `node24`-Workflows + Gate 0** |
 | **`v0.7.13`** | Veröffentlicht | **Erststart `KI Auto` &amp; `aiNotConnected()`**, **UI-Feinschliff** (Pflicht-Label, `ShowMorePlannerPresets`, 2-Spalten-Replay, Sprach-Dropdown-Fix), **fail-closed-Config &amp; SQLite `secure_delete`**, **`llama.cpp` Lite (Symlinks/SONAME/`Range`/Speicher/120s)**, **`Fallback.MaxRetries` &amp; `webTaint`** &amp; **40-Zeichen-SHA-gepinnte `node24`-CI** |
-| **`v0.7.14`** | **Veröffentlicht (Aktuell)** | **Linux Wayland Fraktionale Skalierung (`1.25x`/`1.5x`/`1.75x`) &amp; `zxdg_output_manager_v1` (`#23`)**, **KDE / Portal `"Entire Workspace"` Union-Stream &amp; `CompositeMemberCSV`-Autorisierung**, **Fail-Closed-Skalierungs-Fallback** &amp; **warteschlangenfreie macOS-`arm64`-Notarisierung** |
+| **`v0.7.14`** | Veröffentlicht | **Linux Wayland Fraktionale Skalierung (`1.25x`/`1.5x`/`1.75x`) &amp; `zxdg_output_manager_v1` (`#23`)**, **KDE / Portal `"Entire Workspace"` Union-Stream &amp; `CompositeMemberCSV`-Autorisierung**, **Fail-Closed-Skalierungs-Fallback** &amp; **warteschlangenfreie macOS-`arm64`-Notarisierung** |
+| **`v0.7.15`** | **Veröffentlicht (Aktuell)** | **Zero-LLM-Web-App-URL-Routing &amp; Hybrid-Fallback** (`open Gmail`, `YouTube`, `GitHub`, `Notion`, `Figma` + `[open_app_not_found]`-Planner-Recovery), **7 Datenschutz-Pausengründe &amp; präzise Anbieter-Labels** (`gemini-3.5-flash-lite` + Live/Realtime-HTTP-Remap), **4-in-1-Selbstdiagnose** (`Test Vision`, `Copy Summary`, `Practice Approval` + macOS-TCC-Reset), **Mikrofonauswahl + 6s-Test + RAM-Sprach-Retry + `SegmentCoalescer`**, **8-Sprachen-LIFO-`Undo`**, **2-Stufen-Hover + `Click it`**, **Passwortfeld- &amp; Verb-Hard-Floor** &amp; **semantischer `PostVerifier` + Win11-`SM_SWAPBUTTON`/`EcoQoS`/MPO-Härtung** |
 | **`v0.8` – `v0.9`** | Geplant | Aufgabenbezogener verschlüsselter Kontextspeicher, **`Dive Runtime`** Headless-Go-SDK für KI-Harnesses &amp; **`Dive Benchmark`** reproduzierbare öffentliche Evaluation |
 | **`v1.0`** | Geplant | Plattformübergreifende Zertifizierung, externes Sicherheitsaudit &amp; vollständige Store-/Paketmanager-Verteilung |
 
@@ -477,7 +478,7 @@ Dive Makeup ist eine **100 % Clean-Room**-Implementierung unter der **Apache Lic
 - [Datenschutzerklärung (`dive.makeup/privacy`)](https://dive.makeup/privacy)
 - [Support-Center (`dive.makeup/support`)](https://dive.makeup/support)
 - [Glacier Ceramic &amp; Liquid Glass Design-Spezifikation](docs/DESIGN.md)
-- [Produkt-Roadmap (`v0.7.14` – `v1.0`)](docs/ROADMAP.md)
+- [Produkt-Roadmap (`v0.7.15` – `v1.0`)](docs/ROADMAP.md)
 - [ADR-0001: Architektur-Baseline](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: M1 Read-Only-Grenzen](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: M1.5 Kontrollierte Ausführung &amp; SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

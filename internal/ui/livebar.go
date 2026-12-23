@@ -245,6 +245,8 @@ type LiveBarState struct {
 	ConsentPending           *ui.Signal[bool]
 	AIConsentPending         *ui.Signal[*[]ThirdPartyAIProviderInfo]
 	ExecStatusHint           *ui.Signal[string]
+	HasRetryableVoice        *ui.Signal[bool]
+	OnRetryLastVoice         func()
 	TranscriptText           *ui.Signal[string]
 	ActiveSkill              *ui.Signal[*SkillRunStatus]
 	OnSkillNextStep          func()
@@ -358,6 +360,7 @@ func NewLiveBarStateWithLang(langSig *ui.Signal[Language], initialEpoch uint64) 
 		ConsentPending:    ui.NewSignal(false),
 		AIConsentPending:  ui.NewSignal[*[]ThirdPartyAIProviderInfo](nil),
 		ExecStatusHint:    ui.NewSignal(""),
+		HasRetryableVoice: ui.NewSignal(false),
 		TranscriptText:    ui.NewSignal(""),
 		ActiveSkill:       ui.NewSignal[*SkillRunStatus](nil),
 	}
@@ -1819,14 +1822,31 @@ func RenderLiveBar(state *LiveBarState) {
 			if state.hasExecPermNeeded() {
 				return
 			}
-			if hint := strings.TrimSpace(state.ExecStatusHint.Get()); hint != "" {
+			retryVoice := state.HasRetryableVoice != nil && state.HasRetryableVoice.Get()
+			if hint := strings.TrimSpace(state.ExecStatusHint.Get()); hint != "" || retryVoice {
 				ui.Row().Style(liveBarSubtitlePill).Material(glacierGlassMaterial(false)).Children(func() {
-					ui.Text(hint).Style(s.FontSize(CaptionFontSize), s.TextColor(tokStatusWarnFg), s.Grow(1), s.MaxLines(2))
-					ui.Box().Style(s.Width(22), s.Height(22), s.Radius(11), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).Label(c.Cancel).OnClick(func() {
-						state.ExecStatusHint.Set("")
-					}).Children(func() {
-						ui.Icon(iconX).Style(s.Width(12), s.Height(12), s.TextColor(tokInkMuted))
-					})
+					if hint != "" {
+						ui.Text(hint).Style(s.FontSize(CaptionFontSize), s.TextColor(tokStatusWarnFg), s.Grow(1), s.MaxLines(2))
+					} else {
+						ui.Spacer()
+					}
+					if retryVoice {
+						retryLbl := v0715Label(state.Lang.Get(), "voice_retry_last_btn")
+						ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(3, 9)), s.NoShrink(true)).Label(retryLbl).OnClick(func() {
+							if state.OnRetryLastVoice != nil {
+								state.OnRetryLastVoice()
+							}
+						}).Children(func() {
+							ui.Text(retryLbl).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(tokAccentInk), s.NoWrap(true))
+						})
+					}
+					if hint != "" {
+						ui.Box().Style(s.Width(22), s.Height(22), s.Radius(11), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).Label(c.Cancel).OnClick(func() {
+							state.ExecStatusHint.Set("")
+						}).Children(func() {
+							ui.Icon(iconX).Style(s.Width(12), s.Height(12), s.TextColor(tokInkMuted))
+						})
+					}
 				})
 			}
 		})

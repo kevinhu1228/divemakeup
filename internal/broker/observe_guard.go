@@ -17,6 +17,7 @@ import (
 
 	"github.com/web-casa/divemakeup/internal/domain"
 	"github.com/web-casa/divemakeup/internal/ipc"
+	"github.com/web-casa/divemakeup/internal/platform/observe"
 	"github.com/web-casa/divemakeup/internal/privacy"
 	"github.com/web-casa/divemakeup/internal/telemetry"
 )
@@ -373,4 +374,100 @@ func downscaleImageNearest(src image.Image, maxEdge int) image.Image {
 		}
 	}
 	return dst
+}
+
+// VerifiedTarget captures broker-verified control metadata derived from read-only AX/UIA
+// snapshots for the active target window immediately before floor classification.
+type VerifiedTarget struct {
+	TargetControlSensitive bool
+	UnderCursorLabel       string
+}
+
+func resolveVerifiedTargetFromElements(act domain.Action, elements []observe.UIElement) VerifiedTarget {
+	var out VerifiedTarget
+	if len(elements) == 0 {
+		return out
+	}
+	switch act.Kind {
+	case domain.ActionText:
+		anyFocused := false
+		anyPasswordControl := false
+		for _, el := range elements {
+			isPwd := el.Sensitive && IsPasswordElementRoleOrClass(el.Role)
+			if isPwd {
+				anyPasswordControl = true
+			}
+			if el.Focused {
+				anyFocused = true
+				if el.Sensitive || IsPasswordElementRoleOrClass(el.Role) {
+					out.TargetControlSensitive = true
+					break
+				}
+			}
+		}
+		// Fail closed when the OS UI toolkit could not report child focus (e.g. XAML/custom dialog)
+		// and a visible password field exists inside the active target window.
+		if !anyFocused && anyPasswordControl {
+			out.TargetControlSensitive = true
+		}
+	case domain.ActionClick, domain.ActionDoubleClick:
+		if !act.TargetPoint.Valid() {
+			return out
+		}
+		var (
+			hasBest      bool
+			bestArea     float64
+			bestSens     bool
+			hasBestNamed bool
+			bestNameArea float64
+			bestName     string
+		)
+		for _, el := range elements {
+			if !el.Bounds.Valid() || !el.Bounds.Contains(act.TargetPoint) {
+				continue
+			}
+			area := el.Bounds.Width * el.Bounds.Height
+			if !hasBest || area < bestArea {
+				hasBest = true
+				bestArea = area
+				bestSens = el.Sensitive || IsPasswordElementRoleOrClass(el.Role)
+			}
+			if name := strings.TrimSpace(el.Name); name != "" {
+				if !hasBestNamed || area < bestNameArea {
+					hasBestNamed = true
+					bestNameArea = area
+					bestName = name
+				}
+			}
+		}
+		out.TargetControlSensitive = bestSens
+		if hasBestNamed {
+			out.UnderCursorLabel = bestName
+		}
+	}
+	return out
+}
+
+func (b *SafetyBroker) inspectVerifiedTarget(ctx context.Context, act domain.Action, targetWin domain.WindowIdentity) VerifiedTarget {
+	if targetWin.PID <= 0 {
+		return VerifiedTarget{}
+	}
+	if act.Kind != domain.ActionText && act.Kind != domain.ActionClick && act.Kind != domain.ActionDoubleClick {
+		return VerifiedTarget{}
+	}
+	var (
+		snap observe.AXSnapshot
+		err  error
+	)
+	axCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	if b.axSnapshotFn != nil {
+		snap, err = b.axSnapshotFn(axCtx, targetWin.PID)
+	} else {
+		snap, err = observe.SnapshotUIElements(axCtx, b.axRunner, targetWin.PID)
+	}
+	if err != nil {
+		return VerifiedTarget{}
+	}
+	return resolveVerifiedTargetFromElements(act, snap.Elements)
 }

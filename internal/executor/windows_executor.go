@@ -48,6 +48,7 @@ const (
 	keyEventfKeyUp       uint32 = 0x0002
 	keyEventfUnicode     uint32 = 0x0004
 
+	smSwapButton      uintptr = 23
 	smXVirtualScreen  uintptr = 76
 	smYVirtualScreen  uintptr = 77
 	smCXVirtualScreen uintptr = 78
@@ -88,6 +89,7 @@ var (
 	procIsWindow                   = modUser32.NewProc("IsWindow")
 	procGetWindowThreadProcessId   = modUser32.NewProc("GetWindowThreadProcessId")
 	procGetTickCount               = modKernel32.NewProc("GetTickCount")
+	procSetProcessInformation      = modKernel32.NewProc("SetProcessInformation")
 	procSetForegroundWindow        = modUser32.NewProc("SetForegroundWindow")
 	procGetForegroundWindow        = modUser32.NewProc("GetForegroundWindow")
 	procBringWindowToTop           = modUser32.NewProc("BringWindowToTop")
@@ -112,6 +114,7 @@ var (
 	procGlobalSize                 = modKernel32.NewProc("GlobalSize")
 	procShellExecuteW              = modShell32.NewProc("ShellExecuteW")
 	winDpiInitOnce                 sync.Once
+	winQoSInitOnce                 sync.Once
 )
 
 // winMouseInput matches Win32 MOUSEINPUT on 64-bit Windows (windows/amd64 & windows/arm64).
@@ -173,11 +176,99 @@ func initWindowsDPIAwareness() {
 }
 
 type windowsExecutor struct {
-	opts Options
+	opts       Options
+	heldMu     sync.Mutex
+	heldUpFlag map[string]uint32
+}
+
+func canonicalWinButtonKey(mouseButton string, kind domain.ActionKind) string {
+	btn := strings.ToLower(strings.TrimSpace(mouseButton))
+	if kind == domain.ActionRightClick {
+		return "right"
+	}
+	if btn == "right" || btn == "middle" {
+		return btn
+	}
+	return "left"
+}
+
+func (e *windowsExecutor) recordHeldButtonUpFlag(key string, upFlag uint32) {
+	e.heldMu.Lock()
+	if e.heldUpFlag == nil {
+		e.heldUpFlag = make(map[string]uint32, 3)
+	}
+	e.heldUpFlag[key] = upFlag
+	e.heldMu.Unlock()
+}
+
+func (e *windowsExecutor) consumeHeldButtonUpFlag(button string) (uint32, bool) {
+	key := canonicalWinButtonKey(button, domain.ActionClick)
+	e.heldMu.Lock()
+	defer e.heldMu.Unlock()
+	if len(e.heldUpFlag) == 0 {
+		return 0, false
+	}
+	up, ok := e.heldUpFlag[key]
+	if ok {
+		delete(e.heldUpFlag, key)
+	}
+	return up, ok
+}
+
+type winProcessPowerThrottlingState struct {
+	_           structs.HostLayout
+	Version     uint32
+	ControlMask uint32
+	StateMask   uint32
+}
+
+func initWindowsQoS() {
+	winQoSInitOnce.Do(func() {
+		if procSetProcessInformation.Find() != nil {
+			return
+		}
+		const (
+			processPowerThrottling               uintptr = 4
+			processPowerThrottlingCurrentVersion uint32  = 1
+			processPowerThrottlingExecutionSpeed uint32  = 0x1
+			processPowerThrottlingIgnoreTimerRes uint32  = 0x4
+		)
+		state := winProcessPowerThrottlingState{
+			Version:     processPowerThrottlingCurrentVersion,
+			ControlMask: processPowerThrottlingExecutionSpeed | processPowerThrottlingIgnoreTimerRes,
+			StateMask:   0,
+		}
+		hProc := windows.CurrentProcess()
+		r, _, _ := procSetProcessInformation.Call(
+			uintptr(hProc),
+			processPowerThrottling,
+			uintptr(unsafe.Pointer(&state)),
+			unsafe.Sizeof(state),
+		)
+		if r == 0 {
+			// Fallback for older Windows 10 builds that predate IGNORE_TIMER_RESOLUTION.
+			state.ControlMask = processPowerThrottlingExecutionSpeed
+			_, _, _ = procSetProcessInformation.Call(
+				uintptr(hProc),
+				processPowerThrottling,
+				uintptr(unsafe.Pointer(&state)),
+				unsafe.Sizeof(state),
+			)
+		}
+	})
+}
+
+func isWindowsMouseButtonsSwapped() bool {
+	if procGetSystemMetrics.Find() != nil {
+		return false
+	}
+	r, _, _ := procGetSystemMetrics.Call(smSwapButton)
+	return r != 0
 }
 
 func newNativeExecutor(opts Options) broker.Executor {
 	initWindowsDPIAwareness()
+	initWindowsQoS()
 	return &windowsExecutor{opts: opts}
 }
 
@@ -517,7 +608,7 @@ func resolveWindowsAppPath(cleanApp string) (string, error) {
 			return resolved, nil
 		}
 	}
-	return "", fmt.Errorf("windows open_app: application %q not found in App Paths or PATH", cleanApp)
+	return "", fmt.Errorf("windows open_app: application %q not found in App Paths or PATH [open_app_not_found]", cleanApp)
 }
 
 func (e *windowsExecutor) Execute(ctx context.Context, act domain.Action) (domain.Outcome, error) {
@@ -530,6 +621,7 @@ func (e *windowsExecutor) ExecuteWithProgress(ctx context.Context, act domain.Ac
 		return domain.OutcomeNotStarted, broker.ExecProgress{}, err
 	}
 	initWindowsDPIAwareness()
+	initWindowsQoS()
 	if err := checkWindowsProtectedBandOrDesktop(); err != nil {
 		return domain.OutcomeFailed, broker.ExecProgress{}, err
 	}
@@ -612,10 +704,8 @@ func (e *windowsExecutor) ExecuteWithProgress(ctx context.Context, act domain.Ac
 		if err := e.moveTo(ctx, act.TargetPoint, act.Speed); err != nil {
 			return domain.OutcomeFailed, broker.ExecProgress{}, err
 		}
-		downFlag, upFlag := winMouseFlags(act.MouseButton)
-		if act.Kind == domain.ActionRightClick {
-			downFlag, upFlag = mouseEventfRightDown, mouseEventfRightUp
-		}
+		downFlagU, upFlagU := resolveWinMouseFlags(act.MouseButton, act.Kind, isWindowsMouseButtonsSwapped())
+		downFlag, upFlag := uint32(downFlagU), uint32(upFlagU)
 		clicks := 1
 		var clickTimes [4]uint32
 		useExplicitTimes := false
@@ -637,6 +727,7 @@ func (e *windowsExecutor) ExecuteWithProgress(ctx context.Context, act domain.Ac
 				return domain.OutcomeFailed, broker.ExecProgress{}, err
 			}
 			if act.Hold && i == clicks-1 {
+				e.recordHeldButtonUpFlag(canonicalWinButtonKey(act.MouseButton, act.Kind), upFlag)
 				return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 			}
 			if err := e.sendInputs([]winInput{makeMouseInputTimed(0, 0, 0, upFlag, upTime, extra)}); err != nil {
@@ -651,18 +742,20 @@ func (e *windowsExecutor) ExecuteWithProgress(ctx context.Context, act domain.Ac
 		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionDrag:
+		dragDownU, dragUpU := resolveWinMouseFlags(act.MouseButton, domain.ActionDrag, isWindowsMouseButtonsSwapped())
+		dragDown, dragUp := uint32(dragDownU), uint32(dragUpU)
 		if err := e.moveTo(ctx, act.TargetPoint, act.Speed); err != nil {
 			return domain.OutcomeFailed, broker.ExecProgress{}, err
 		}
-		if err := e.sendInputs([]winInput{makeMouseInput(0, 0, 0, mouseEventfLeftDown, extra)}); err != nil {
+		if err := e.sendInputs([]winInput{makeMouseInput(0, 0, 0, dragDown, extra)}); err != nil {
 			return domain.OutcomeFailed, broker.ExecProgress{}, err
 		}
 		if err := e.moveTo(ctx, act.EndPoint, act.Speed); err != nil {
-			_ = e.sendInputs([]winInput{makeMouseInput(0, 0, 0, mouseEventfLeftUp, extra)})
+			_ = e.sendInputs([]winInput{makeMouseInput(0, 0, 0, dragUp, extra)})
 			return domain.OutcomeUnknown, broker.ExecProgress{}, err
 		}
 		if !act.Hold {
-			if err := e.sendInputs([]winInput{makeMouseInput(0, 0, 0, mouseEventfLeftUp, extra)}); err != nil {
+			if err := e.sendInputs([]winInput{makeMouseInput(0, 0, 0, dragUp, extra)}); err != nil {
 				return domain.OutcomeUnknown, broker.ExecProgress{}, err
 			}
 		}
@@ -934,21 +1027,41 @@ func (e *windowsExecutor) ReleaseKey(key string) error {
 }
 
 func (e *windowsExecutor) ReleaseButton(button string) error {
-	_, upFlag := winMouseFlags(button)
+	var upFlag uint32
+	if heldUp, ok := e.consumeHeldButtonUpFlag(button); ok {
+		upFlag = heldUp
+	} else {
+		_, resolvedUp := resolveWinMouseFlags(button, domain.ActionClick, isWindowsMouseButtonsSwapped())
+		upFlag = uint32(resolvedUp)
+	}
 	e.setAutomation(true)
 	defer e.setAutomation(false)
 	return e.sendInputs([]winInput{makeMouseInput(0, 0, 0, upFlag, uintptr(e.opts.SourceTag))})
 }
 
-func winMouseFlags(name string) (down, up uint32) {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "right":
-		return mouseEventfRightDown, mouseEventfRightUp
-	case "middle":
-		return mouseEventfMiddleDown, mouseEventfMiddleUp
-	default:
-		return mouseEventfLeftDown, mouseEventfLeftUp
+func resolveWinMouseFlags(mouseButton string, kind domain.ActionKind, swapped bool) (down, up uintptr) {
+	btn := strings.ToLower(strings.TrimSpace(mouseButton))
+	if kind == domain.ActionRightClick {
+		btn = "right"
 	}
+	if btn == "middle" {
+		return uintptr(mouseEventfMiddleDown), uintptr(mouseEventfMiddleUp)
+	}
+	if btn == "right" {
+		if swapped {
+			return uintptr(mouseEventfLeftDown), uintptr(mouseEventfLeftUp)
+		}
+		return uintptr(mouseEventfRightDown), uintptr(mouseEventfRightUp)
+	}
+	if swapped {
+		return uintptr(mouseEventfRightDown), uintptr(mouseEventfRightUp)
+	}
+	return uintptr(mouseEventfLeftDown), uintptr(mouseEventfLeftUp)
+}
+
+func winMouseFlags(name string) (down, up uint32) {
+	d, u := resolveWinMouseFlags(name, domain.ActionClick, false)
+	return uint32(d), uint32(u)
 }
 
 var winKeyMap = map[string]struct {

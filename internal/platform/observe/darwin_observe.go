@@ -725,7 +725,7 @@ func (b *darwinBackend) CaptureDisplays(
 		return nil, err
 	}
 	if lockState := b.syms.sessionLockState(); lockState.BlocksCapture() {
-		return nil, privacy.ErrCaptureBlockedSensitive
+		return nil, privacy.NewSensitiveBlockError(privacy.CategorySystemAuthAndLock, "system_auth_or_lock_matched")
 	}
 
 	secureInput := b.syms.isSecureEventInputEnabled()

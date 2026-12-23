@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"runtime"
 	"slices"
 	"sort"
 	"sync"
@@ -663,7 +664,9 @@ func OverlayWindowOptions(displayID string, bounds mygo.Rectangle, store *Overla
 	if h <= 0 {
 		h = 720
 	}
-	pos := &mygo.Point{X: bounds.X, Y: bounds.Y}
+	adj := adjustOverlayBoundsForOS(runtime.GOOS, mygo.Rectangle{X: bounds.X, Y: bounds.Y, Width: w, Height: h})
+	w, h = adj.Width, adj.Height
+	pos := &mygo.Point{X: adj.X, Y: adj.Y}
 	return mygo.WindowOptions{
 		Title:             "Dive Makeup Overlay " + displayID,
 		Width:             w,

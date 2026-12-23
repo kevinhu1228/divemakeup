@@ -308,3 +308,107 @@ var localizedIssueTexts = map[string]map[IssueCode]localizedIssueCopy{
 		IssueCustomHTTPTextOnly:            {"Les modèles HTTP personnalisés n'acceptent que texte et capture", "Ce point de terminaison n'accepte pas l'audio brut. Posez votre question par écrit ou passez à un fournisseur vocal en temps réel."},
 	},
 }
+
+var localizedSensitiveSubReasons = map[string]map[string]string{
+	"zh": {
+		"secure_input_active":             "系统全局「安全键盘输入 (Secure Input)」正被占用（常见于 Terminal/iTerm2 勾选了安全键盘输入，或后台密码框/密码填充弹窗未关闭）。关闭对应安全输入后再点继续。",
+		"terminal_protected":              "当前前台是受默认保护的终端窗口。请切换到普通窗口后点继续，或在「控制中心 → 隐私与预算」关闭「保护终端窗口」。",
+		"browser_auth_or_payment_matched": "当前浏览器标签页包含登录、两步验证或支付结账页面。请先完成登录或切换到普通网页后再点继续。",
+		"password_manager_matched":        "检测到密码管理器或钥匙串窗口，画面与麦克风采集已立即暂停。切回普通窗口后可点继续。",
+		"os_marked_sensitive_app":         "检测到密码管理器或系统标记的敏感应用窗口，采集已立即暂停。切回普通窗口后可点继续。",
+		"system_auth_or_lock_matched":     "检测到系统权限认证弹窗或锁屏界面，采集已立即暂停。认证完成后可点继续。",
+		"custom_keyword_matched":          "当前窗口命中了您在「隐私与预算」中设置的自定义屏蔽关键词，采集已暂停。",
+	},
+	"en": {
+		"secure_input_active":             "OS global Secure Input / Secure Keyboard Entry is active (often held by Terminal/iTerm2 'Secure Keyboard Entry' or an open password field/autofill popover). Release it before clicking Resume.",
+		"terminal_protected":              "A protected Terminal window is currently active. Switch to a regular window to resume, or turn off 'Protect Terminals' in Control Center -> Privacy & Budget.",
+		"browser_auth_or_payment_matched": "The active browser tab appears to be a sign-in, 2FA, or checkout page. Finish signing in or switch to a regular tab before clicking Resume.",
+		"password_manager_matched":        "A password manager or Keychain window was detected. Close or unfocus it before clicking Resume.",
+		"os_marked_sensitive_app":         "A password manager or OS-marked sensitive application was detected. Switch to a regular window before clicking Resume.",
+		"system_auth_or_lock_matched":     "An OS authentication prompt or lock screen was detected. Complete or dismiss it before clicking Resume.",
+		"custom_keyword_matched":          "The active window matched one of your custom blocked keywords in Control Center -> Privacy & Budget.",
+	},
+	"zh-TW": {
+		"secure_input_active":             "系統全域「安全鍵盤輸入 (Secure Input)」正被佔用（常見於 Terminal/iTerm2 勾選了安全鍵盤輸入，或背景密碼框/自動填入彈窗未關閉）。釋放後再點繼續。",
+		"terminal_protected":              "目前前景為受預設保護的終端機視窗。請切換到一般視窗後點繼續，或在「控制中心 → 隱私與預算」關閉「保護終端機視窗」。",
+		"browser_auth_or_payment_matched": "目前瀏覽器分頁包含登入、兩步驟驗證或付款頁面。請先完成登入或切換至一般網頁後再點繼續。",
+		"password_manager_matched":        "偵測到密碼管理員或鑰匙圈視窗，已立即暫停擷取。切回一般視窗後可點繼續。",
+		"os_marked_sensitive_app":         "偵測到系統標記的敏感應用程式視窗，已立即暫停擷取。切回一般視窗後可點繼續。",
+		"system_auth_or_lock_matched":     "偵測到系統認證視窗或鎖定畫面，已立即暫停擷取。完成後可點繼續。",
+		"custom_keyword_matched":          "目前視窗命中了您在「隱私與預算」設定的自訂封鎖關鍵字，已暫停擷取。",
+	},
+	"ja": {
+		"secure_input_active":             "OS全体の「セキュアキーボード入力 (Secure Input)」が有効です（Terminal/iTerm2の設定やパスワード欄・自動入力ポップアップが原因になりやすいです）。解除してから再開してください。",
+		"terminal_protected":              "保護対象のターミナルが前面にあります。通常のウィンドウに切り替えるか、設定の「プライバシーと予算」でターミナル保護をオフにしてください。",
+		"browser_auth_or_payment_matched": "ログイン・二要素認証・決済ページが前面にあります。ログインを完了するか別タブに切り替えてから再開してください。",
+		"password_manager_matched":        "パスワード管理アプリまたはキーチェーンを検出したため一時停止しました。別のウィンドウに切り替えて再開してください。",
+		"os_marked_sensitive_app":         "機密アプリを検出したため一時停止しました。通常のウィンドウに切り替えて再開してください。",
+		"system_auth_or_lock_matched":     "OS認証ダイアログまたはロック画面を検出したため一時停止しました。",
+		"custom_keyword_matched":          "「プライバシーと予算」のカスタム除外キーワードに一致したため一時停止しました。",
+	},
+	"de": {
+		"secure_input_active":             "Die systemweite sichere Tastatureingabe (Secure Input) ist aktiv (oft durch Terminal/iTerm2 „Sichere Tastatureingabe“ oder ein Passwortfeld). Bitte deaktivieren und dann fortsetzen.",
+		"terminal_protected":              "Ein geschütztes Terminal-Fenster ist aktiv. Wechseln Sie zu einem normalen Fenster oder deaktivieren Sie den Terminalschutz unter Datenschutz & Budget.",
+		"browser_auth_or_payment_matched": "Ein Browser-Tab für Anmeldung, 2FA oder Zahlung ist aktiv. Wechseln Sie zu einem normalen Tab, bevor Sie fortsetzen.",
+		"password_manager_matched":        "Ein Passwortmanager oder Schlüsselbund wurde erkannt. Schließen oder wechseln Sie das Fenster zum Fortsetzen.",
+		"os_marked_sensitive_app":         "Eine als sensibel markierte Anwendung wurde erkannt. Wechseln Sie zu einem normalen Fenster zum Fortsetzen.",
+		"system_auth_or_lock_matched":     "Ein System-Authentifizierungsdialog oder Sperrbildschirm ist aktiv.",
+		"custom_keyword_matched":          "Das aktive Fenster entspricht einem benutzerdefinierten Sperrwort unter Datenschutz & Budget.",
+	},
+	"ko": {
+		"secure_input_active":             "시스템 전역 보안 키보드 입력(Secure Input)이 활성화되어 있습니다(Terminal/iTerm2의 보안 키보드 입력 또는 비밀번호 입력창 확인). 해제 후 재개하세요.",
+		"terminal_protected":              "보호된 터미널 창이 활성화되어 있습니다. 일반 창으로 전환하거나 개인정보 및 예산에서 터미널 보호를 끄세요.",
+		"browser_auth_or_payment_matched": "로그인, 2단계 인증 또는 결제 브라우저 탭이 활성화되어 있습니다. 일반 탭으로 전환한 뒤 재개하세요.",
+		"password_manager_matched":        "비밀번호 관리자 또는 키체인 창이 감지되었습니다. 일반 창으로 전환한 뒤 재개하세요.",
+		"os_marked_sensitive_app":         "민감한 앱 창이 감지되어 일시정지되었습니다. 일반 창으로 전환한 뒤 재개하세요.",
+		"system_auth_or_lock_matched":     "시스템 인증 창 또는 잠금 화면이 감지되어 일시정지되었습니다.",
+		"custom_keyword_matched":          "개인정보 및 예산에 설정된 사용자 지정 차단 키워드와 일치하여 일시정지되었습니다.",
+	},
+	"es": {
+		"secure_input_active":             "La Entrada Segura global del sistema (Secure Input) está activa (a menudo por 'Entrada de teclado segura' en Terminal/iTerm2 o un campo de contraseña abierto). Desactívala antes de reanudar.",
+		"terminal_protected":              "Una ventana de Terminal protegida está activa. Cambia a una ventana normal o desactiva 'Proteger terminales' en Privacidad y Presupuesto.",
+		"browser_auth_or_payment_matched": "La pestaña activa del navegador es de inicio de sesión, 2FA o pago. Cambia a una pestaña normal antes de reanudar.",
+		"password_manager_matched":        "Se detectó un gestor de contraseñas o Llavero. Cambia a una ventana normal antes de reanudar.",
+		"os_marked_sensitive_app":         "Se detectó una aplicación marcada como sensible. Cambia a una ventana normal antes de reanudar.",
+		"system_auth_or_lock_matched":     "Se detectó un diálogo de autenticación del sistema o pantalla bloqueada.",
+		"custom_keyword_matched":          "La ventana activa coincidió con una palabra clave bloqueada en Privacidad y Presupuesto.",
+	},
+	"fr": {
+		"secure_input_active":             "La saisie sécurisée globale du système (Secure Input) est active (souvent via « Saisie clavier sécurisée » dans Terminal/iTerm2 ou un champ de mot de passe ouvert). Libérez-la avant de reprendre.",
+		"terminal_protected":              "Une fenêtre de Terminal protégée est active. Passez à une fenêtre normale ou désactivez la protection des terminaux dans Confidentialité et budget.",
+		"browser_auth_or_payment_matched": "L'onglet actif du navigateur correspond à une page de connexion, 2FA ou paiement. Passez à un onglet normal avant de reprendre.",
+		"password_manager_matched":        "Un gestionnaire de mots de passe ou Trousseau a été détecté. Passez à une fenêtre normale avant de reprendre.",
+		"os_marked_sensitive_app":         "Une application sensible a été détectée. Passez à une fenêtre normale avant de reprendre.",
+		"system_auth_or_lock_matched":     "Une invite d'authentification système ou un écran verrouillé a été détecté.",
+		"custom_keyword_matched":          "La fenêtre active correspond à un mot-clé bloqué dans Confidentialité et budget.",
+	},
+}
+
+func sensitiveSubReasonSummariesBilingual(subReason string) (zh, en string, ok bool) {
+	clean := SanitizeSensitiveSubReason(subReason)
+	if clean == "" {
+		return "", "", false
+	}
+	zhTxt, okZH := localizedSensitiveSubReasons["zh"][clean]
+	enTxt, okEN := localizedSensitiveSubReasons["en"][clean]
+	if !okZH || !okEN {
+		return "", "", false
+	}
+	return zhTxt, enTxt, true
+}
+
+func localizedSensitiveSubReasonSummary(normLang, subReason string) (string, bool) {
+	clean := SanitizeSensitiveSubReason(subReason)
+	if clean == "" {
+		return "", false
+	}
+	if m, ok := localizedSensitiveSubReasons[normLang]; ok {
+		if txt, exists := m[clean]; exists && txt != "" {
+			return txt, true
+		}
+	}
+	if txt, exists := localizedSensitiveSubReasons["en"][clean]; exists && txt != "" {
+		return txt, true
+	}
+	return "", false
+}
