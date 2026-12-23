@@ -1113,8 +1113,21 @@ func RenderLiveBar(state *LiveBarState) {
 	voiceActiveFn := func() bool {
 		return voiceConnectingFn() || (state.Listening != nil && state.Listening.Get())
 	}
+	voiceActivePeekFn := func() bool {
+		return (state.VoiceConnecting != nil && state.VoiceConnecting.Peek()) ||
+			(state.Listening != nil && state.Listening.Peek())
+	}
 	thinkingFn := func() bool {
 		return voiceTranscribingFn() || (state.AwaitingReply != nil && state.AwaitingReply.Get()) || state.isPreparing()
+	}
+	thinkingPeekFn := func() bool {
+		if (state.VoiceTranscribing != nil && state.VoiceTranscribing.Peek()) ||
+			(state.AwaitingReply != nil && state.AwaitingReply.Peek()) {
+			return true
+		}
+		return state.ExecTaskActive != nil && state.ExecTaskActive.Peek() &&
+			state.ExecTaskStage != nil && state.Lang != nil &&
+			state.ExecTaskStage.Peek() == v078For(state.Lang.Peek()).ThinkingLiveBarStage
 	}
 	seaMoodFn := func() seaMood {
 		switch {
@@ -1139,6 +1152,24 @@ func RenderLiveBar(state *LiveBarState) {
 			return true
 		}
 		if state.Speaking != nil && state.Speaking.Get() {
+			return true
+		}
+		return false
+	}
+	compactBusyPeekFn := func() bool {
+		if voiceActivePeekFn() {
+			return false
+		}
+		if thinkingPeekFn() {
+			return true
+		}
+		if state.ExecTaskActive != nil && state.ExecTaskActive.Peek() {
+			return true
+		}
+		if state.Busy != nil && state.Busy.Peek() {
+			return true
+		}
+		if state.Speaking != nil && state.Speaking.Peek() {
 			return true
 		}
 		return false
@@ -1394,6 +1425,12 @@ func RenderLiveBar(state *LiveBarState) {
 							if state.MenuOpen != nil {
 								state.MenuOpen.Set(false)
 							}
+							if state.VoiceTranscribing != nil && state.VoiceTranscribing.Peek() {
+								state.VoiceTranscribing.Set(false)
+							}
+							if state.AwaitingReply != nil && state.AwaitingReply.Peek() {
+								state.AwaitingReply.Set(false)
+							}
 							if state.OnCancelExecTask != nil {
 								state.OnCancelExecTask()
 								return
@@ -1434,7 +1471,8 @@ func RenderLiveBar(state *LiveBarState) {
 				})
 				AttachVoiceSea(capsule, barRadius, seaMoodFn, micRMSFn, reduceFn).Children(func() {
 					// Subtle 6-dot native window drag handle (pure .DragWindow(), zero click/pointer).
-					ui.Box().Style(
+					var handleEl ui.Element
+					handleEl = ui.Box().Style(
 						s.Width(12),
 						s.Height(28),
 						s.NoShrink(true),
@@ -1445,9 +1483,9 @@ func RenderLiveBar(state *LiveBarState) {
 						if p == nil || r.Empty() {
 							return
 						}
-						dotColor := s.LightDark(s.RGBA(20, 20, 20, 0.30), s.RGBA(242, 242, 238, 0.32))
-						if !voiceActiveFn() && state.ExecTaskActive != nil && state.ExecTaskActive.Peek() {
-							dotColor = s.RGBA(20, 20, 20, 0.45)
+						dotColor := s.LightDark(s.RGBA(20, 24, 33, 0.30), s.RGBA(242, 244, 248, 0.32))
+						if voiceActivePeekFn() {
+							dotColor = tokAccentInk
 						}
 						cx := r.X + r.W*0.5
 						cy := r.Y + r.H*0.5
@@ -1457,6 +1495,7 @@ func RenderLiveBar(state *LiveBarState) {
 							}
 						}
 					})
+					ui.Watch(voiceActiveFn, func(_, _ bool) { handleEl.Repaint() })
 
 					// Left Mascot Orb: toggles 260×44 <-> 44×44 mini-orb.
 					ui.Box().Style(
@@ -1475,10 +1514,9 @@ func RenderLiveBar(state *LiveBarState) {
 						RenderGlacierOrb(26, state.currentOrbState, reduceFn)
 					})
 
-					// Hide mode badge during active yellow execution sign band so the step numeral & status stay dominant.
-					ui.Show(func() bool { return showBadge && !execBandFn() }, func() {
+					if showBadge {
 						renderExecModePillBadge(state.Lang, state.ExecMode, state.ApprovalTier, state.OnQuickToggleExec)
-					})
+					}
 					if singleWinOn {
 						renderWindowLockPillBadge(state.Lang, state.LockedAppLabel, func() {
 							openSheet(IslandModeSettings)
@@ -1500,39 +1538,13 @@ func RenderLiveBar(state *LiveBarState) {
 					}).Children(func() {
 						ui.Text(promptTextFn).Style(
 							s.FontSize(CaptionFontSize),
-							s.FontWeight(func() s.Weight {
-								if execBandFn() {
-									return s.Semibold
-								}
-								return s.Medium
-							}),
+							s.FontWeight(s.Medium),
 							s.TextColor(capsuleInkFn),
 							s.NoWrap(true),
 							s.MaxLines(1),
 							s.Ellipsis("…"),
 						)
 						ui.Spacer()
-					})
-
-					// Live Step Numeral pill ("第 N 步") on the yellow executing wayfinding sign band.
-					ui.Show(execBandFn, func() {
-						ui.Row().Style(
-							s.Padding(s.Pad(3, 8)),
-							s.Radius(6),
-							s.NoShrink(true),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							s.Background(tokSignalInk),
-						).Children(func() {
-							ui.Text(func() string {
-								return fmt.Sprintf(v090Label(state.Lang.Get(), "island_step_fmt"), stepNumFn())
-							}).Style(
-								s.FontSize(11.5),
-								s.FontWeight(s.Bold),
-								s.TextColor(tokSignal),
-								s.NoWrap(true),
-							)
-						})
 					})
 
 					// Subtle gear button (visible on hover or keyboard Tab focus; always keyboard-accessible).
@@ -1544,9 +1556,6 @@ func RenderLiveBar(state *LiveBarState) {
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.Opacity(func() float32 {
-							if execBandFn() {
-								return 0
-							}
 							if (state.Hovered != nil && state.Hovered.Get()) || gearFocused.Get() {
 								return 1
 							}
@@ -1562,9 +1571,9 @@ func RenderLiveBar(state *LiveBarState) {
 						ui.Icon(qsGearIconSVG).Style(s.Width(14), s.Height(14), s.TextColor(tokSkyMuted))
 					})
 
-					// Fixed right-hand 32×32 action slot with 3 Terminal Wayfinding states:
-					// Idle -> Neutral monochrome Mic circle; Voice Active -> Signal Yellow send circle;
-					// Executing / Busy -> Black rounded-square Stop button.
+					// Fixed right-hand 32×32 action slot (Nordic Sculpted Ceramic states):
+					// Idle -> Klein Cobalt Mic circle; Voice Active -> Klein Cobalt Send circle;
+					// Busy -> Sculpted Ceramic rounded-square Stop button.
 					var pressAt time.Time
 					startedThisPress := false
 					voiceStopPressed := false
@@ -1573,8 +1582,6 @@ func RenderLiveBar(state *LiveBarState) {
 						switch {
 						case voiceActiveFn():
 							return 2
-						case execBandFn():
-							return 3
 						case compactBusyFn():
 							return 1
 						default:
@@ -1597,7 +1604,7 @@ func RenderLiveBar(state *LiveBarState) {
 						s.Width(32),
 						s.Height(32),
 						s.Radius(func() float32 {
-							if execBandFn() || compactBusyFn() {
+							if compactBusyFn() {
 								return 8
 							}
 							return 999
@@ -1613,13 +1620,13 @@ func RenderLiveBar(state *LiveBarState) {
 							return
 						}
 						radC := r.H * 0.5
-						if voiceActiveFn() {
+						if voiceActivePeekFn() {
 							p.Fill(r, tokSignal, radC)
 							return
 						}
-						if execBandFn() || compactBusyFn() {
-							p.Fill(r, tokSurfaceSubtle, radC)
-							p.Border(r, tokBorder, 1, radC)
+						if compactBusyPeekFn() {
+							p.Fill(r, tokSurfaceSubtle, 8)
+							p.Border(r, tokBorder, 1, 8)
 							return
 						}
 						p.Fill(r, tokAccent, radC)
@@ -1803,7 +1810,7 @@ func RenderLiveBar(state *LiveBarState) {
 							return
 						}
 						rad := r.H * 0.5
-						if voiceActiveFn() {
+						if voiceActivePeekFn() {
 							p.Fill(r, s.Hex("#E6FAF7"), rad)
 							p.Border(r, s.Hex("#14B8A6"), 1.25, rad)
 							return
@@ -1933,7 +1940,7 @@ func RenderLiveBar(state *LiveBarState) {
 			stopLbl := skillsLabel(lang, "livebar_stop_btn")
 			stopAriaLbl := skillsLabel(lang, "stop_guide_btn")
 			ui.Row().Style(liveBarSkillStrip).Material(glacierGlassMaterial(false)).Children(func() {
-				ui.Icon(iconLayers).Style(s.Width(14), s.Height(14), s.TextColor(tokAccent), s.NoShrink(true))
+				ui.Icon(iconLayers).Style(s.Width(14), s.Height(14), s.TextColor(tokAccentInk), s.NoShrink(true))
 				ui.Text(stepLine).Style(
 					s.FontSize(CaptionFontSize),
 					s.FontWeight(s.Medium),
@@ -2003,7 +2010,7 @@ func RenderLiveBar(state *LiveBarState) {
 			dataLine := storeLabel(lang, "ai_consent_data_prefix") + FormatConsentDataSummary(lang, pending)
 			ui.Column().Style(liveBarFloatingCard).Material(glacierGlassMaterial(false)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.Icon(iconShield).Style(s.Width(15), s.Height(15), s.TextColor(tokAccent))
+					ui.Icon(iconShield).Style(s.Width(15), s.Height(15), s.TextColor(tokAccentInk))
 					ui.Text(storeLabel(lang, "ai_consent_title")).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary), s.Grow(1))
 				})
 				ui.Text(provLine).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(tokAccentInk))
@@ -2214,8 +2221,8 @@ func RenderLiveBar(state *LiveBarState) {
 			ui.Row().Style(s.Width(s.Fill)).Children(func() {
 				ui.Spacer()
 				ui.Column().Style(liveBarMenuCard).Material(glacierGlassMaterial(false)).Children(func() {
-					menuItem(iconSliders, c.MenuControlCenter, tokAccent, state.OnOpenSetting)
-					menuItem(iconShield, c.MenuPermissions, tokAccent, func() {
+					menuItem(iconSliders, c.MenuControlCenter, tokAccentInk, state.OnOpenSetting)
+					menuItem(iconShield, c.MenuPermissions, tokAccentInk, func() {
 						if state.OnOpenPermissions != nil {
 							state.OnOpenPermissions()
 						} else if state.OnOpenSetting != nil {

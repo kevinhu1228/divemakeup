@@ -442,6 +442,17 @@ func TestI18nGate_AllDictionariesCompleteAndUsedKeysExist(t *testing.T) {
 	assertLocale8DictComplete(t, "sandboxTargetI18nDict", sandboxTargetI18nDict)
 	assertLocale8DictComplete(t, "replayI18nDict", replayI18nDict)
 
+	if len(v090Strings[LangEN]) == 0 {
+		t.Fatal("v090Strings[LangEN] is empty")
+	}
+	for key := range v090Strings[LangEN] {
+		for _, lang := range all8GateLangs {
+			if strings.TrimSpace(v090Strings[lang][key]) == "" {
+				t.Errorf("v090Strings[%s][%q] is empty", lang, key)
+			}
+		}
+	}
+
 	if len(activatedRoleI18nDict) == 0 {
 		t.Fatal("activatedRoleI18nDict is empty")
 	}

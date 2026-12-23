@@ -512,49 +512,72 @@ func (st *QuickInputState) desiredSize(reactive bool) (int, int) {
 		if w < islandSheetExpandedWidth {
 			w = islandSheetExpandedWidth
 		}
-		h += islandSheetOuterGap + estimateIslandReplyDrawerHeight(paras)
+		if !hasTaskRoute {
+			h += islandSheetOuterGap + estimateIslandReplyDrawerHeight(paras)
+		}
 	default:
 		if hasReply && w < islandSheetExpandedWidth {
 			w = islandSheetExpandedWidth
 		}
 	}
 	if showTaskPanelDrawer {
-		panelH := 20 // top+bottom padding + borders
+		// Exact section + divider + gap budget matching RenderQuickInput's Task Panel column (s.Gap(10), Pad(10,12)).
+		panelH := 22 // 10px top + 10px bottom + 2px border
+		sections := 0
 		if hasTaskRoute {
 			shownCompleted := len(completedSteps)
 			if shownCompleted > 4 {
 				shownCompleted = 4
 			}
-			panelH += 26 + shownCompleted*26 + 52
+			routeH := 24 // header row ("正在进行" + step pill)
+			if shownCompleted > 0 {
+				routeH += shownCompleted * 28 // row height + 6px gap
+			}
+			if execActive || currentStep != "" {
+				routeH += 6 + 56 // gap + active step card (up to 2 lines)
+			}
+			panelH += routeH
+			sections++
 		}
 		if hasRecent {
 			shownRecent := len(recentTasks)
 			if shownRecent > 3 {
 				shownRecent = 3
 			}
-			panelH += 28 + shownRecent*38
+			if sections > 0 {
+				panelH += 10 + 1 + 10 // divider + surrounding column gaps
+			}
+			panelH += 22 + shownRecent*40 // section title + recent rows + row gaps
+			sections++
 		} else if showFooter && !hasTaskRoute && mode != IslandModeReply {
-			panelH += 34
+			if sections > 0 {
+				panelH += 10
+			}
+			panelH += 26
+			sections++
 		}
 		if showFooter || hasTaskRoute || hasRecent {
-			panelH += 44 // compact bottom safety + voice bar
+			if sections > 0 {
+				panelH += 10 + 1 + 10 // bottom divider + surrounding column gaps
+			}
+			panelH += 36 // compact bottom safety + voice + all-settings row
 		}
 		h += islandSheetOuterGap + panelH
 	}
 	if showTopPermStrip {
-		h += islandSheetPermStripH
+		h += islandSheetOuterGap + islandSheetPermStripH
 	}
 	if hasHint || hasActionHint {
-		h += 38
+		h += islandSheetOuterGap + 38
 		if hasHint && hasActionHint {
 			h += 30
 		}
 	}
 	if hasErr {
-		h += 34
+		h += islandSheetOuterGap + 34
 	}
 	if showNoAICard {
-		h += islandSheetNoAICardH
+		h += islandSheetOuterGap + islandSheetNoAICardH
 	}
 	return w, h
 }
@@ -976,7 +999,7 @@ func RenderQuickInput(state *QuickInputState) {
 	ui.Column().Style(quickInputOuter).Children(func() {
 		// Top bar: persistent across mode changes so Draft and CJK IME state stay untouched.
 		ui.Row().Style(quickInputGlassBar, s.Radius(barRadius)).Material(glacierIslandMaterial(true)).Children(func() {
-			ui.Icon(iconSparkles).Style(s.Width(16), s.Height(16), s.TextColor(tokAccent), s.NoShrink(true))
+			ui.Icon(iconSparkles).Style(s.Width(16), s.Height(16), s.TextColor(tokAccentInk), s.NoShrink(true))
 			ui.Show(func() bool {
 				if !state.showExecModeBadge(true) {
 					return false
@@ -1035,7 +1058,7 @@ func RenderQuickInput(state *QuickInputState) {
 					s.Height(15),
 					s.TextColor(func() s.Color {
 						if state.Mode != nil && state.Mode.Get() == IslandModeSettings {
-							return tokAccent
+							return tokAccentInk
 						}
 						return tokInkSecondary
 					}),
@@ -1070,8 +1093,8 @@ func RenderQuickInput(state *QuickInputState) {
 				listenPeek := (state.Listening != nil && state.Listening.Peek()) || (state.VoiceConnecting != nil && state.VoiceConnecting.Peek())
 				draftPeek := strings.TrimSpace(state.Draft.Peek()) != ""
 				if busyPeek {
-					p.Fill(r, tokSurfaceSubtle, radCircle)
-					p.Border(r, tokBorder, 1, radCircle)
+					p.Fill(r, tokSurfaceSubtle, 8)
+					p.Border(r, tokBorder, 1, 8)
 					return
 				}
 				if draftPeek || listenPeek {
@@ -1271,31 +1294,8 @@ func RenderQuickInput(state *QuickInputState) {
 				return
 			}
 
-			// Streaming text reply drawer (when IslandModeReply has paragraphs).
-			if curMode == IslandModeReply {
-				ui.Column().Style(
-					quickInputDrawerShell,
-					s.Radius(rad.Card),
-					s.Padding(s.Pad(10, 12)),
-					s.MaxHeight(islandSheetReplyMaxDrawH),
-				).Material(glacierGlassMaterial(false)).Children(func() {
-					ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(islandSheetReplyMaxDrawH-22)).Children(func() {
-						ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-							ui.For(replyItemsFn, func(it replyParagraphItem) int {
-								return it.Index
-							}, func(it replyParagraphItem) {
-								ui.Text(it.Text).Style(
-									s.Width(s.Fill),
-									s.FontSize(14),
-									s.TextColor(tokInkPrimary),
-								)
-							})
-						})
-					})
-				})
-			}
-
-			// Unified Wayfinding Task Panel: Honest Live Step Route + Recent Tasks + Compact Safety/Voice Bar.
+			// Unified Wayfinding Task Panel state (read before Reply drawer so active execution route
+			// takes clean ownership without duplicating step text in a stacked Reply drawer).
 			execActive := state.ExecTaskActive != nil && state.ExecTaskActive.Get()
 			var completed []string
 			if state.CompletedSteps != nil {
@@ -1319,6 +1319,31 @@ func RenderQuickInput(state *QuickInputState) {
 			showFooter := state.ShowTaskPanelFooter != nil && state.ShowTaskPanelFooter.Get()
 			hasRoute := execActive || len(completed) > 0 || curStep != ""
 			hasRecent := len(recents) > 0
+
+			// Streaming text reply drawer (only when IslandModeReply has paragraphs and no active step route).
+			if curMode == IslandModeReply && !hasRoute {
+				ui.Column().Style(
+					quickInputDrawerShell,
+					s.Radius(rad.Card),
+					s.Padding(s.Pad(10, 12)),
+					s.MaxHeight(islandSheetReplyMaxDrawH),
+				).Material(glacierGlassMaterial(false)).Children(func() {
+					ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(islandSheetReplyMaxDrawH-22)).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+							ui.For(replyItemsFn, func(it replyParagraphItem) int {
+								return it.Index
+							}, func(it replyParagraphItem) {
+								ui.Text(it.Text).Style(
+									s.Width(s.Fill),
+									s.FontSize(14),
+									s.TextColor(tokInkPrimary),
+								)
+							})
+						})
+					})
+				})
+			}
+
 			if !hasRoute && !hasRecent && !showFooter {
 				return
 			}
@@ -1329,7 +1354,6 @@ func RenderQuickInput(state *QuickInputState) {
 				s.Radius(rad.Card),
 				s.Padding(s.Pad(10, 12)),
 				s.Gap(10),
-				motionPageEnter,
 			).Material(glacierGlassMaterial(false)).Children(func() {
 				// 1. Honest Live Step Route ("正在进行") — only completed steps + current active step.
 				if hasRoute {
@@ -1503,13 +1527,14 @@ func RenderQuickInput(state *QuickInputState) {
 								}).Children(func() {
 									ui.Text(replayLbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
 								})
-								if item.CanUndo && state.OnUndoLastTask != nil {
+								canShowUndo := i == 0 && item.CanUndo && state.OnUndoLastTask != nil && (state.ExecMode == nil || state.ExecMode.Get())
+								if canShowUndo {
 									ui.Row().Style(
 										styleGhostPillBtn,
 										s.Padding(s.Pad(3, 9)),
 										s.Radius(6),
 										s.NoShrink(true),
-									).Label(undoLbl).OnClick(func() {
+									).Label(undoLbl + " · " + item.Prompt).OnClick(func() {
 										if state.OnUndoLastTask != nil {
 											state.OnUndoLastTask()
 										}
@@ -1539,35 +1564,36 @@ func RenderQuickInput(state *QuickInputState) {
 							toggleSettings()
 						})
 					}
-					voiceOn := state.VoiceEnabled == nil || state.VoiceEnabled.Get()
-					voiceTxt := v090Label(lang, "tp_voice_on")
-					if !voiceOn {
-						voiceTxt = v090Label(lang, "tp_voice_off")
-					}
-					ui.Row().Style(
-						s.Padding(s.Pad(4, 9)),
-						s.Gap(5),
-						s.Align(s.Center),
-						s.Radius(999),
-						s.Background(tokSurfaceSubtle),
-						s.BorderWidth(1),
-						s.BorderColor(tokBorder),
-						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(tokSurfaceHover)),
-					).Label(voiceTxt).OnClick(func() {
-						if state.OnToggleVoice != nil {
-							state.OnToggleVoice()
-						} else if state.VoiceEnabled != nil {
-							state.VoiceEnabled.Set(!state.VoiceEnabled.Peek())
+					ui.Dynamic(func() {
+						voiceOn := state.VoiceEnabled == nil || state.VoiceEnabled.Get()
+						voiceTxt := v090Label(lang, "tp_voice_on")
+						if !voiceOn {
+							voiceTxt = v090Label(lang, "tp_voice_off")
 						}
-					}).Children(func() {
-						ui.Icon(iconMic).Style(s.Width(12), s.Height(12), s.TextColor(func() s.Color {
-							if voiceOn {
-								return tokInkPrimary
+						ui.Row().Style(
+							s.Padding(s.Pad(4, 9)),
+							s.Gap(5),
+							s.Align(s.Center),
+							s.Radius(999),
+							s.Background(tokSurfaceSubtle),
+							s.BorderWidth(1),
+							s.BorderColor(tokBorder),
+							s.Cursor(s.CursorPointer),
+							s.Hover(s.Background(tokSurfaceHover)),
+						).Label(voiceTxt).OnClick(func() {
+							if state.OnToggleVoice != nil {
+								state.OnToggleVoice()
+							} else if state.VoiceEnabled != nil {
+								state.VoiceEnabled.Set(!state.VoiceEnabled.Peek())
 							}
-							return tokInkMuted
-						}))
-						ui.Text(voiceTxt).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkSecondary), s.NoWrap(true))
+						}).Children(func() {
+							iconCol := tokInkMuted
+							if voiceOn {
+								iconCol = tokInkPrimary
+							}
+							ui.Icon(iconMic).Style(s.Width(12), s.Height(12), s.TextColor(iconCol))
+							ui.Text(voiceTxt).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkSecondary), s.NoWrap(true))
+						})
 					})
 					ui.Spacer()
 					allSetLbl := v090Label(lang, "tp_all_settings")

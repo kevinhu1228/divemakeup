@@ -2074,7 +2074,7 @@ func renderPrimaryDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 						state.ModelsSub.Set(ModelsSubLocalEngine)
 					}
 				}).Children(func() {
-					ui.Text(manageLbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokAccent), s.NoWrap(true))
+					ui.Text(manageLbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokAccentInk), s.NoWrap(true))
 				})
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
@@ -2190,7 +2190,7 @@ func renderPrimaryDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 						state.ModelsSub.Set(ModelsSubLocalEngine)
 					}
 				}).Children(func() {
-					ui.Text(v050Label(lang, "beginner_try_local")).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(tokAccent), s.NoWrap(true))
+					ui.Text(v050Label(lang, "beginner_try_local")).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(tokAccentInk), s.NoWrap(true))
 				})
 			})
 		}
@@ -3182,7 +3182,7 @@ func renderCLIBridgeDetailPane(ctx *ui.Context, state *SettingsState, lang Langu
 					ui.Text(statusLbl).Style(s.FontSize(12), s.TextColor(statusCol), s.SingleLine(true))
 				})
 				if isActive {
-					ui.Icon(iconCheck).Style(s.Width(15), s.Height(15), s.TextColor(tokAccent), s.NoShrink(true))
+					ui.Icon(iconCheck).Style(s.Width(15), s.Height(15), s.TextColor(tokAccentInk), s.NoShrink(true))
 				}
 			})
 		}
@@ -3333,7 +3333,7 @@ func renderCLIBridgeDetailPane(ctx *ui.Context, state *SettingsState, lang Langu
 						}
 						v30.OnSelectCLIBridge(displayID, tier2, trimmed)
 					}).Children(func() {
-						ui.Text(applyLbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokAccent), s.NoWrap(true))
+						ui.Text(applyLbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokAccentInk), s.NoWrap(true))
 					})
 				})
 				if modelErr != nil {
@@ -3906,7 +3906,7 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 								})
 							}()
 						}).Children(func() {
-							ui.Text(v050Label(lang, "local_download_btn")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokAccent), s.NoWrap(true))
+							ui.Text(v050Label(lang, "local_download_btn")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokAccentInk), s.NoWrap(true))
 						})
 					} else {
 						ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(sp.ID).OnClick(func() {
@@ -4134,7 +4134,7 @@ func renderRoleKeyBlock(ctx *ui.Context, state *SettingsState, lang Language, c 
 					ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(opt.testBtnLabel).Disabled(func() bool {
 						return opt.testingSig != nil && opt.testingSig.Get()
 					}).OnClick(opt.onTestConn).Children(func() {
-						ui.Text(c.SettingsTestConnBtn).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokAccent), s.NoWrap(true))
+						ui.Text(c.SettingsTestConnBtn).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokAccentInk), s.NoWrap(true))
 					})
 				}
 			})
@@ -4220,7 +4220,7 @@ func renderRoleKeyBlock(ctx *ui.Context, state *SettingsState, lang Language, c 
 				ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(opt.testBtnLabel).Disabled(func() bool {
 					return opt.testingSig != nil && opt.testingSig.Get()
 				}).OnClick(opt.onTestConn).Children(func() {
-					ui.Text(c.SettingsTestConnBtn).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokAccent), s.NoWrap(true))
+					ui.Text(c.SettingsTestConnBtn).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokAccentInk), s.NoWrap(true))
 				})
 			}
 		})

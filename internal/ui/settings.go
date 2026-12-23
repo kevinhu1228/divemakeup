@@ -1734,13 +1734,13 @@ var (
 		s.Background(tokSidebar),
 		s.BorderWidth(0, 1, 0, 0),
 		s.BorderColor(tokBorder),
-		s.Padding(s.Pad(20, 12, 16, 12)),
+		s.Padding(s.Pad(20, 10, 16, 10)),
 		s.Gap(2),
 	)
 	ccNavItemBase = s.Of(
 		s.Width(s.Fill),
-		s.Padding(s.Pad(9, 12)),
-		s.Gap(12),
+		s.Padding(s.Pad(9, 10)),
+		s.Gap(9),
 		s.Align(s.Center),
 		s.Radius(10),
 		s.Cursor(s.CursorPointer),
@@ -2195,13 +2195,21 @@ func RenderSettings(state *SettingsState) {
 						}
 					}).Children(func() {
 						ui.Box().Style(
-							s.Width(28), s.Height(28), s.Radius(7), s.NoShrink(true),
+							s.Width(26), s.Height(26), s.Radius(7), s.NoShrink(true),
 							s.Align(s.Center), s.Justify(s.Center),
 							s.Background(tileBg),
 						).Children(func() {
-							renderNavIconTinted(it.Icon, 16, tileFg)
+							renderNavIconTinted(it.Icon, 15, tileFg)
 						})
-						ui.Text(it.Label).Style(s.FontSize(14), s.FontWeight(txtWt), s.TextColor(txtCol), s.NoWrap(true))
+						ui.Text(it.Label).Style(
+							s.FontSize(13.5),
+							s.FontWeight(txtWt),
+							s.TextColor(txtCol),
+							s.Grow(1),
+							s.MinWidth(0),
+							s.SingleLine(true),
+							s.Ellipsis("…"),
+						)
 					})
 				}
 			})
@@ -2649,7 +2657,7 @@ func renderGeneralTab(ctx *ui.Context, state *SettingsState, c Copy) {
 					state.OnShowLiveBar()
 				}
 			}).Children(func() {
-				ui.Icon(iconEye).Style(s.Width(14), s.Height(14), s.TextColor(tokAccent))
+				ui.Icon(iconEye).Style(s.Width(14), s.Height(14), s.TextColor(tokAccentInk))
 				ui.Text(c.SettingsShowLiveBarBtn).Style(s.FontSize(14), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
 			})
 		})
@@ -2771,25 +2779,29 @@ func activeAIPlatformDisplay(state *SettingsState, lang Language, c Copy) (title
 	}
 	prov := strings.ToLower(strings.TrimSpace(state.Provider.Get()))
 	configured := state.KeyConfigured != nil && state.KeyConfigured.Get()
+	joinPlatformModel := func(name, model string) string {
+		model = strings.TrimSpace(model)
+		if model == "" {
+			return name
+		}
+		return name + " · " + model
+	}
 	switch prov {
 	case string(config.ProviderQwen):
-		return c.ProviderQwenName + " · " + strings.TrimSpace(state.QwenModel.Get()), configured
+		return joinPlatformModel(c.ProviderQwenName, state.QwenModel.Get()), configured
 	case string(config.ProviderGemini):
-		return c.ProviderGeminiName + " · " + strings.TrimSpace(state.GeminiModel.Get()), configured
+		return joinPlatformModel(c.ProviderGeminiName, state.GeminiModel.Get()), configured
 	case string(config.ProviderOpenAI):
-		return c.ProviderOpenAIName + " · " + strings.TrimSpace(state.OpenAIModel.Get()), configured
+		return joinPlatformModel(c.ProviderOpenAIName, state.OpenAIModel.Get()), configured
 	case string(config.ProviderDoubao):
-		return v070PlatformLabel(config.PlatformDoubao, lang) + " · " + strings.TrimSpace(state.DoubaoModel.Get()), configured
+		return joinPlatformModel(v070PlatformLabel(config.PlatformDoubao, lang), state.DoubaoModel.Get()), configured
 	case string(config.ProviderCustom):
 		model := strings.TrimSpace(state.CustomModel.Get())
 		base := strings.TrimSpace(state.CustomBaseURL.Get())
-		if model == "" {
-			model = c.ProviderCustomName
-		}
 		if base != "" {
-			return c.ProviderCustomName + " · " + model, configured || config.IsLoopbackEndpoint(base)
+			return joinPlatformModel(c.ProviderCustomName, model), configured || config.IsLoopbackEndpoint(base)
 		}
-		return c.ProviderCustomName + " · " + model, configured
+		return joinPlatformModel(c.ProviderCustomName, model), configured
 	default:
 		return c.ProviderMockName, false
 	}
@@ -2980,7 +2992,7 @@ func renderAboutTab(ctx *ui.Context, state *SettingsState, c Copy, reduceFn func
 	// Official Links Card (https://dive.makeup + GitHub)
 	ui.Column().Style(styleCard).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
-			renderIconTile(iconGlobe, tokAccentSoft, tokAccent)
+			renderIconTile(iconGlobe, tokAccentSoft, tokAccentInk)
 			ui.Column().Style(s.Gap(2), s.Grow(1)).Children(func() {
 				ui.Text(c.AboutWebsiteLabel).Style(styleBodyLabel)
 				ui.Text(OfficialWebsiteURL).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokAccentInk))
@@ -3059,7 +3071,7 @@ func renderAboutSupportReportCard(ctx *ui.Context, state *SettingsState) {
 	lang := state.Lang.Get()
 	ui.Column().Style(styleCard, s.Gap(10)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
-			renderIconTile(iconShield, tokAccentSoft, tokAccent)
+			renderIconTile(iconShield, tokAccentSoft, tokAccentInk)
 			ui.Column().Style(s.Gap(2), s.Grow(1)).Children(func() {
 				ui.Text(v050Label(lang, "support_report_title")).Style(styleBodyLabel)
 				ui.Text(v050Label(lang, "support_report_desc")).Style(styleMutedCaption)
@@ -3435,7 +3447,7 @@ func renderScreenPermsTab(ctx *ui.Context, state *SettingsState, lang Language, 
 					ui.Text(dispName).Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary), s.NoWrap(true))
 					ui.Text(dispRes).Style(s.FontSize(12), s.TextColor(tokInkSecondary), s.NoWrap(true))
 					if selected {
-						ui.Text("✓ "+v050Label(lang, "screen_badge_authorized")).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(tokAccent), s.NoWrap(true))
+						ui.Text("✓ "+v050Label(lang, "screen_badge_authorized")).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(tokAccentInk), s.NoWrap(true))
 					} else {
 						ui.Text(v050Label(lang, "screen_badge_click_select")).Style(s.FontSize(11.5), s.TextColor(tokInkMuted), s.NoWrap(true))
 					}
@@ -3618,7 +3630,7 @@ func renderExecutionSafetyCard(state *SettingsState) {
 
 			headerIcon := iconZap
 			headerBg := tokAccentSoft
-			headerFg := tokAccent
+			headerFg := tokAccentInk
 			if buildflags.DisableControlledExecution {
 				headerIcon = iconShield
 				headerBg = tokStatusOKBg
@@ -3982,7 +3994,7 @@ func renderPrivacyBudgetTab(state *SettingsState, c Copy, openURL func(string)) 
 	// Third-Party Cloud AI Data Sharing Consents & One-Click Revocation Card (Apple 5.1.2(i) & MS Store 10.5)
 	ui.Column().Style(styleCard, s.Gap(10)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
-			renderIconTile(iconShield, tokAccentSoft, tokAccent)
+			renderIconTile(iconShield, tokAccentSoft, tokAccentInk)
 			ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
 				ui.Text(storeLabel(lang, "privacy_ai_consent_title")).Style(styleBodyLabel)
 				ui.Text(storeLabel(lang, "privacy_ai_consent_desc")).Style(styleMutedCaption)

@@ -871,7 +871,7 @@ func renderQSSkills(state *QuickSettingsState, rad RadiusSpec) {
 								ui.Text(sk.Description).Style(s.FontSize(CaptionFontSize), s.TextColor(tokInkMuted), s.MaxLines(1))
 							}
 						})
-						ui.Icon(iconPlay).Style(s.Width(14), s.Height(14), s.TextColor(tokAccent), s.NoShrink(true))
+						ui.Icon(iconPlay).Style(s.Width(14), s.Height(14), s.TextColor(tokAccentInk), s.NoShrink(true))
 					})
 				}
 			}

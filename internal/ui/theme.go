@@ -185,8 +185,8 @@ func GlacierDarkTheme() *ui.Theme {
 	t.Text = s.Hex("#F2F4F8")
 	t.TextMuted = s.Hex("#9AA4B6")
 	t.Accent = s.Hex("#2563EB")
-	t.AccentHover = s.Hex("#3B78F6")
-	t.AccentPressed = s.Hex("#1D4ED8")
+	t.AccentHover = s.Hex("#1D4ED8")
+	t.AccentPressed = s.Hex("#1E40AF")
 	t.AccentText = s.Hex("#FFFFFF")
 	t.InactiveAccent = s.Hex("#6C7689")
 	t.Danger = s.Hex("#FF8A80")
@@ -239,7 +239,7 @@ var (
 	tokInkSecondary   = s.LightDark(s.Hex("#3F4654"), s.Hex("#C4CBD8"))
 	tokInkMuted       = s.LightDark(s.Hex("#565E6E"), s.Hex("#9AA4B6"))
 	tokAccent         = s.LightDark(s.Hex("#1B5CFF"), s.Hex("#2563EB"))
-	tokAccentStrong   = s.LightDark(s.Hex("#144BE0"), s.Hex("#3B78F6"))
+	tokAccentStrong   = s.LightDark(s.Hex("#144BE0"), s.Hex("#1D4ED8"))
 	tokAccentSoft     = s.LightDark(s.Hex("#E4ECFF"), s.RGBA(59, 130, 246, 0.20))
 	tokAccentInk      = s.LightDark(s.Hex("#1243C4"), s.Hex("#93BBFF"))
 	tokOnPrimary      = s.Hex("#FFFFFF")
@@ -261,8 +261,8 @@ var (
 // Package-level gradients (created once per MyGo ui.Gradient identity recommendation).
 var (
 	gradPrimaryPill = &ui.LinearGradient{
-		From:  s.Hex("#2E6BFF"),
-		To:    s.Hex("#1B5CFF"),
+		From:  s.Hex("#1B5CFF"),
+		To:    s.Hex("#144BE0"),
 		Angle: 180,
 		Oklab: true,
 	}

@@ -97,6 +97,15 @@ func setOnboardingPlatform(state *OnboardingUIState, id config.PlatformID) {
 		if state.SecondaryKeyDraft != nil && state.SecondaryKeyDraft.Peek() != "" {
 			state.SecondaryKeyDraft.Set("")
 		}
+		if state.ProviderReady != nil && state.ProviderReady.Peek() {
+			state.ProviderReady.Set(false)
+		}
+		if state.ProbeStatusText != nil {
+			state.ProbeStatusText.Set("")
+		}
+		if state.ActivatedRoles != nil {
+			state.ActivatedRoles.Set(nil)
+		}
 	}
 	if state.SelectedModel != nil {
 		state.SelectedModel.Set(firstPlatformPreset(id))
@@ -865,8 +874,8 @@ func renderWayfindingRouteBar(step control.OnboardingStep, lang Language) {
 			if active {
 				pillBg = tokSignal
 				pillBorder = tokSignal
-				numBg = s.RGBA(255, 255, 255, 0.24)
-				numFg = tokSignalInk
+				numBg = tokSignalInk
+				numFg = tokSignal
 				lblCol = tokSignalInk
 				lblWt = s.Semibold
 			}
@@ -1121,7 +1130,7 @@ func renderWelcomePreviewBar(state *OnboardingUIState, lang Language, reduce boo
 		})
 
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Icon(iconOnbSpinnerDot).Style(s.Width(13), s.Height(13), s.TextColor(tokAccent), s.NoShrink(true))
+			ui.Icon(iconOnbSpinnerDot).Style(s.Width(13), s.Height(13), s.TextColor(tokAccentInk), s.NoShrink(true))
 			ui.Text(item.Phase).Style(s.FontSize(MinBodyFontSize), s.TextColor(tokInkSecondary), s.Grow(1), s.MinWidth(0))
 			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 				for i := 0; i < len(items); i++ {
@@ -1210,7 +1219,7 @@ func renderChooseAIMainGrid(state *OnboardingUIState, lang Language, ctx *ui.Con
 						ui.Row().Style(
 							s.Padding(s.Pad(3, 10)),
 							s.Radius(999),
-							s.Background(s.RGBA(255, 255, 255, 0.22)),
+							s.Background(s.RGBA(14, 26, 51, 0.30)),
 						).Children(func() {
 							ui.Text(v.OnbHeroBadge).Style(
 								s.FontSize(MinBodyFontSize), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true),
@@ -1223,7 +1232,7 @@ func renderChooseAIMainGrid(state *OnboardingUIState, lang Language, ctx *ui.Con
 							s.FontSize(18), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.LetterSpacing(-0.3),
 						)
 						ui.Text(v.OnbCardMultiSub).Style(
-							s.FontSize(MinBodyFontSize), s.LineHeight(1.36), s.TextColor(s.RGBA(242, 242, 238, 0.88)),
+							s.FontSize(MinBodyFontSize), s.LineHeight(1.36), s.TextColor(s.RGBA(255, 255, 255, 0.96)),
 						)
 					})
 				})
@@ -2010,8 +2019,13 @@ func renderChooseAILocalSubview(state *OnboardingUIState, lang Language) {
 					s.Background(bg), s.BorderWidth(1), s.BorderColor(bc),
 					s.Cursor(s.CursorPointer), motionState,
 				).Label(opt.Label).OnClick(func() {
+					prevBackend := ""
 					if state.SelectedLocalBackend != nil {
+						prevBackend = state.SelectedLocalBackend.Peek()
 						state.SelectedLocalBackend.Set(opt.ID)
+					}
+					if prevBackend != "" && prevBackend != opt.ID && state.ProviderReady != nil && state.ProviderReady.Peek() {
+						state.ProviderReady.Set(false)
 					}
 					if state.LocalDiscoveredModels != nil {
 						state.LocalDiscoveredModels.Set(nil)
@@ -2515,33 +2529,37 @@ func renderChooseAICLISubview(state *OnboardingUIState, lang Language) {
 					})
 				})
 				if state.CustomCLIModelDraft != nil {
-					ui.Dynamic(func() {
-						draft := strings.TrimSpace(state.CustomCLIModelDraft.Get())
-						modelErr := config.ValidateCLIBridgeModelID(draft)
-						unappliedDraft := hasUnappliedCLICustomDraft(state)
-						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-							ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-								ui.TextInput(state.CustomCLIModelDraft).
-									Placeholder(v.OnbCLICustomModelPH).
-									Style(ccInputStyle, s.Grow(1), s.Radius(r.Input), s.FontSize(MinBodyFontSize)).
-									Label(v.OnbCLICustomModelLabel)
-								applyLbl := v050Label(lang, "cli_bridge_apply_model")
-								ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(6, 12)), s.Radius(r.Button), s.NoShrink(true)).Label(applyLbl).Disabled(modelErr != nil).OnClick(func() {
-									trimmed := strings.TrimSpace(state.CustomCLIModelDraft.Peek())
-									if err := config.ValidateCLIBridgeModelID(trimmed); err != nil {
-										if state.StatusMessage != nil {
-											state.StatusMessage.Set(v050Label(lang, "cli_bridge_model_invalid"))
-										}
-										return
+					applyLbl := v050Label(lang, "cli_bridge_apply_model")
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						// Keep TextInput outside the draft-reading ui.Dynamic so keystrokes & CJK IME
+						// preedit never rebuild the input element subtree.
+						ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+							ui.TextInput(state.CustomCLIModelDraft).
+								Placeholder(v.OnbCLICustomModelPH).
+								Style(ccInputStyle, s.Grow(1), s.Radius(r.Input), s.FontSize(MinBodyFontSize)).
+								Label(v.OnbCLICustomModelLabel)
+							ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(6, 12)), s.Radius(r.Button), s.NoShrink(true)).Label(applyLbl).Disabled(func() bool {
+								return config.ValidateCLIBridgeModelID(strings.TrimSpace(state.CustomCLIModelDraft.Get())) != nil
+							}).OnClick(func() {
+								trimmed := strings.TrimSpace(state.CustomCLIModelDraft.Peek())
+								if err := config.ValidateCLIBridgeModelID(trimmed); err != nil {
+									if state.StatusMessage != nil {
+										state.StatusMessage.Set(v050Label(lang, "cli_bridge_model_invalid"))
 									}
-									if state.StatusMessage != nil && state.StatusMessage.Peek() == v050Label(lang, "cli_bridge_model_invalid") {
-										state.StatusMessage.Set("")
-									}
-									notifyOnboardingSelectCLI(state, selectedID, tier2, effectiveModelDraftPeek(state.CustomCLIModelDraft, state.SelectedCLIModel))
-								}).Children(func() {
-									ui.Text(applyLbl).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Semibold), s.TextColor(tokAccent), s.NoWrap(true))
-								})
+									return
+								}
+								if state.StatusMessage != nil && state.StatusMessage.Peek() == v050Label(lang, "cli_bridge_model_invalid") {
+									state.StatusMessage.Set("")
+								}
+								notifyOnboardingSelectCLI(state, selectedID, tier2, effectiveModelDraftPeek(state.CustomCLIModelDraft, state.SelectedCLIModel))
+							}).Children(func() {
+								ui.Text(applyLbl).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Semibold), s.TextColor(tokAccentInk), s.NoWrap(true))
 							})
+						})
+						ui.Dynamic(func() {
+							draft := strings.TrimSpace(state.CustomCLIModelDraft.Get())
+							modelErr := config.ValidateCLIBridgeModelID(draft)
+							unappliedDraft := hasUnappliedCLICustomDraft(state)
 							if modelErr != nil {
 								ui.Text(v050Label(lang, "cli_bridge_model_invalid")).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(tokStatusDangerFg))
 							} else if unappliedDraft {

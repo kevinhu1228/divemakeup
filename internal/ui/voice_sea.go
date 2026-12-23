@@ -44,7 +44,7 @@ const (
 	seaMaxFrameGap         = 100 * time.Millisecond
 
 	seaThinkLevel float32 = 0.16 // calm water while the model works
-	seaGlowAlpha  float32 = 0.27 // peak of the light passing through the water while thinking
+	seaGlowAlpha  float32 = 0.28 // ambient Klein Cobalt scan-track opacity while thinking
 	seaGlowPeriod         = 1.7  // seconds per pass
 )
 
@@ -138,17 +138,6 @@ func (l seaLayer) surfaceY(r ui.Rect, x float32, level, presence float32, t floa
 	return r.Y + r.H - r.H*presence*(depth+amp*float32(wave))
 }
 
-// paintGlow sweeps a soft light from left to right behind the waves, where text keeps its contrast.
-func (v *voiceSea) paintGlow(p *ui.Painter, r ui.Rect, t float64) {
-	half := r.W * 0.24
-	pos := float32(math.Mod(t, seaGlowPeriod) / seaGlowPeriod)
-	mid := r.X - half + (r.W+2*half)*pos
-	peak := tokSkyFoam.Alpha(seaGlowAlpha * v.glow * v.presence)
-	none := tokSkyFoam.Alpha(0)
-	p.FillGradient(ui.Rect{X: mid - half, Y: r.Y, W: half, H: r.H}, ui.LinearGradient{From: none, To: peak, Angle: 90}, 0)
-	p.FillGradient(ui.Rect{X: mid, Y: r.Y, W: half, H: r.H}, ui.LinearGradient{From: peak, To: none, Angle: 90}, 0)
-}
-
 func (v *voiceSea) paint(p *ui.Painter, r ui.Rect, radius float32, t float64, reduce bool) {
 	level := max(v.level, seaQuietLevel)
 	p.Clip(r, radius, func() {
@@ -156,7 +145,7 @@ func (v *voiceSea) paint(p *ui.Painter, r ui.Rect, radius float32, t float64, re
 		if v.glow > 0.5 {
 			barH := float32(3)
 			barRect := ui.Rect{X: r.X, Y: r.Y + r.H - barH, W: r.W, H: barH}
-			p.Fill(barRect, tokSkyFoam.Alpha(0.28*v.presence), 0)
+			p.Fill(barRect, tokSkyFoam.Alpha(seaGlowAlpha*v.presence), 0)
 			if !reduce {
 				half := r.W * 0.26
 				pos := float32(math.Mod(t, seaGlowPeriod) / seaGlowPeriod)
@@ -209,19 +198,36 @@ func (v *voiceSea) paint(p *ui.Painter, r ui.Rect, radius float32, t float64, re
 // It never changes layout or window size, so a hold-to-talk press keeps its pointer target in place.
 func AttachVoiceSea(el ui.Element, radius float32, moodFn func() seaMood, rmsFn func() float32, reduceMotionFn func() bool) ui.Element {
 	sea := &voiceSea{}
+	// Cache latest reactive values via ui.Watch (which runs compute immediately in its own
+	// tracking scope without subscribing the enclosing ui.Dynamic) so Draw() never calls .Get().
+	curMood := seaIdle
+	if moodFn != nil {
+		ui.Watch(moodFn, func(next, _ seaMood) {
+			curMood = next
+			el.Repaint()
+		})
+	}
+	var curRMS float32
+	if rmsFn != nil {
+		ui.Watch(rmsFn, func(next, _ float32) {
+			curRMS = next
+			el.Repaint()
+		})
+	}
+	curReduce := false
+	if reduceMotionFn != nil {
+		ui.Watch(reduceMotionFn, func(next, _ bool) {
+			curReduce = next
+			el.Repaint()
+		})
+	}
 	el.Draw(func(p *ui.Painter, r ui.Rect) {
 		if p == nil || r.Empty() {
 			return
 		}
-		mood := seaIdle
-		if moodFn != nil {
-			mood = moodFn()
-		}
-		reduce := p.ReduceMotion() || (reduceMotionFn != nil && reduceMotionFn())
-		var rms float32
-		if rmsFn != nil {
-			rms = rmsFn()
-		}
+		mood := curMood
+		reduce := p.ReduceMotion() || curReduce
+		rms := curRMS
 		now := p.Now()
 		moving := sea.advance(now, mood, rms, reduce)
 		if sea.presence <= 0 {
@@ -240,15 +246,6 @@ func AttachVoiceSea(el ui.Element, radius float32, moodFn func() seaMood, rmsFn 
 			}
 		}
 	})
-	if moodFn != nil {
-		ui.Watch(moodFn, func(_, _ seaMood) { el.Repaint() })
-	}
-	if rmsFn != nil {
-		ui.Watch(rmsFn, func(_, _ float32) { el.Repaint() })
-	}
-	if reduceMotionFn != nil {
-		ui.Watch(reduceMotionFn, func(_, _ bool) { el.Repaint() })
-	}
 	return el
 }
 

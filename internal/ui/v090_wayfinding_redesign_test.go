@@ -97,8 +97,8 @@ func TestV090_UnifiedTaskPanelHonestStepsAndRecentTasks(t *testing.T) {
 	qi.ExecMode.Set(true)
 	qi.ShowTaskPanelFooter.Set(true)
 	qi.SetExecProgress(true, 2, []string{"打开 Safari 浏览器"}, "在地址栏输入 google.com")
-	qi.AddRecentTask("打开计算器", "14:20", true)
 	qi.AddRecentTask("整理下载文件夹", "13:50", false)
+	qi.AddRecentTask("打开计算器", "14:20", true)
 
 	var replayed string
 	var undone bool
@@ -111,7 +111,7 @@ func TestV090_UnifiedTaskPanelHonestStepsAndRecentTasks(t *testing.T) {
 	if w < islandSheetTaskPanelWidth {
 		t.Fatalf("expanded Task Panel width=%d, want >= %d", w, islandSheetTaskPanelWidth)
 	}
-	tt := mygoui.NewTester(func() { RenderQuickInput(qi) }, float32(w), float32(h+20))
+	tt := mygoui.NewTester(func() { RenderQuickInput(qi) }, float32(w), float32(h))
 	defer tt.Close()
 	tt.Frame()
 
@@ -128,6 +128,11 @@ func TestV090_UnifiedTaskPanelHonestStepsAndRecentTasks(t *testing.T) {
 			t.Fatalf("Task Panel missing %q, texts=%v", want, tt.Texts())
 		}
 	}
+	if allBtn, ok := tt.Find(v090Label(LangZH, "tp_all_settings")); !ok {
+		t.Fatal("missing bottom All Settings button")
+	} else if allBtn.Y+allBtn.H > float32(h)+1 {
+		t.Fatalf("Task Panel bottom button clipped: bottom=%.1f > desiredH=%d", allBtn.Y+allBtn.H, h)
+	}
 
 	if err := tt.Click(v090Label(LangZH, "tp_replay") + " · 打开计算器"); err != nil {
 		t.Fatalf("click Replay on recent task: %v", err)
@@ -135,7 +140,7 @@ func TestV090_UnifiedTaskPanelHonestStepsAndRecentTasks(t *testing.T) {
 	if replayed != "打开计算器" {
 		t.Fatalf("OnReplayTask got %q, want %q", replayed, "打开计算器")
 	}
-	if err := tt.Click(v090Label(LangZH, "tp_undo")); err != nil {
+	if err := tt.Click(v090Label(LangZH, "tp_undo") + " · 打开计算器"); err != nil {
 		t.Fatalf("click Undo on recent task: %v", err)
 	}
 	if !undone {
@@ -146,6 +151,82 @@ func TestV090_UnifiedTaskPanelHonestStepsAndRecentTasks(t *testing.T) {
 	}
 	if !voiceToggled {
 		t.Fatal("expected OnToggleVoice callback")
+	}
+
+	// Switching off ExecMode hides the Undo button so non-exec users never see a dead control.
+	qi.ExecMode.Set(false)
+	tt.Frame()
+	if _, ok := tt.Find(v090Label(LangZH, "tp_undo") + " · 打开计算器"); ok {
+		t.Fatal("Undo button must stay hidden when ExecMode is disabled")
+	}
+}
+
+func TestV090_ControlCenterSidebarFitsLongLocales(t *testing.T) {
+	mygoui.TakeTurn(t)
+	for _, lang := range []Language{LangEN, LangDE, LangES, LangFR} {
+		cfg := config.DefaultConfig()
+		cfg.Provider.Active = config.ProviderOpenAI
+		st := NewSettingsState(mygoui.NewSignal(lang), cfg, true, nil)
+		tt := mygoui.NewTester(func() { RenderSettings(st) }, 920, 640)
+		tt.Frame()
+		for _, key := range []string{"cc_tab_ai_voice", "cc_tab_safety_perms", "cc_tab_general"} {
+			lbl := v090Label(lang, key)
+			rect, ok := tt.Find(lbl)
+			if !ok {
+				t.Fatalf("locale=%s missing sidebar tab %q", lang, lbl)
+			}
+			if rect.X+rect.W > 214 {
+				t.Fatalf("locale=%s sidebar tab %q overflowed 214px sidebar: right=%.1f", lang, lbl, rect.X+rect.W)
+			}
+		}
+		tt.Close()
+	}
+}
+
+func TestV090_OnboardingPlatformSwitchInvalidatesProviderReady(t *testing.T) {
+	mygoui.TakeTurn(t)
+	st := NewOnboardingUIState(
+		mygoui.NewSignal(LangEN),
+		control.OnboardingState{Step: control.OnboardingStepProviderSetup},
+		control.PermissionSnapshot{ScreenRecording: "granted", Microphone: "granted"},
+	)
+	st.SelectedPlatform.Set(config.PlatformOpenAI)
+	st.ProviderReady.Set(true)
+	st.ProbeStatusText.Set("Connected")
+
+	setOnboardingPlatform(st, config.PlatformGemini)
+	if st.ProviderReady.Peek() {
+		t.Fatal("switching platform must reset ProviderReady to false until newly verified")
+	}
+	if st.ProbeStatusText.Peek() != "" {
+		t.Fatalf("switching platform must clear stale ProbeStatusText, got %q", st.ProbeStatusText.Peek())
+	}
+}
+
+func TestV090_WCAGContrastOnNordicCeramicAccentAndRoutePill(t *testing.T) {
+	dark := GlacierDarkTheme()
+	if ratio := wcagContrastRatio(dark.AccentHover, dark.AccentText); ratio < 4.5 {
+		t.Fatalf("Dark AccentHover vs AccentText contrast=%.2f, want >= 4.5", ratio)
+	}
+	_, darkAccentInk, ok := tokAccentInk.Pair()
+	if !ok {
+		t.Fatal("tokAccentInk must define light and dark colors")
+	}
+	if ratio := wcagContrastRatio(dark.Surface, darkAccentInk); ratio < 4.5 {
+		t.Fatalf("Dark Surface vs tokAccentInk contrast=%.2f, want >= 4.5", ratio)
+	}
+	lightSig, darkSig, ok := tokSignal.Pair()
+	if !ok {
+		t.Fatal("tokSignal must define light and dark colors")
+	}
+	if ratio := wcagContrastRatio(tokSignalInk, lightSig); ratio < 4.5 {
+		t.Fatalf("Light route step numeral white-bg vs tokSignal contrast=%.2f, want >= 4.5", ratio)
+	}
+	if ratio := wcagContrastRatio(tokSignalInk, darkSig); ratio < 4.5 {
+		t.Fatalf("Dark route step numeral white-bg vs tokSignal contrast=%.2f, want >= 4.5", ratio)
+	}
+	if ratio := wcagContrastRatio(gradPrimaryPill.From, tokOnPrimary); ratio < 4.5 {
+		t.Fatalf("gradPrimaryPill.From vs tokOnPrimary contrast=%.2f, want >= 4.5", ratio)
 	}
 }
 
@@ -310,7 +391,7 @@ func TestV090_ExportWayfindingPreviewRenders(t *testing.T) {
 			qi.OnUndoLastTask = func() {}
 			qi.OnReplayTask = func(string) {}
 			w, h := qi.DesiredSizePeek()
-			tt := mygoui.NewTester(func() { RenderQuickInput(qi) }, float32(w), float32(h+12))
+			tt := mygoui.NewTester(func() { RenderQuickInput(qi) }, float32(w), float32(h))
 			tt.Advance(300 * time.Millisecond)
 			tt.Frame()
 			save("task_panel_"+tc.suffix+".png", tt.Image())

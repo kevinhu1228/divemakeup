@@ -5015,25 +5015,23 @@ func (a *DesktopApp) applyExecTaskStatusForGen(gen uint64, st uiclient.ExecTaskS
 	a.foldExecTaskCost(st)
 	terminal := isTerminalExecTaskState(st.State)
 	var stepSummariesCopy []string
-	if !terminal && st.StepCount > 0 {
-		if stepSum := localizeCanonicalExecSummary(a.currentLangSnapshot(), sanitizeDiagDetail(st.Summary)); stepSum != "" {
-			a.execTaskMu.Lock()
-			if a.execTaskGen == gen {
-				n := len(a.execTaskStepSummaries)
-				if n == 0 || a.execTaskStepSummaries[n-1] != stepSum {
-					if n >= 16 {
-						copy(a.execTaskStepSummaries, a.execTaskStepSummaries[1:])
-						a.execTaskStepSummaries[n-1] = stepSum
-					} else {
-						a.execTaskStepSummaries = append(a.execTaskStepSummaries, stepSum)
-					}
+	var activeStepSummary string
+	if !terminal {
+		if st.StepCount > 0 {
+			activeStepSummary = localizeCanonicalExecSummary(a.currentLangSnapshot(), sanitizeDiagDetail(st.Summary))
+		}
+		a.execTaskMu.Lock()
+		if activeStepSummary != "" && a.execTaskGen == gen {
+			n := len(a.execTaskStepSummaries)
+			if n == 0 || a.execTaskStepSummaries[n-1] != activeStepSummary {
+				if n >= 16 {
+					copy(a.execTaskStepSummaries, a.execTaskStepSummaries[1:])
+					a.execTaskStepSummaries[n-1] = activeStepSummary
+				} else {
+					a.execTaskStepSummaries = append(a.execTaskStepSummaries, activeStepSummary)
 				}
 			}
-			stepSummariesCopy = append(stepSummariesCopy, a.execTaskStepSummaries...)
-			a.execTaskMu.Unlock()
 		}
-	} else if !terminal {
-		a.execTaskMu.Lock()
 		stepSummariesCopy = append(stepSummariesCopy, a.execTaskStepSummaries...)
 		a.execTaskMu.Unlock()
 	}
@@ -5090,21 +5088,28 @@ func (a *DesktopApp) applyExecTaskStatusForGen(gen uint64, st uiclient.ExecTaskS
 				stage := formatExecTaskStage(lang, st)
 				if terminal {
 					a.QuickInput.SetExecProgress(false, 0, nil, "")
+					if strings.EqualFold(strings.TrimSpace(st.State), "failed") {
+						// Avoid rendering duplicate gray reply drawer underneath the red ErrorText pill on failure.
+						a.QuickInput.UpdateStreamingReply("")
+					} else if stage != "" {
+						if strings.EqualFold(strings.TrimSpace(st.State), "cancelled") && (a.execCancelWasVoice.Load() || (gen > 0 && a.execCancelVoiceGen.Load() == gen)) {
+							stage = v078For(lang).VoiceStoppedByCommand
+						}
+						a.QuickInput.UpdateStreamingReply(stage)
+					}
 				} else {
 					completed := stepSummariesCopy
-					if len(completed) > 0 && stage != "" && completed[len(completed)-1] == stage {
+					activeText := localizeCanonicalExecSummary(lang, sanitizeDiagDetail(st.Summary))
+					if activeText == "" {
+						activeText = activeStepSummary
+					}
+					if len(completed) > 0 && activeStepSummary != "" && completed[len(completed)-1] == activeStepSummary {
 						completed = completed[:len(completed)-1]
 					}
-					a.QuickInput.SetExecProgress(true, stepNum, completed, stage)
-				}
-				if strings.EqualFold(strings.TrimSpace(st.State), "failed") {
-					// Avoid rendering duplicate gray reply drawer underneath the red ErrorText pill on failure.
-					a.QuickInput.UpdateStreamingReply("")
-				} else if stage != "" {
-					if strings.EqualFold(strings.TrimSpace(st.State), "cancelled") && (a.execCancelWasVoice.Load() || (gen > 0 && a.execCancelVoiceGen.Load() == gen)) {
-						stage = v078For(lang).VoiceStoppedByCommand
+					if activeText == "" {
+						activeText = v090Label(lang, "tp_working")
 					}
-					a.QuickInput.UpdateStreamingReply(stage)
+					a.QuickInput.SetExecProgress(true, stepNum, completed, activeText)
 				}
 				if terminal && a.QuickInput.Busy != nil {
 					a.QuickInput.Busy.Set(false)
@@ -5580,6 +5585,9 @@ func (a *DesktopApp) clearExecTaskUIStateForGen(gen uint64, showCancelled bool) 
 				if a.LiveBar.ExecTaskStage != nil {
 					a.LiveBar.ExecTaskStage.Set("")
 				}
+				if a.LiveBar.ExecStepNumber != nil {
+					a.LiveBar.ExecStepNumber.Set(0)
+				}
 				if a.LiveBar.Busy != nil {
 					a.LiveBar.Busy.Set(false)
 				}
@@ -5602,6 +5610,7 @@ func (a *DesktopApp) clearExecTaskUIStateForGen(gen uint64, showCancelled bool) 
 				if a.QuickInput.LastSubmittedText != nil {
 					a.QuickInput.LastSubmittedText.Set("")
 				}
+				a.QuickInput.SetExecProgress(false, 0, nil, "")
 				if showCancelled {
 					msg := copyFor(a.QuickInput.Lang.Get()).ExecStageCancelled
 					if wasVoice {
@@ -13058,6 +13067,11 @@ func (a *DesktopApp) Run() error {
 				})
 				mygo.RunOnMain(func() {
 					openControlCenter(TabModels)
+					a.Dispatcher.Post(WindowRoleSettings, func() {
+						if a.Settings != nil && a.Settings.AdvancedAIExpanded != nil {
+							a.Settings.AdvancedAIExpanded.Set(true)
+						}
+					})
 				})
 			}()
 		})
@@ -13077,6 +13091,11 @@ func (a *DesktopApp) Run() error {
 		a.QuickInput.OnConnectAI = func() {
 			closeIslandSheet()
 			openControlCenter(TabModels)
+			a.Dispatcher.Post(WindowRoleSettings, func() {
+				if a.Settings != nil && a.Settings.AdvancedAIExpanded != nil {
+					a.Settings.AdvancedAIExpanded.Set(true)
+				}
+			})
 		}
 		a.QuickInput.OnOpenPractice = func() {
 			if a.QuickInput.OnLocalCommand != nil {
@@ -13579,16 +13598,22 @@ func (a *DesktopApp) Run() error {
 			openControlCenter(TabModels)
 		}
 		a.QuickInput.OnReplayTask = func(prompt string) {
+			if a.QuickInput.ErrorText != nil {
+				a.QuickInput.ErrorText.Set("")
+			}
+			if a.QuickInput.StatusHint != nil {
+				a.QuickInput.StatusHint.Set("")
+			}
 			if a.QuickInput.OnSubmit != nil {
 				a.QuickInput.OnSubmit(prompt)
 			}
 		}
 		a.QuickInput.OnUndoLastTask = func() {
-			if !a.isExecModeActive() || a.QuickInput.OnSubmit == nil {
+			if !a.isExecModeActive() {
+				a.postWindowLockHint(v0715Label(a.currentLangSnapshot(), "undo_requires_exec"))
 				return
 			}
-			lang := a.QuickInput.Lang.Peek()
-			a.QuickInput.OnSubmit(v090Label(lang, "tp_undo_prompt"))
+			go a.handleUndoCommandAsync()
 		}
 		a.QuickInput.OnToggleVoice = func() {
 			if a.QuickInput.VoiceEnabled != nil {
@@ -13807,7 +13832,6 @@ func (a *DesktopApp) Run() error {
 					return
 				}
 			}
-			a.QuickInput.AddRecentTask(text, time.Now().Format("15:04"), a.isExecModeActive())
 			a.islandBusy.Store(true)
 			a.turnBusy.Store(true)
 			a.triggerTrayRefresh()
@@ -13884,6 +13908,13 @@ func (a *DesktopApp) Run() error {
 					return
 				}
 				a.Logger.Info("turn submitted", "epoch", a.Epochs.Current(), "turn", turnID, "len", len(execPrompt))
+				canUndo := a.isExecModeActive()
+				submittedAt := time.Now().Format("15:04")
+				a.Dispatcher.Post(WindowRoleQuickInput, func() {
+					if a.QuickInput != nil {
+						a.QuickInput.AddRecentTask(origPrompt, submittedAt, canUndo)
+					}
+				})
 			}(text, resolved)
 		}
 
@@ -14124,10 +14155,15 @@ func (a *DesktopApp) Run() error {
 						a.Logger.Warn("persist voice enabled failed", "err", err)
 						actual := a.Core.Config().Audio.MicEnabled
 						a.Dispatcher.Post(WindowRoleQuickInput, func() {
-							if a.voiceEnabledSeq.Load() != mySeq || a.QuickInput == nil || a.QuickInput.QuickSettings == nil {
+							if a.voiceEnabledSeq.Load() != mySeq || a.QuickInput == nil {
 								return
 							}
-							a.QuickInput.QuickSettings.VoiceEnabled.Set(actual)
+							if a.QuickInput.VoiceEnabled != nil {
+								a.QuickInput.VoiceEnabled.Set(actual)
+							}
+							if a.QuickInput.QuickSettings != nil && a.QuickInput.QuickSettings.VoiceEnabled != nil {
+								a.QuickInput.QuickSettings.VoiceEnabled.Set(actual)
+							}
 						})
 						return
 					}
