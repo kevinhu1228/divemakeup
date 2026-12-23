@@ -992,8 +992,16 @@ func main() {
 		}
 		var propResp ipc.ProposalResponse
 		if err := client.Call(ctx, ipc.MsgActionProposal, ipc.ProposalRequest{Proposal: prop}, &propResp); err != nil {
+			relCtx, relCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = client.Call(relCtx, ipc.MsgLeaseRelease, ipc.LeaseRequest{}, nil)
+			relCancel()
 			logger.Error("proposal rejected", "err", err)
 			os.Exit(1)
+		}
+		if propResp.Result.ChallengeID == "" {
+			relCtx, relCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = client.Call(relCtx, ipc.MsgLeaseRelease, ipc.LeaseRequest{}, nil)
+			relCancel()
 		}
 		_ = json.NewEncoder(os.Stdout).Encode(propResp.Result)
 		return

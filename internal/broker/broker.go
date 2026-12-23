@@ -832,6 +832,13 @@ func (b *SafetyBroker) ResetWebTaint() {
 	b.mu.Unlock()
 }
 
+func (b *SafetyBroker) isWriteOwnerDisconnecting() bool {
+	b.mu.Lock()
+	disc := b.writeOwnerDisconnecting
+	b.mu.Unlock()
+	return disc
+}
+
 // UndoLastAction pops and executes the top LIFO ActionJournal entry if and only if it belongs
 // to the current epoch, is deterministically reversible, passes fail-closed broker health checks,
 // and (for window-pinned inverses) the active foreground window still matches the original target.
@@ -840,11 +847,26 @@ func (b *SafetyBroker) UndoLastAction(ctx context.Context) ipc.UndoActionRespons
 	if b == nil || b.journal == nil || b.executor == nil || b.verifier == nil {
 		return ipc.UndoActionResponse{Status: "failed", Detail: "broker undo dependencies unavailable"}
 	}
-	if b.draining.Load() || b.stopping.Load() || b.readOnlyLocked.Load() || !b.monitorHealthy.Load() {
+	if b.draining.Load() || b.readOnlyLocked.Load() || !b.monitorHealthy.Load() {
 		return ipc.UndoActionResponse{Status: "failed", Detail: "broker is not accepting undo actions"}
 	}
 	if err := ctx.Err(); err != nil {
 		return ipc.UndoActionResponse{Status: "failed", Detail: "undo context cancelled"}
+	}
+	// If a short-lived writer subprocess just closed its IPC socket, wait briefly (<=250ms)
+	// for onPrincipalDisconnectInternal (RevokeMCPControlChange) to finish releasing dispatchMu
+	// and clearing b.stopping so immediate post-exit Undo never races socket-EOF teardown.
+	if b.isWriteOwnerDisconnecting() {
+		deadline := time.Now().Add(250 * time.Millisecond)
+		for (b.isWriteOwnerDisconnecting() || b.stopping.Load()) && time.Now().Before(deadline) {
+			if err := ctx.Err(); err != nil {
+				return ipc.UndoActionResponse{Status: "failed", Detail: "undo context cancelled"}
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	}
+	if b.draining.Load() || b.stopping.Load() || b.readOnlyLocked.Load() || !b.monitorHealthy.Load() {
+		return ipc.UndoActionResponse{Status: "failed", Detail: "broker is not accepting undo actions"}
 	}
 	if !b.dispatchMu.TryLock() {
 		return ipc.UndoActionResponse{Status: "failed", Detail: "another desktop action is currently executing"}
