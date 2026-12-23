@@ -1213,13 +1213,38 @@ func (c *SessionCore) commitPlatformBundleInternal(
 		clean.UI.OnboardingCompleted = true
 	}
 
+	// Reconcile dedicated mutable-URL role secret slots atomically under opMu against the true
+	// latest c.cfg -> clean transition (eliminating pre-probe TOCTOU and covering all 7 role slots,
+	// including DecisionOpenAIAPIKey and DecisionJevAPIKey; Kimi P1-1 & P1-2).
+	mergedDeletes := slices.Clone(secretDeletes)
+	prevOrigins := hostOriginsForConfig(c.cfg)
+	nextOrigins := hostOriginsForConfig(clean)
+	for _, roleSlot := range []config.SecretKey{
+		config.SecretKeyPlannerAPIKey,
+		config.SecretKeyGroundingAPIKey,
+		config.SecretKeyDecisionCustomAPIKey,
+		config.SecretKeyDecisionOpenAIAPIKey,
+		config.SecretKeyDecisionJevAPIKey,
+		config.SecretKeySTTAPIKey,
+		config.SecretKeyTTSAPIKey,
+	} {
+		if _, updating := secretUpdates[roleSlot]; updating || slices.Contains(mergedDeletes, roleSlot) {
+			continue
+		}
+		prevOrig := prevOrigins[roleSlot]
+		nextOrig := nextOrigins[roleSlot]
+		if prevOrig != "" && nextOrig != "" && prevOrig != nextOrig {
+			mergedDeletes = append(mergedDeletes, roleSlot)
+		}
+	}
+
 	// Keep opMu held through persistence so concurrent RevokeAllThirdPartyAIConsents / SaveUIPatch
 	// / Close cannot interleave and have their disk updates clobbered by a stale snapshot.
 	if c.cfgStore != nil {
-		if err := config.TransactionalApplyPlatformBundle(c.cfgStore, c.secrets, clean, secretUpdates, secretDeletes); err != nil {
+		if err := config.TransactionalApplyPlatformBundle(c.cfgStore, c.secrets, clean, secretUpdates, mergedDeletes); err != nil {
 			return false, nil, err
 		}
-	} else if err := applySecretsAtomic(c.secrets, secretUpdates, secretDeletes); err != nil {
+	} else if err := applySecretsAtomic(c.secrets, secretUpdates, mergedDeletes); err != nil {
 		return false, nil, err
 	}
 	c.InvalidateSecretCache()

@@ -235,7 +235,7 @@ func (s *StructuredDecisionEngine) Decide(ctx context.Context, obs *domain.Obser
 	start := time.Now()
 	statusCode, raw, err := doRequest(payload)
 	if err == nil && (statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity) && thinkingInjected && ctx.Err() == nil {
-		config.StripDisableThinkingPayload(payload)
+		config.StripInjectedDisableThinkingPayload(payload, !config.IsOpenCodeEndpoint(s.endpoint))
 		delete(payload, "temperature")
 		statusCode, raw, err = doRequest(payload)
 	}

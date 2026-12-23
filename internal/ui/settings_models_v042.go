@@ -117,6 +117,7 @@ var canonicalVendorVaultEntries = []vendorVaultEntry{
 	{Key: config.SecretKeyAnthropicAPIKey, Icon: iconSparkles, Tint: tokAccentSoft, Fg: tokAccentStrong, ID: "vendor_anthropic", Roles: "roles_anthropic"},
 	{Key: config.SecretKeyOpenRouterAPIKey, Icon: iconGlobe, Tint: tokAccentSoft, Fg: tokAccent, ID: "vendor_openrouter", Roles: "roles_openrouter", FreeTier: true},
 	{Key: config.SecretKeyOpenCodeGoAPIKey, Icon: iconGlobe, Tint: tokAccentSoft, Fg: tokAccent, ID: "vendor_opencode_go", Roles: "roles_opencode_go"},
+	{Key: config.SecretKeyMOSSAPIKey, Icon: iconSparkles, Tint: tokAccentSoft, Fg: tokAccentStrong, ID: "vendor_moss", Roles: "roles_moss"},
 	{Key: config.SecretKeyDecisionClefAPIKey, Icon: iconZap, Tint: tokStatusOKBg, Fg: tokStatusOKFg, ID: "vendor_clef", Roles: "roles_clef", FreeTier: true},
 	{Key: config.SecretKeyGroqAPIKey, Icon: iconZap, Tint: tokStatusOKBg, Fg: tokStatusOKFg, ID: "vendor_groq", Roles: "roles_groq", FreeTier: true},
 	{Key: config.SecretKeySiliconFlowAPIKey, Icon: iconGlobe, Tint: tokStatusOKBg, Fg: tokStatusOKFg, ID: "vendor_siliconflow", Roles: "roles_siliconflow", FreeTier: true},
@@ -1325,6 +1326,8 @@ func vendorDisplayName(lang Language, sk config.SecretKey) string {
 		return "OpenRouter"
 	case config.SecretKeyOpenCodeGoAPIKey:
 		return v050Label(lang, "vendor_short_opencode_go")
+	case config.SecretKeyMOSSAPIKey:
+		return v050Label(lang, "vendor_short_moss")
 	case config.SecretKeyGroqAPIKey:
 		return "Groq"
 	case config.SecretKeySiliconFlowAPIKey:
@@ -2164,10 +2167,15 @@ func renderPrimaryDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 					ui.TextInput(state.CustomBaseURL).Placeholder(config.DefaultCustomBaseURL).Style(ccInputStyle, s.Width(s.Fill)).Label(c.SettingsCustomBaseURL)
 				})
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-					ui.Text(c.SettingsModelVersion).Style(styleMutedCaption)
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+						ui.Text(c.SettingsModelVersion).Style(styleMutedCaption)
+						ui.Spacer()
+						renderCloudModelDiscoverInlineBtn(state, lang, "custom_primary", state.CustomProtocol, state.CustomBaseURL, config.SecretKeyCustomAPIKey)
+					})
 					ui.TextInput(state.CustomModel).Placeholder(config.DefaultCustomModel).Style(ccInputStyle, s.Width(s.Fill)).Label(c.SettingsModelVersion)
 				})
 			})
+			renderCloudModelDiscoverResults(state, lang, "custom_primary", state.CustomBaseURL, state.CustomModel)
 		case activeProv == config.ProviderMock:
 			ui.Text(c.ProviderOfflineNote).Style(styleBodySub)
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8), s.Padding(s.Pad(4, 0, 0, 0))).Children(func() {
@@ -2618,10 +2626,19 @@ func renderPlannerDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 				ui.TextInput(state.PlannerBaseURL).Placeholder(config.DefaultPlannerBaseURL).Style(ccInputStyle, s.Width(s.Fill)).Label(plannerRole + " · " + c.SettingsCustomBaseURL)
 			})
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-				ui.Text(c.SettingsModelVersion).Style(styleMutedCaption)
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Text(c.SettingsModelVersion).Style(styleMutedCaption)
+					ui.Spacer()
+					if !isLocalPlanner {
+						renderCloudModelDiscoverInlineBtn(state, lang, "planner", state.PlannerProtocol, state.PlannerBaseURL, config.SecretKeyPlannerAPIKey)
+					}
+				})
 				ui.TextInput(state.PlannerModel).Placeholder(config.DefaultPlannerModel).Style(ccInputStyle, s.Width(s.Fill)).Label(plannerRole + " · " + c.SettingsModelVersion)
 			})
 		})
+		if !isLocalPlanner {
+			renderCloudModelDiscoverResults(state, lang, "planner", state.PlannerBaseURL, state.PlannerModel)
+		}
 
 		renderGlacierDivider()
 
@@ -2726,10 +2743,19 @@ func renderGroundingDetailPane(ctx *ui.Context, state *SettingsState, lang Langu
 				ui.TextInput(state.V030.GroundingBaseURL).Placeholder(config.DefaultGroundingBaseURL).Style(ccInputStyle, s.Width(s.Fill)).Label(grdRole + " · " + modelsV042Label(lang, "field_base_url"))
 			})
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-				ui.Text(modelsV042Label(lang, "field_vision_model")).Style(styleMutedCaption)
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Text(modelsV042Label(lang, "field_vision_model")).Style(styleMutedCaption)
+					ui.Spacer()
+					if !isLocalGrd {
+						renderCloudModelDiscoverInlineBtn(state, lang, "grounding", nil, state.V030.GroundingBaseURL, config.SecretKeyGroundingAPIKey)
+					}
+				})
 				ui.TextInput(state.V030.GroundingModel).Placeholder(config.DefaultGroundingModel).Style(ccInputStyle, s.Width(s.Fill)).Label(modelsV042Label(lang, "field_vision_model"))
 			})
 		})
+		if !isLocalGrd {
+			renderCloudModelDiscoverResults(state, lang, "grounding", state.V030.GroundingBaseURL, state.V030.GroundingModel)
+		}
 
 		renderGlacierDivider()
 		rawGrdURL := signalStr(state.V030.GroundingBaseURL)
@@ -2808,6 +2834,9 @@ func renderSpeechDetailPane(ctx *ui.Context, state *SettingsState, lang Language
 					case "groq_whisper":
 						lbl = v050Label(lang, "stt_groq_whisper") + " · " + v050Label(lang, "badge_free")
 						sel = curSTTProv == string(config.SpeechSTTOpenAICompat) && strings.Contains(curSTTURL, "api.groq.com")
+					case "moss_transcribe":
+						lbl = v050Label(lang, "stt_moss_transcribe")
+						sel = curSTTProv == string(config.SpeechSTTOpenAICompat) && config.IsMOSSEndpoint(curSTTURL)
 					default:
 						lbl = v050Label(lang, "stt_openai_whisper")
 						sel = curSTTProv == string(config.SpeechSTTOpenAICompat) && strings.Contains(curSTTURL, "api.openai.com")
@@ -2895,6 +2924,9 @@ func renderSpeechDetailPane(ctx *ui.Context, state *SettingsState, lang Language
 					case "local_lemonade_tts":
 						lbl = v050Label(lang, "tts_lemonade_local")
 						sel = curTTSProv == string(config.SpeechTTSLocalHTTP) && strings.Contains(curTTSURL, ":13305")
+					case "moss_tts":
+						lbl = v050Label(lang, "tts_moss_tts")
+						sel = curTTSProv == string(config.SpeechTTSOpenAICompat) && config.IsMOSSEndpoint(curTTSURL)
 					default:
 						lbl = v050Label(lang, "tts_openai_preset")
 						sel = curTTSProv == string(config.SpeechTTSOpenAICompat) && strings.Contains(curTTSURL, "api.openai.com")
@@ -2934,6 +2966,21 @@ func renderSpeechDetailPane(ctx *ui.Context, state *SettingsState, lang Language
 				})
 			})
 			ttsURL := signalStr(state.V030.TTSBaseURL)
+			if config.IsMOSSEndpoint(ttsURL) || strings.HasPrefix(strings.ToLower(strings.TrimSpace(signalStr(state.V030.TTSModel))), "moss-tts") {
+				curVoice := strings.TrimSpace(signalStr(state.V030.TTSVoice))
+				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+					ui.Text(v0716Label(lang, "moss_voices_title")).Style(styleMutedCaption)
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
+						for _, mv := range config.MOSSPublicVoices() {
+							vItem := mv
+							vLbl := mossVoiceDisplayLabel(lang, vItem.VoiceID)
+							renderPresetChipStyled(vLbl, curVoice == vItem.VoiceID, false, func() {
+								state.V030.TTSVoice.Set(vItem.VoiceID)
+							})
+						}
+					})
+				})
+			}
 			renderRoleKeyBlock(ctx, state, lang, c, keyBlockOpts{
 				slot:          config.SecretKeyTTSAPIKey,
 				draftSig:      state.KeyVault.DraftFor(config.SecretKeyTTSAPIKey),

@@ -49,7 +49,7 @@
 
 **OpenAI Skydive** が切り開いたリアルタイム画面注釈と音声デスクトップ案内ワークフローが気に入っているものの、**Windows 10/11 や Linux 対応**、**macOS 14+ 互換性**、**ソースコードの監査可能性**、あるいは **BYOK（自分の API キー持ち込み）や内蔵ローカルモデルによる $0 指導** を求める方のために、**Dive Makeup** はゼロからクリーンルーム設計で開発されました。
 
-| 比較項目 | OpenAI Skydive（プロプライエタリ） | Dive Makeup v0.7.15（オープンソース代替） |
+| 比較項目 | OpenAI Skydive（プロプライエタリ） | Dive Makeup v0.8.0（オープンソース代替） |
 | :--- | :--- | :--- |
 | **対応 OS** | ローンチ時は macOS 26+ 限定 | **macOS 14+ (`arm64`/`amd64`)**、**Windows 10/11 (`amd64`/`arm64`)**、**Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **ライセンス・基盤** | ChatGPT 付属のクローズドクライアント | **100% クリーンルーム Apache-2.0**（OSI 認定オープンソース）純 Go + MyGo `v1.0.0-beta.14` ネイティブ GPU（約 30 MB RSS、Electron/WebView 不使用） |
@@ -62,7 +62,7 @@
 
 ## スクリーンショット
 
-以下のスクリーンショットはすべて、実機の macOS（2× Retina CoreText）および Windows 11 24H2（Direct3D 11）上で動作する Dive Makeup `v0.7.15` から直接取得したものです。
+以下のスクリーンショットはすべて、実機の macOS（2× Retina CoreText）および Windows 11 24H2（Direct3D 11）上で動作する Dive Makeup `v0.8.0` から直接取得したものです。
 
 <table>
   <tr>
@@ -412,9 +412,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.7.15 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.15 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.15 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.8.0 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.8.0 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.8.0 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -472,6 +472,7 @@ make visual-offline
 | **`v0.7.12`** | 提供済み | **3 層ブラウザ指定 `open_url` ルーティング**（明示 `Action.App`、`SafetyBroker` 前面ブラウザ継承 `1 A`＋`LastOpenedBrowser` 記憶、全体アンカー複合マイクロコマンド）、**`windowLock` の `open_url` 遮断＆信頼済みブラウザ起動**（引用符拒否、macOS `-b &lt;BundleID&gt;`、Windows `HKLM`/固定パス、Linux 非同期起動）、**macOS `proc_pidpath` ロケール非依存検出**、**HTTP `413` 適応的再試行**＆**ネイティブ `node24` CI＋Gate 0** |
 | **`v0.7.13`** | 提供済み | **初回 `AI 自動` 事前選択 &amp; 正確な文言**、`aiNotConnected()` 先行チェック、**UI 改善**（主モデル必須ラベル、独立 `ShowMorePlannerPresets`、2 ペインリプレイ、言語切替修正）、**破損設定 fail-closed &amp; SQLite `secure_delete` 物理消去**、**`llama.cpp` Lite 実体化 / SONAME 修復 / `Range` / 容量確認 / 120s 起動**、**`Fallback.MaxRetries` &amp; `webTaint` リセット**、**40 文字 SHA 固定 `node24` CI** |
 | **`v0.7.14`** | 提供済み | **Linux Wayland 分数スケーリング（`1.25x`/`1.5x`/`1.75x`）&amp; `zxdg_output_manager_v1` 対応（`#23`）**、**KDE / Portal `"Entire Workspace"` 統合ストリーム &amp; `CompositeMemberCSV` 認可分離**、**比例スケールフォールバック強化** &amp; **待機なし macOS `arm64` 署名・公証** |
+| **`v0.8.0`** | **公開済み（最新）** | **Skylight 深海ウェーブ浮遊アイランド &amp; 発話後シンキング連携**（3層 RMS ベジェ波・リアルタイム発話末尾表示・水中スイープ思考演出）、**MOSS プラットフォーム（`api.mosi.cn`）正式対応**（1 キーで `Nex-N2.6`・`MOSS-Transcribe-Diarize-Pro`・`MOSS-TTS-2.0` 48kHz→24kHz 純 Go リサンプリングを一括有効化）、および **クラウド `GET /v1/models` 一括取得 + 8 言語能力バッジ + キー貼付時の自動プラットフォーム切替** |
 | **`v0.7.15`** | **提供済み（最新）** | **ゼロ LLM Web アプリ URL ルーティング &amp; ハイブリッドフォールバック**（`open Gmail`、`YouTube`、`GitHub`、`Notion`、`Figma`＋`[open_app_not_found]` 自動プランナー復帰）、**7 種のプライバシー一時停止理由コード &amp; 正確なベンダー表示**（`gemini-3.5-flash-lite`＋Live/Realtime HTTP 自動再マップ）、**4-in-1 自己診断**（`視覚テスト`・`診断コピー`・`承認リハーサル`＋macOS TCC リセット）、**マイク選択＋6 秒テスト＋メモリ内音声再試行＋`SegmentCoalescer`**、**8 言語 LIFO「元に戻す」**、**2 段階ホバー空間指定＋「それをクリック」**、**パスワード欄・危険動詞ハードフロア** &amp; **意味的 `PostVerifier`・Win11 `SM_SWAPBUTTON` / `EcoQoS` / MPO 強化** |
 | **`v0.8` – `v0.9`** | 計画中 | タスク単位暗号化コンテキストメモリ、**`Dive Runtime`** ヘッドレス Go SDK ＆ **`Dive Benchmark`** 再現可能な公開評価ベンチマーク |
 | **`v1.0`** | 計画中 | クロスプラットフォーム安定版認定、第三者セキュリティ監査＆各ストア・パッケージマネージャー配信 |
@@ -486,7 +487,7 @@ Dive Makeup は AGPL・GPL・未許諾・プロプライエタリコードを一
 - [プライバシーポリシー（`dive.makeup/privacy`）](https://dive.makeup/privacy)
 - [サポートセンター（`dive.makeup/support`）](https://dive.makeup/support)
 - [Glacier Ceramic &amp; Liquid Glass デザイン仕様](docs/DESIGN.md)
-- [プロダクトロードマップ（`v0.7.15` – `v1.0`）](docs/ROADMAP.md)
+- [プロダクトロードマップ（`v0.8.0` – `v1.0`）](docs/ROADMAP.md)
 - [ADR-0001: アーキテクチャベースライン](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: M1 読み取り専用境界](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: M1.5 制御実行と SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

@@ -229,6 +229,7 @@ func GroundingCloudPresets() []GroundingCloudPreset {
 	return []GroundingCloudPreset{
 		{ID: "siliconflow_qwen3vl", Label: "SiliconFlow Qwen3-VL", BaseURL: "https://api.siliconflow.cn/v1", Model: "Qwen/Qwen3-VL-8B-Instruct", FreeTier: true},
 		{ID: "openrouter_free", Label: "OpenRouter Free", BaseURL: "https://openrouter.ai/api/v1", Model: "openrouter/free", FreeTier: true},
+		{ID: "moss_nex_n26", Label: "MOSS Nex-N2.6", BaseURL: DefaultMOSSBaseURL, Model: DefaultMOSSVisionModel},
 		{ID: "openrouter_gemini35", Label: "OpenRouter Gemini 3.5 Flash", BaseURL: "https://openrouter.ai/api/v1", Model: "google/gemini-3.5-flash"},
 		{ID: "bigmodel_glm5v_turbo", Label: "Zhipu GLM-5V-Turbo", BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "GLM-5V-Turbo"},
 		{ID: "bigmodel_glm46v", Label: "Zhipu GLM-4.6V", BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "GLM-4.6V"},
@@ -253,6 +254,7 @@ func PlannerCloudPresets() []CloudModelPreset {
 		{ID: "deepseek_flash", Label: "DeepSeek Flash", BaseURL: "https://api.deepseek.com/v1", Model: "deepseek-flash", Protocol: CustomProtocolOpenAI},
 		{ID: "deepseek_v4_pro", Label: "DeepSeek V4 Pro", BaseURL: "https://api.deepseek.com/v1", Model: "deepseek-v4-pro", Protocol: CustomProtocolOpenAI},
 		{ID: "openrouter_free", Label: "OpenRouter Free", BaseURL: "https://openrouter.ai/api/v1", Model: "openrouter/free", Protocol: CustomProtocolOpenAI, FreeTier: true},
+		{ID: "moss_nex_n26", Label: "MOSS Nex-N2.6", BaseURL: DefaultMOSSBaseURL, Model: DefaultMOSSVisionModel, Protocol: CustomProtocolOpenAI},
 		{ID: "openrouter_sonnet", Label: "OpenRouter Claude Sonnet 5.5", BaseURL: "https://openrouter.ai/api/v1", Model: "anthropic/claude-sonnet-5-5", Protocol: CustomProtocolOpenAI},
 		{ID: "openrouter_gpt62", Label: "OpenRouter gpt-6.2-sol", BaseURL: "https://openrouter.ai/api/v1", Model: "openai/gpt-6.2-sol", Protocol: CustomProtocolOpenAI},
 		{ID: "bigmodel_glm54", Label: "Zhipu GLM-5.4", BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "GLM-5.4", Protocol: CustomProtocolOpenAI},
@@ -271,6 +273,7 @@ func CustomPrimaryPresets() []CloudModelPreset {
 		{ID: "deepseek_flash", Label: "DeepSeek Flash", BaseURL: "https://api.deepseek.com/v1", Model: "deepseek-flash", Protocol: CustomProtocolOpenAI},
 		{ID: "openrouter_free", Label: "OpenRouter Free", BaseURL: "https://openrouter.ai/api/v1", Model: "openrouter/free", Protocol: CustomProtocolOpenAI, FreeTier: true},
 		{ID: "bigmodel_glm5v_turbo", Label: "GLM-5V-Turbo", BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "GLM-5V-Turbo", Protocol: CustomProtocolOpenAI},
+		{ID: "moss_nex_n26", Label: "MOSS Nex-N2.6", BaseURL: DefaultMOSSBaseURL, Model: DefaultMOSSVisionModel, Protocol: CustomProtocolOpenAI},
 		{ID: "openrouter_gemini35", Label: "Gemini 3.5 (OR)", BaseURL: "https://openrouter.ai/api/v1", Model: "google/gemini-3.5-flash", Protocol: CustomProtocolOpenAI},
 		{ID: "bigmodel_glm46v", Label: "GLM-4.6V", BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "GLM-4.6V", Protocol: CustomProtocolOpenAI},
 		{ID: "modelscope_qwen3vl", Label: "ModelScope VL", BaseURL: "https://api-inference.modelscope.cn/v1", Model: "Qwen/Qwen3-VL-8B-Instruct", Protocol: CustomProtocolOpenAI, FreeTier: true},
@@ -328,6 +331,7 @@ func SpeechSTTPresets() []SpeechSTTPreset {
 		{ID: "local_whisper", Provider: SpeechSTTLocalWhisper, BaseURL: DefaultSTTBaseURL, Model: DefaultSTTModel},
 		{ID: "local_lemonade_stt", Provider: SpeechSTTLocalWhisper, BaseURL: DefaultLemonadeBaseURL, Model: DefaultLemonadeSTTModel},
 		{ID: "groq_whisper", Provider: SpeechSTTOpenAICompat, BaseURL: "https://api.groq.com/openai/v1", Model: "whisper-large-v3", FreeTier: true},
+		{ID: "moss_transcribe", Provider: SpeechSTTOpenAICompat, BaseURL: DefaultMOSSBaseURL, Model: DefaultMOSSSTTModel},
 		{ID: "openai_whisper", Provider: SpeechSTTOpenAICompat, BaseURL: "https://api.openai.com/v1", Model: "gpt-4o-mini-transcribe"},
 	}
 }
@@ -344,6 +348,7 @@ type SpeechTTSPreset struct {
 func SpeechTTSPresets() []SpeechTTSPreset {
 	return []SpeechTTSPreset{
 		{ID: "local_lemonade_tts", Provider: SpeechTTSLocalHTTP, BaseURL: DefaultLemonadeBaseURL, Model: DefaultLemonadeTTSModel, Voice: "alloy"},
+		{ID: "moss_tts", Provider: SpeechTTSOpenAICompat, BaseURL: DefaultMOSSBaseURL, Model: DefaultMOSSTTSModel, Voice: DefaultMOSSTTSVoiceZH},
 		{ID: "openai_tts", Provider: SpeechTTSOpenAICompat, BaseURL: DefaultTTSBaseURL, Model: DefaultTTSModel, Voice: DefaultTTSVoice},
 	}
 }
@@ -382,6 +387,7 @@ var decisionPresets2026 = []DecisionPresetEntry{
 	{ID: "groq_llama", Label: "Groq Llama 3.3 70B", Backend: DecisionBackendStructured, BaseURL: "https://api.groq.com/openai/v1", Model: "llama-3.3-70b-versatile", FreeTier: true},
 	{ID: "siliconflow_qwen3vl", Label: "SiliconFlow Qwen3-VL", Backend: DecisionBackendStructured, BaseURL: "https://api.siliconflow.cn/v1", Model: "Qwen/Qwen3-VL-8B-Instruct", FreeTier: true},
 	{ID: "openrouter_free", Label: "OpenRouter Free Router", Backend: DecisionBackendStructured, BaseURL: "https://openrouter.ai/api/v1", Model: "openrouter/free", FreeTier: true},
+	{ID: "moss_nex_n26", Label: "MOSS Nex-N2.6", Backend: DecisionBackendStructured, BaseURL: DefaultMOSSBaseURL, Model: DefaultMOSSVisionModel},
 	{ID: "bigmodel_glm46v", Label: "Zhipu GLM-4.6V", Backend: DecisionBackendStructured, BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "GLM-4.6V"},
 	{ID: "modelscope_qwen3vl", Label: "ModelScope Qwen3-VL", Backend: DecisionBackendStructured, BaseURL: "https://api-inference.modelscope.cn/v1", Model: "Qwen/Qwen3-VL-8B-Instruct", FreeTier: true},
 	{ID: "vercel_gpt62", Label: "Vercel AI Gateway gpt-6.2-sol", Backend: DecisionBackendStructured, BaseURL: "https://ai-gateway.vercel.sh/v1", Model: "gpt-6.2-sol"},
@@ -449,5 +455,9 @@ func MigrateDeprecatedModelIDs(cfg Config) (Config, []string) {
 	out.Provider.CustomModel = upgrade("provider.custom_model", out.Provider.CustomBaseURL, DefaultCustomBaseURL, out.Provider.CustomModel)
 	out.Decision.StructuredModel = upgrade("decision.structured_model", out.Decision.StructuredURL, DefaultDecisionStructuredURL, out.Decision.StructuredModel)
 	out.Planner.Model = upgrade("planner.model", out.Planner.BaseURL, DefaultPlannerBaseURL, out.Planner.Model)
+	if strings.EqualFold(strings.TrimSpace(out.Speech.STTModel), "moss-transcribe-1.0") && IsMOSSEndpoint(out.Speech.STTBaseURL) {
+		notes = append(notes, "speech.stt_model: moss-transcribe-1.0 -> moss-transcribe-diarize-pro")
+		out.Speech.STTModel = DefaultMOSSSTTModel
+	}
 	return out, notes
 }

@@ -1,7 +1,21 @@
 # Changelog
 
 All notable changes to **Dive Makeup** are documented in this file.
-All Dive Makeup releases (including `v0.7.8`–`v0.7.15`, retroactively re-licensed by the copyright holder) are licensed under **Apache-2.0**.
+All Dive Makeup releases (including `v0.7.8`–`v0.8.0`, retroactively re-licensed by the copyright holder) are licensed under **Apache-2.0**.
+
+## [v0.8.0] — 2026-12-23
+
+### Skylight Deep-Water VoiceSea Floating Island & Speech-to-Answer Continuity
+- **Skylight deep-water glass island & 3-layer real-time VoiceSea wave canvas (`internal/ui/voice_sea.go`)**: Upgrades the compact floating island to deep-water glass (`skylightIslandMaterial`) with WCAG AA >= 4.5:1 verified near-white ink across light/dark themes and all 3 wave layers; real microphone RMS drives fast-rise (`55ms`) / slow-fall (`260ms`) counter-phase quadratic Bézier waves at adaptive 60/30fps and drains completely to zero idle frames when closed, with full `ReduceMotion` static fallback.
+- **Live heard-tail echo & seamless thinking bridge (`HeardText` / `AwaitingReply`)**: Displays the newest 18 wide-char units of the user's utterance inside the 260px capsule without resizing or moving the hold-to-talk pointer target; bridges the gap between finishing speech and the first model response/execution step with calm water + a `1.7s` underwater sweep light and a bounded `30s` cancellable timeout, keeping the user's heard words visible without prematurely jumping open the subtitle layer.
+
+### MOSS Platform First-Class Support (`api.mosi.cn`)
+- **1-Key full-role MOSS activation (`PlatformMOSS` / `SecretKeyMOSSAPIKey`)**: Registers `api.mosi.cn` as Dive Makeup's 12th canonical BYOK platform with host-bound OS Keychain isolation and explicit `"moss"` third-party consent tracking; entering 1 MOSS API key activates `Nex-N2.6` across Custom Primary, L1 Decision, L2 Visual Grounding, and L3 Planner (auto-injecting `reasoning_effort: "low"` and never sending unsupported `thinking.type="disabled"`), `MOSS-Transcribe-Diarize-Pro` STT, and `MOSS-TTS-2.0-Flash-Preview` TTS (with locale-aware `沐沐`/`Osric` defaults and 5 public voice quick chips in Settings).
+- **Pure-Go 48kHz→24kHz PCM16 resampling & `voice_id` wire adaptation**: Automatically sends `voice_id` UUID (omitting unsupported `speed`) and resamples `X-Audio-Sample-Rate` / WAV sample rates (including MOSS TTS's 48000Hz PCM16) down to `24000Hz` mono PCM16 in pure Go for distortion-free playback.
+
+### Model Configuration UX Upgrades (8 Locales)
+- **Live cloud `GET /v1/models` discovery (`Fetch models`)**: Exposes one-click live model discovery across Onboarding and Settings (Custom Primary, L3 Planner, and L2 Grounding) supporting both OpenAI Bearer and Anthropic `x-api-key` + `anthropic-version` auth, full inference endpoint path normalization (`/chat/completions`, `/responses`, `/messages` -> `/models`), automatic audio-only model exclusion, Grounding vision-only filtering, strict host-change & loopback credential isolation, and expandable >16-model chip lists.
+- **Deterministic capability badges & paste-key auto-platform detection**: Displays localized capability badges (`Vision` / `Reasoning` / `Voice` / `Free` / `Text`) across all 8 languages and automatically switches Onboarding to the matching platform when pasting unambiguous key prefixes (`sk-or-`, `AIza`, `sk-proj-`, `sk-sp-`) while respecting subsequent manual overrides.
 
 ## [v0.7.15] — 2026-12-23
 

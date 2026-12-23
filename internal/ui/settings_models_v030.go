@@ -54,9 +54,20 @@ type V030ModelSection struct {
 	CLIAgents                  *ui.Signal[[]OnboardingCLIAgent]
 	OnDiscoverCLIBridge        func(allowTier2 bool)
 	OnSelectCLIBridge          func(agentID string, allowTier2 bool, modelID string)
-	FallbackEnabled            *ui.Signal[bool]
-	FallbackModel              *ui.Signal[string]
-	FallbackCooldownSecs       *ui.Signal[string]
+
+	// v0.7.16 Cloud /v1/models live discovery for Custom Primary / Planner / Grounding roles.
+	CloudDiscoveredModels *ui.Signal[[]string]
+	CloudDiscoverRole     *ui.Signal[string]
+	CloudDiscoverURL      *ui.Signal[string]
+	CloudDiscoverBusy     *ui.Signal[bool]
+	CloudDiscoverStatus   *ui.Signal[string]
+	CloudDiscoverError    *ui.Signal[bool]
+	CloudDiscoverExpanded *ui.Signal[bool]
+	OnDiscoverCloudModels func(role string, protocol config.CustomProtocol, baseURL string, keySlot config.SecretKey, rawDraftKey string, excludeDedicated bool)
+
+	FallbackEnabled      *ui.Signal[bool]
+	FallbackModel        *ui.Signal[string]
+	FallbackCooldownSecs *ui.Signal[string]
 
 	// Unverified pending CLI selection kept separate from PlannerCLIBridge so Save Changes
 	// never persists an unverified CLI before async read-only verification succeeds (Pi P1-4).
@@ -108,6 +119,13 @@ func NewV030ModelSection(cfg config.Config) *V030ModelSection {
 		PlannerCLIBridgeModel:      ui.NewSignal(cliBridgeModel),
 		PlannerCLIBridgeTier2OptIn: ui.NewSignal(cliBridgeTier2),
 		CLIAgents:                  ui.NewSignalFunc[[]OnboardingCLIAgent](nil, slices.Equal),
+		CloudDiscoveredModels:      ui.NewSignalFunc[[]string](nil, slices.Equal),
+		CloudDiscoverRole:          ui.NewSignal(""),
+		CloudDiscoverURL:           ui.NewSignal(""),
+		CloudDiscoverBusy:          ui.NewSignal(false),
+		CloudDiscoverStatus:        ui.NewSignal(""),
+		CloudDiscoverError:         ui.NewSignal(false),
+		CloudDiscoverExpanded:      ui.NewSignal(false),
 		pendingCLIBridgeID:         ui.NewSignal(""),
 		pendingCLIBridgeModel:      ui.NewSignal(""),
 		FallbackEnabled:            ui.NewSignal(cfg.Fallback.Enabled),

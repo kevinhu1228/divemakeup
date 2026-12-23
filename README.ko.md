@@ -49,7 +49,7 @@
 
 **OpenAI Skydive**가 선보인 실시간 화면 주석과 음성 데스크톱 가이드 워크플로를 좋아하지만 **Windows 10/11 및 Linux 지원**, **macOS 14+ 호환성**, **소스 코드 감사 가능성**, 또는 **BYOK(개인 API 키 사용) 및 내장 로컬 모델 기반 $0 튜터링**이 필요하다면 **Dive Makeup**이 바로 그 목적을 위해 클린룸 방식으로 처음부터 설계된 대안입니다.
 
-| 비교 항목 | OpenAI Skydive (독점 소프트웨어) | Dive Makeup v0.7.15 (오픈소스 대안) |
+| 비교 항목 | OpenAI Skydive (독점 소프트웨어) | Dive Makeup v0.8.0 (오픈소스 대안) |
 | :--- | :--- | :--- |
 | **지원 OS** | 출시 기준 macOS 26+ 전용 | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **라이선스 및 런타임** | ChatGPT 내장 클로즈드 클라이언트 | **100% 클린룸 Apache-2.0** (OSI 승인 오픈소스) 순수 Go + MyGo `v1.0.0-beta.14` 네이티브 GPU (~30 MB RSS, Electron/WebView 없음) |
@@ -62,7 +62,7 @@
 
 ## 제품 스크린샷
 
-아래 스크린샷은 모두 실제 macOS(2× Retina CoreText) 및 Windows 11 24H2(Direct3D 11) 환경에서 실행된 Dive Makeup `v0.7.15` 화면을 직접 캡처한 것입니다.
+아래 스크린샷은 모두 실제 macOS(2× Retina CoreText) 및 Windows 11 24H2(Direct3D 11) 환경에서 실행된 Dive Makeup `v0.8.0` 화면을 직접 캡처한 것입니다.
 
 <table>
   <tr>
@@ -407,9 +407,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.7.15 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.15 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.15 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.8.0 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.8.0 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.8.0 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -467,7 +467,8 @@ make visual-offline
 | **`v0.7.12`** | 출시됨 | **3계층 브라우저 지정 `open_url` 라우팅** (명시적 `Action.App`, `SafetyBroker` 전면 브라우저 상속 `1 A` + `LastOpenedBrowser` 기억, 전체 앵커 복합 마이크로 명령), **`windowLock` `open_url` 차단 &amp; 신뢰 브라우저 실행** (따옴표 거부, macOS `-b &lt;BundleID&gt;`, Windows `HKLM`/고정 경로, Linux 비동기 실행), **macOS `proc_pidpath` 로캘 비의존 감지**, **HTTP `413` 적응형 재시도** &amp; **네이티브 `node24` CI + Gate 0** |
 | **`v0.7.13`** | 출시됨 | **첫 실행 `AI 자동` 사전 선택 &amp; 정확한 문구**, 실행 전 `aiNotConnected()`, **UI 개선**(필수 라벨, 독립 `ShowMorePlannerPresets`, 2패널 리플레이, 언어 드롭다운 버그 수정), **손상 설정 fail-closed &amp; SQLite `secure_delete` 물리 삭제**, **`llama.cpp` Lite 강화(120s/`Range`/SONAME/디스크 점검)**, **`Fallback.MaxRetries` &amp; `webTaint` 초기화**, **40자 SHA 고정 `node24` CI** |
 | **`v0.7.14`** | 출시됨 | **Linux Wayland 분수 배율(`1.25x`/`1.5x`/`1.75x`) 및 `zxdg_output_manager_v1` 지원(`#23`)**, **KDE / Portal `"Entire Workspace"` 통합 스트림 및 `CompositeMemberCSV` 권한 격리**, **비례 배율 폴백 강화** 및 **대기 없는 macOS `arm64` 서명·공증** |
-| **`v0.7.15`** | **출시됨 (최신)** | **제로 LLM 웹앱 URL 라우팅 &amp; 하이브리드 폴백**(`open Gmail`, `YouTube`, `GitHub`, `Notion`, `Figma` + `[open_app_not_found]` 플래너 복구), **7종 개인정보 일시중지 사유 코드 &amp; 정확한 벤더 표기**(`gemini-3.5-flash-lite` + Live/Realtime HTTP 자동 매핑), **4-in-1 컴퓨터 점검**(`비전 테스트`, `요약 복사`, `승인 연습` + macOS TCC 초기화), **마이크 선택기 + 6초 테스트 + 무디스크 음성 재시도 + `SegmentCoalescer`**, **8개 언어 LIFO `실행 취소`**, **2단계 호버 공간 구분 + `클릭해`**, **비밀번호 입력란·위험 동사 하드 플로어** 및 **시맨틱 `PostVerifier`·Win11 `SM_SWAPBUTTON` / `EcoQoS` / MPO 강화** |
+| **`v0.8.0`** | **출시됨 (최신)** | **Skylight 딥워터 VoiceSea 플로팅 아일랜드 및 응답 대기 브리지** (3계층 RMS 물결 파동·실시간 음성 말미 표시·수중 스윕 사고 연출), **MOSS 플랫폼 (`api.mosi.cn`) 공식 지원** (키 1개로 `Nex-N2.6`·`MOSS-Transcribe-Diarize-Pro`·`MOSS-TTS-2.0` 48kHz→24kHz 순수 Go 리샘플링 활성화), **클라우드 `GET /v1/models` 모델 조회 + 8개 언어 능력 배지 + API 키 붙여넣기 자동 플랫폼 전환** |
+| **`v0.7.15`** | 출시됨 | **제로 LLM 웹앱 URL 라우팅 &amp; 하이브리드 폴백**(`open Gmail`, `YouTube`, `GitHub`, `Notion`, `Figma` + `[open_app_not_found]` 플래너 복구), **7종 개인정보 일시중지 사유 코드 &amp; 정확한 벤더 표기**(`gemini-3.5-flash-lite` + Live/Realtime HTTP 자동 매핑), **4-in-1 컴퓨터 점검**(`비전 테스트`, `요약 복사`, `승인 연습` + macOS TCC 초기화), **마이크 선택기 + 6초 테스트 + 무디스크 음성 재시도 + `SegmentCoalescer`**, **8개 언어 LIFO `실행 취소`**, **2단계 호버 공간 구분 + `클릭해`**, **비밀번호 입력란·위험 동사 하드 플로어** 및 **시맨틱 `PostVerifier`·Win11 `SM_SWAPBUTTON` / `EcoQoS` / MPO 강화** |
 | **`v0.8` – `v0.9`** | 계획됨 | 작업 범위 암호화 컨텍스트 메모리, **`Dive Runtime`** 헤드리스 Go SDK 및 **`Dive Benchmark`** 재현 가능한 공개 평가 스위트 |
 | **`v1.0`** | 계획됨 | 크로스플랫폼 안정성 인증, 외부 보안 감사 및 스토어·패키지 매니저 전체 배포 |
 
@@ -481,7 +482,7 @@ Dive Makeup은 AGPL, GPL, 미허가 또는 독점 코드와 자산을 전혀 포
 - [개인정보 처리방침 (`dive.makeup/privacy`)](https://dive.makeup/privacy)
 - [지원 센터 (`dive.makeup/support`)](https://dive.makeup/support)
 - [Glacier Ceramic &amp; Liquid Glass 디자인 사양](docs/DESIGN.md)
-- [제품 로드맵 (`v0.7.15` – `v1.0`)](docs/ROADMAP.md)
+- [제품 로드맵 (`v0.8.0` – `v1.0`)](docs/ROADMAP.md)
 - [ADR-0001: 아키텍처 베이스라인](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: M1 읽기 전용 경계](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: M1.5 제어 실행 및 SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

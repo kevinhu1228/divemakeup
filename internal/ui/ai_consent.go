@@ -117,6 +117,8 @@ func ConsentProviderDisplayName(id string) string {
 		return "OpenRouter (Auto-Routed Upstream Providers)"
 	case "opencode":
 		return "OpenCode Go (opencode.ai)"
+	case "moss":
+		return "MOSS Platform (api.mosi.cn)"
 	case "groq":
 		return "Groq"
 	case "siliconflow":

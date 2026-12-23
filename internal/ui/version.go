@@ -2,7 +2,7 @@ package ui
 
 // AppVersion is the semantic release version displayed in About and diagnostics.
 // Release builds can override it via -ldflags "-X github.com/web-casa/divemakeup/internal/ui.AppVersion=...".
-var AppVersion = "0.7.15"
+var AppVersion = "0.8.0"
 
 const (
 	// OfficialWebsiteURL is the canonical Dive Makeup product website.

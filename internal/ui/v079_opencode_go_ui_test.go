@@ -147,8 +147,8 @@ func TestV079_OpenCodeGoConsentVaultAndDiagnostics(t *testing.T) {
 	if !rep.ConfiguredKeySlots[string(config.SecretKeyOpenCodeGoAPIKey)] {
 		t.Fatalf("expected ConfiguredKeySlots[%q]=true, got %+v", config.SecretKeyOpenCodeGoAPIKey, rep.ConfiguredKeySlots)
 	}
-	if rep.AppVersion != "0.7.15" {
-		t.Fatalf("SanitizedSupportReport.AppVersion = %q, want 0.7.15", rep.AppVersion)
+	if rep.AppVersion != "0.8.0" {
+		t.Fatalf("SanitizedSupportReport.AppVersion = %q, want 0.8.0", rep.AppVersion)
 	}
 }
 
@@ -170,8 +170,8 @@ func TestV079_OpenCodeGoAll8Locales(t *testing.T) {
 		if sub := v070For(lang).OnbCardMultiSub; !strings.Contains(sub, "OpenCode Go") {
 			t.Errorf("lang=%s OnbCardMultiSub missing OpenCode Go: %q", lang, sub)
 		}
-		if lbl := v070For(lang).OnbShowAllPlatformsBtn; !strings.Contains(lbl, "11") {
-			t.Errorf("lang=%s OnbShowAllPlatformsBtn expected 11: %q", lang, lbl)
+		if lbl := v070For(lang).OnbShowAllPlatformsBtn; !strings.Contains(lbl, "12") {
+			t.Errorf("lang=%s OnbShowAllPlatformsBtn expected 12: %q", lang, lbl)
 		}
 	}
 }

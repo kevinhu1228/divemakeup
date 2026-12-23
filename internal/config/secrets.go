@@ -31,6 +31,7 @@ const (
 	SecretKeyAnthropicAPIKey      SecretKey = "provider.anthropic.api_key"
 	SecretKeyOpenRouterAPIKey     SecretKey = "provider.openrouter.api_key"
 	SecretKeyOpenCodeGoAPIKey     SecretKey = "provider.opencode_go.api_key"
+	SecretKeyMOSSAPIKey           SecretKey = "provider.moss.api_key"
 	SecretKeyGroqAPIKey           SecretKey = "provider.groq.api_key"
 	SecretKeySiliconFlowAPIKey    SecretKey = "provider.siliconflow.api_key"
 	SecretKeyBigModelAPIKey       SecretKey = "provider.bigmodel.api_key"
@@ -65,6 +66,7 @@ func (k SecretKey) Valid() bool {
 		SecretKeyAnthropicAPIKey,
 		SecretKeyOpenRouterAPIKey,
 		SecretKeyOpenCodeGoAPIKey,
+		SecretKeyMOSSAPIKey,
 		SecretKeyGroqAPIKey,
 		SecretKeySiliconFlowAPIKey,
 		SecretKeyBigModelAPIKey,

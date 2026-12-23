@@ -712,10 +712,16 @@ func (p *Provider) callOpenAI(ctx context.Context, sessionID, baseURL, model str
 	}
 
 	endpoint := buildEndpointPath(baseURL, "/chat/completions")
+	maxReplyTokens := defaultMaxReplyTokens
+	if config.IsMOSSEndpoint(endpoint) || config.IsMOSSReasoningModel(model) {
+		if maxReplyTokens < 2048 {
+			maxReplyTokens = 2048
+		}
+	}
 	payloadObj := map[string]any{
 		"model":      model,
 		"messages":   messages,
-		"max_tokens": defaultMaxReplyTokens,
+		"max_tokens": maxReplyTokens,
 	}
 	if config.IsOfficialOpenAIEndpoint(endpoint) {
 		if key := config.StableAnonymousCacheKey("tutor", sessionID); key != "" {
@@ -770,6 +776,9 @@ func (p *Provider) callOpenAI(ctx context.Context, sessionID, baseURL, model str
 	if (statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity) && thinkingInjected && ctx.Err() == nil {
 		config.StripDisableThinkingPayload(payloadObj)
 		delete(payloadObj, "temperature")
+		if strings.TrimSpace(p.opts.ReasoningEffort) == "" && !config.IsOpenCodeEndpoint(endpoint) {
+			delete(payloadObj, "reasoning_effort")
+		}
 		if config.IsOpenCodeEndpoint(endpoint) {
 			if _, has := payloadObj["reasoning_effort"]; !has {
 				payloadObj["reasoning_effort"] = "low"
@@ -1209,14 +1218,18 @@ func ProbeConnectionWithPolicy(ctx context.Context, protocol config.CustomProtoc
 	default:
 		fallbackURL = buildEndpointPath(baseURL, "/chat/completions")
 		probeMaxTok := 1
-		if config.IsOpenCodeEndpoint(baseURL) {
-			probeMaxTok = 16
-		}
-		body, _ = json.Marshal(map[string]any{
+		probePayload := map[string]any{
 			"model":      m,
 			"max_tokens": probeMaxTok,
 			"messages":   []map[string]string{{"role": "user", "content": "hi"}},
-		})
+		}
+		if config.IsOpenCodeEndpoint(baseURL) {
+			probePayload["max_tokens"] = 16
+		} else if config.IsMOSSEndpoint(baseURL) || config.IsMOSSReasoningModel(m) {
+			probePayload["max_tokens"] = 64
+			probePayload["reasoning_effort"] = "low"
+		}
+		body, _ = json.Marshal(probePayload)
 	}
 	req2, err := http.NewRequestWithContext(probeCtx, http.MethodPost, fallbackURL, bytes.NewReader(body))
 	if err != nil {

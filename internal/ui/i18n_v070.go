@@ -153,6 +153,7 @@ type v070Copy struct {
 	OnbPlatformDoubao         string
 	OnbPlatformSiliconFlow    string
 	OnbPlatformOpenCodeGo     string
+	OnbPlatformMOSS           string
 	OnbPlatformBigModel       string
 	OnbPlatformModelScope     string
 	OnbPlatformCustomGateway  string
@@ -329,7 +330,7 @@ var v070Catalog = map[Language]v070Copy{
 		OnbChoosePlatformLabel:    "Choose platform (11 supported)",
 		OnbMultiPlatformLabel:     "Multi-model platforms (5)",
 		OnbSingleAPIPlatformLabel: "Single-vendor & custom APIs (6)",
-		OnbShowAllPlatformsBtn:    "Show all 11 platforms",
+		OnbShowAllPlatformsBtn:    "Show all 12 platforms",
 		OnbShowGroupOnlyBtn:       "Current group only",
 		OnbModelSectionTitle:      "Model selection",
 		OnbRoleRealtime:           "Primary realtime model",
@@ -379,6 +380,7 @@ var v070Catalog = map[Language]v070Copy{
 		OnbPlatformDoubao:         "Volcengine Doubao",
 		OnbPlatformSiliconFlow:    "SiliconFlow",
 		OnbPlatformOpenCodeGo:     "OpenCode Go",
+		OnbPlatformMOSS:           "MOSS Platform",
 		OnbPlatformBigModel:       "Zhipu BigModel",
 		OnbPlatformModelScope:     "ModelScope",
 		OnbPlatformCustomGateway:  "Custom / Vercel",
@@ -541,7 +543,7 @@ var v070Catalog = map[Language]v070Copy{
 		OnbChoosePlatformLabel:    "选择平台（11 家官方直连）",
 		OnbMultiPlatformLabel:     "多模型平台（5 家推荐）",
 		OnbSingleAPIPlatformLabel: "单平台与自建 API（6 家）",
-		OnbShowAllPlatformsBtn:    "查看全部 11 家平台",
+		OnbShowAllPlatformsBtn:    "查看全部 12 家平台",
 		OnbShowGroupOnlyBtn:       "仅看当前分组",
 		OnbModelSectionTitle:      "模型选择",
 		OnbRoleRealtime:           "实时主模型",
@@ -591,6 +593,7 @@ var v070Catalog = map[Language]v070Copy{
 		OnbPlatformDoubao:         "火山引擎豆包",
 		OnbPlatformSiliconFlow:    "硅基流动",
 		OnbPlatformOpenCodeGo:     "OpenCode Go",
+		OnbPlatformMOSS:           "MOSS 平台",
 		OnbPlatformBigModel:       "智谱 BigModel",
 		OnbPlatformModelScope:     "魔搭社区",
 		OnbPlatformCustomGateway:  "自建 / Vercel",
@@ -753,7 +756,7 @@ var v070Catalog = map[Language]v070Copy{
 		OnbChoosePlatformLabel:    "選擇平台（11 家官方直連）",
 		OnbMultiPlatformLabel:     "多模型平台（5 家推薦）",
 		OnbSingleAPIPlatformLabel: "單平台與自建 API（6 家）",
-		OnbShowAllPlatformsBtn:    "檢視全部 11 家平台",
+		OnbShowAllPlatformsBtn:    "檢視全部 12 家平台",
 		OnbShowGroupOnlyBtn:       "僅看目前分組",
 		OnbModelSectionTitle:      "模型選擇",
 		OnbRoleRealtime:           "即時主模型",
@@ -803,6 +806,7 @@ var v070Catalog = map[Language]v070Copy{
 		OnbPlatformDoubao:         "火山引擎豆包",
 		OnbPlatformSiliconFlow:    "矽基流動",
 		OnbPlatformOpenCodeGo:     "OpenCode Go",
+		OnbPlatformMOSS:           "MOSS 平台",
 		OnbPlatformBigModel:       "智譜 BigModel",
 		OnbPlatformModelScope:     "魔搭社群",
 		OnbPlatformCustomGateway:  "自建 / Vercel",
@@ -965,7 +969,7 @@ var v070Catalog = map[Language]v070Copy{
 		OnbChoosePlatformLabel:    "プラットフォームを選択（11 社対応）",
 		OnbMultiPlatformLabel:     "マルチモデルプラットフォーム（5 社）",
 		OnbSingleAPIPlatformLabel: "単一プロバイダ・独自 API（6 社）",
-		OnbShowAllPlatformsBtn:    "全 11 社を表示",
+		OnbShowAllPlatformsBtn:    "全 12 社を表示",
 		OnbShowGroupOnlyBtn:       "このグループのみ",
 		OnbModelSectionTitle:      "モデル選択",
 		OnbRoleRealtime:           "リアルタイム主モデル",
@@ -1015,6 +1019,7 @@ var v070Catalog = map[Language]v070Copy{
 		OnbPlatformDoubao:         "Volcengine Doubao",
 		OnbPlatformSiliconFlow:    "SiliconFlow",
 		OnbPlatformOpenCodeGo:     "OpenCode Go",
+		OnbPlatformMOSS:           "MOSS Platform",
 		OnbPlatformBigModel:       "Zhipu BigModel",
 		OnbPlatformModelScope:     "ModelScope",
 		OnbPlatformCustomGateway:  "カスタム / Vercel",
@@ -1177,7 +1182,7 @@ var v070Catalog = map[Language]v070Copy{
 		OnbChoosePlatformLabel:    "Plattform wählen (11 unterstützt)",
 		OnbMultiPlatformLabel:     "Multimodell-Plattformen (5)",
 		OnbSingleAPIPlatformLabel: "Einzelanbieter & eigene API (6)",
-		OnbShowAllPlatformsBtn:    "Alle 11 Plattformen zeigen",
+		OnbShowAllPlatformsBtn:    "Alle 12 Plattformen zeigen",
 		OnbShowGroupOnlyBtn:       "Nur aktuelle Gruppe",
 		OnbModelSectionTitle:      "Modellauswahl",
 		OnbRoleRealtime:           "Echtzeit-Hauptmodell",
@@ -1227,6 +1232,7 @@ var v070Catalog = map[Language]v070Copy{
 		OnbPlatformDoubao:         "Volcengine Doubao",
 		OnbPlatformSiliconFlow:    "SiliconFlow",
 		OnbPlatformOpenCodeGo:     "OpenCode Go",
+		OnbPlatformMOSS:           "MOSS Platform",
 		OnbPlatformBigModel:       "Zhipu BigModel",
 		OnbPlatformModelScope:     "ModelScope",
 		OnbPlatformCustomGateway:  "Eigener / Vercel",
@@ -1389,7 +1395,7 @@ var v070Catalog = map[Language]v070Copy{
 		OnbChoosePlatformLabel:    "플랫폼 선택 (11개 지원)",
 		OnbMultiPlatformLabel:     "멀티 모델 플랫폼 (5개)",
 		OnbSingleAPIPlatformLabel: "단일 플랫폼 및 자체 API (6개)",
-		OnbShowAllPlatformsBtn:    "전체 11개 플랫폼 보기",
+		OnbShowAllPlatformsBtn:    "전체 12개 플랫폼 보기",
 		OnbShowGroupOnlyBtn:       "현재 그룹만 보기",
 		OnbModelSectionTitle:      "모델 선택",
 		OnbRoleRealtime:           "실시간 기본 모델",
@@ -1439,6 +1445,7 @@ var v070Catalog = map[Language]v070Copy{
 		OnbPlatformDoubao:         "Volcengine Doubao",
 		OnbPlatformSiliconFlow:    "SiliconFlow",
 		OnbPlatformOpenCodeGo:     "OpenCode Go",
+		OnbPlatformMOSS:           "MOSS Platform",
 		OnbPlatformBigModel:       "Zhipu BigModel",
 		OnbPlatformModelScope:     "ModelScope",
 		OnbPlatformCustomGateway:  "사용자 지정 / Vercel",
@@ -1601,7 +1608,7 @@ var v070Catalog = map[Language]v070Copy{
 		OnbChoosePlatformLabel:    "Elige plataforma (11 compatibles)",
 		OnbMultiPlatformLabel:     "Plataformas multimodelo (5)",
 		OnbSingleAPIPlatformLabel: "Proveedor único y API propia (6)",
-		OnbShowAllPlatformsBtn:    "Ver las 11 plataformas",
+		OnbShowAllPlatformsBtn:    "Ver las 12 plataformas",
 		OnbShowGroupOnlyBtn:       "Solo grupo actual",
 		OnbModelSectionTitle:      "Selección de modelo",
 		OnbRoleRealtime:           "Modelo principal en tiempo real",
@@ -1651,6 +1658,7 @@ var v070Catalog = map[Language]v070Copy{
 		OnbPlatformDoubao:         "Volcengine Doubao",
 		OnbPlatformSiliconFlow:    "SiliconFlow",
 		OnbPlatformOpenCodeGo:     "OpenCode Go",
+		OnbPlatformMOSS:           "MOSS Platform",
 		OnbPlatformBigModel:       "Zhipu BigModel",
 		OnbPlatformModelScope:     "ModelScope",
 		OnbPlatformCustomGateway:  "Propio / Vercel",
@@ -1813,7 +1821,7 @@ var v070Catalog = map[Language]v070Copy{
 		OnbChoosePlatformLabel:    "Choisir la plateforme (11 prises en charge)",
 		OnbMultiPlatformLabel:     "Plateformes multimodèles (5)",
 		OnbSingleAPIPlatformLabel: "Fournisseur unique et API perso (6)",
-		OnbShowAllPlatformsBtn:    "Voir les 11 plateformes",
+		OnbShowAllPlatformsBtn:    "Voir les 12 plateformes",
 		OnbShowGroupOnlyBtn:       "Groupe actuel uniquement",
 		OnbModelSectionTitle:      "Choix du modèle",
 		OnbRoleRealtime:           "Modèle principal temps réel",
@@ -1863,6 +1871,7 @@ var v070Catalog = map[Language]v070Copy{
 		OnbPlatformDoubao:         "Volcengine Doubao",
 		OnbPlatformSiliconFlow:    "SiliconFlow",
 		OnbPlatformOpenCodeGo:     "OpenCode Go",
+		OnbPlatformMOSS:           "MOSS Platform",
 		OnbPlatformBigModel:       "Zhipu BigModel",
 		OnbPlatformModelScope:     "ModelScope",
 		OnbPlatformCustomGateway:  "Personnalisé / Vercel",
@@ -2019,6 +2028,8 @@ func v070PlatformLabel(id config.PlatformID, lang Language) string {
 		return "OpenRouter"
 	case config.PlatformOpenCodeGo:
 		return v.OnbPlatformOpenCodeGo
+	case config.PlatformMOSS:
+		return v.OnbPlatformMOSS
 	case config.PlatformBigModel:
 		return v.OnbPlatformBigModel
 	case config.PlatformModelScope:

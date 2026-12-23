@@ -445,6 +445,8 @@ func usesThinkingTypeDisabled(baseURL, model string) bool {
 
 // ApplyDisableThinkingForModel injects host- and model-aware thinking-suppression fields:
 //   - Strict official OpenAI (https://api.openai.com): skipped (uses reasoning_effort instead).
+//   - MOSS Platform (https://api.mosi.cn) / Nex-N2.6: sets "reasoning_effort": "low" ONLY
+//     (api.mosi.cn rejects thinking.type="disabled" with HTTP 400 invalid_field_value).
 //   - Managed Ollama: sets "think": false only.
 //   - Managed Apple oMLX, Embedded llama-server, LM Studio, AMD Lemonade: sets "chat_template_kwargs": {"enable_thinking": false} only.
 //   - OpenCode Go endpoints (including loopback mock/proxy paths) and remote DeepSeek/GLM/Kimi/MiniMax/Doubao/MiMo/Step/HY4
@@ -454,6 +456,12 @@ func usesThinkingTypeDisabled(baseURL, model string) bool {
 func ApplyDisableThinkingForModel(payload map[string]any, baseURL, model string, localCfg LocalLLMConfig) bool {
 	if payload == nil || IsOfficialOpenAIEndpoint(baseURL) {
 		return false
+	}
+	if IsMOSSEndpoint(baseURL) || IsMOSSReasoningModel(model) {
+		if _, exists := payload["reasoning_effort"]; !exists {
+			payload["reasoning_effort"] = "low"
+		}
+		return true
 	}
 	if mode, ok := localCfg.MatchManagedLocalEndpointURL(baseURL); ok {
 		switch mode {
@@ -475,13 +483,24 @@ func ApplyDisableThinkingForModel(payload map[string]any, baseURL, model string,
 }
 
 // StripDisableThinkingPayload removes non-standard thinking-suppression fields for bounded HTTP 400/422 fallback retries.
+// It intentionally preserves user-configured reasoning_effort; callers that injected reasoning_effort
+// purely for compatibility may use StripInjectedDisableThinkingPayload(payload, true).
 func StripDisableThinkingPayload(payload map[string]any) {
+	StripInjectedDisableThinkingPayload(payload, false)
+}
+
+// StripInjectedDisableThinkingPayload removes thinking-suppression fields and optionally
+// removes an injected reasoning_effort when the caller did not supply an explicit user effort.
+func StripInjectedDisableThinkingPayload(payload map[string]any, stripReasoningEffort bool) {
 	if payload == nil {
 		return
 	}
 	delete(payload, "thinking")
 	delete(payload, "think")
 	delete(payload, "chat_template_kwargs")
+	if stripReasoningEffort {
+		delete(payload, "reasoning_effort")
+	}
 }
 
 // HasCuratedLlamaRuntime reports whether an official prebuilt llama-server archive exists for goos/goarch.

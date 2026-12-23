@@ -300,14 +300,14 @@ func TestOnboardingV070_Step2APIKeySubview_All10PlatformsModelsAndPrefixHint(t *
 		t.Fatalf("expected preset click to update SelectedModel and clear custom draft, got %q/%q", st.SelectedModel.Get(), st.CustomModelDraft.Get())
 	}
 
-	// Expand all 11 platforms from config.PlatformCatalog().
-	if err := tt.Click("Show all 11 platforms"); err != nil {
-		t.Fatalf("click Show all 11 platforms: %v", err)
+	// Expand all 12 platforms from config.PlatformCatalog().
+	if err := tt.Click("Show all 12 platforms"); err != nil {
+		t.Fatalf("click Show all 12 platforms: %v", err)
 	}
 	tt.Frame()
 	cat := config.PlatformCatalog()
-	if len(cat) != 11 {
-		t.Fatalf("expected 11 canonical platforms, got %d", len(cat))
+	if len(cat) != 12 {
+		t.Fatalf("expected 12 canonical platforms, got %d", len(cat))
 	}
 	for _, spec := range cat {
 		lbl := platformDisplayLabel(spec.ID, LangEN)
@@ -1019,8 +1019,8 @@ func TestOnboardingV070_All8LocalesRenderedAndClean(t *testing.T) {
 
 func TestOnboardingV070_GaugeOrderFullHeightRailFooterPinAndVersion(t *testing.T) {
 	mygoui.TakeTurn(t)
-	if AppVersion != "0.7.15" {
-		t.Fatalf("expected AppVersion='0.7.15', got %q", AppVersion)
+	if AppVersion != "0.8.0" {
+		t.Fatalf("expected AppVersion='0.8.0', got %q", AppVersion)
 	}
 
 	// Gauge index order MUST match OnboardingMachine progression monotonically.

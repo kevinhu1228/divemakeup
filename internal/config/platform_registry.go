@@ -25,6 +25,7 @@ const (
 	PlatformDeepSeek      PlatformID = "deepseek"
 	PlatformOpenRouter    PlatformID = "openrouter"
 	PlatformOpenCodeGo    PlatformID = "opencode_go"
+	PlatformMOSS          PlatformID = "moss"
 	PlatformBigModel      PlatformID = "bigmodel"
 	PlatformModelScope    PlatformID = "modelscope"
 	PlatformCustomGateway PlatformID = "custom_gateway"
@@ -249,6 +250,26 @@ var platformRegistry = []PlatformSpec{
 		Caveat:                   "OpenCode Go subscription gateway (opencode.ai/inference/go/v1); Dive Makeup automatically attaches anonymous per-session x-opencode-session routing headers and reasoning controls.",
 	},
 	{
+		ID:                       PlatformMOSS,
+		DisplayName:              "MOSS Platform (api.mosi.cn)",
+		PrimaryKey:               SecretKeyMOSSAPIKey,
+		OfficialHosts:            []string{"api.mosi.cn"},
+		DefaultBaseURL:           DefaultMOSSBaseURL,
+		DecisionModel:            DefaultMOSSVisionModel,
+		DecisionBackend:          DecisionBackendStructured,
+		DecisionBaseURL:          DefaultMOSSBaseURL,
+		VisionModel:              DefaultMOSSVisionModel,
+		VisionModels:             []string{DefaultMOSSVisionModel},
+		PlannerModel:             DefaultMOSSVisionModel,
+		PlannerProtocol:          CustomProtocolOpenAI,
+		STTModel:                 DefaultMOSSSTTModel,
+		TTSModel:                 DefaultMOSSTTSModel,
+		SupportsRealtimeWS:       false,
+		SupportsSpeechStandalone: true,
+		FreeTierAvailable:        false,
+		Caveat:                   "MOSS Platform (api.mosi.cn): 1 API key activates Nex-N2.6 vision/planning (auto reasoning_effort=low), MOSS-Transcribe-Diarize-Pro STT, and MOSS-TTS-2.0-Flash-Preview (48kHz->24kHz PCM16).",
+	},
+	{
 		ID:                       PlatformBigModel,
 		DisplayName:              "Zhipu BigModel (GLM)",
 		PrimaryKey:               SecretKeyBigModelAPIKey,
@@ -339,6 +360,7 @@ func MultiModelPlatformIDs() []PlatformID {
 		PlatformBailian,
 		PlatformOpenRouter,
 		PlatformOpenCodeGo,
+		PlatformMOSS,
 		PlatformSiliconFlow,
 		PlatformModelScope,
 	}
@@ -375,6 +397,8 @@ func PlatformPrimaryModelPresets(id PlatformID) (PlatformModelRole, []string) {
 		return PlatformModelRoleVisionPlanner, []string{"openrouter/free", "google/gemini-3.5-flash", "anthropic/claude-sonnet-5-5", "openai/gpt-6.2-sol", "google/gemini-2.5-flash", "openai/gpt-4o"}
 	case PlatformOpenCodeGo:
 		return PlatformModelRoleVisionPlanner, []string{"deepseek-v4.1-flash", "deepseek-v4.1-flash-fast", "glm-5.4", "kimi-k3.1-pro", "minimax-m4", "qwen3.8-flash", "subq-savant-1.4-free"}
+	case PlatformMOSS:
+		return PlatformModelRoleVisionPlanner, []string{DefaultMOSSVisionModel}
 	case PlatformSiliconFlow:
 		return PlatformModelRoleVisionPlanner, []string{"Qwen/Qwen3-VL-8B-Instruct", "Qwen/Qwen3-VL-32B-Instruct"}
 	case PlatformDeepSeek:
@@ -499,6 +523,7 @@ var allTrackedSecretKeys = []SecretKey{
 	SecretKeyAnthropicAPIKey,
 	SecretKeyOpenRouterAPIKey,
 	SecretKeyOpenCodeGoAPIKey,
+	SecretKeyMOSSAPIKey,
 	SecretKeyGroqAPIKey,
 	SecretKeyBigModelAPIKey,
 	SecretKeyModelScopeAPIKey,
@@ -528,6 +553,7 @@ var hostBoundSecretSlots = []SecretKey{
 	SecretKeyAnthropicAPIKey,
 	SecretKeyOpenRouterAPIKey,
 	SecretKeyOpenCodeGoAPIKey,
+	SecretKeyMOSSAPIKey,
 	SecretKeyGroqAPIKey,
 	SecretKeyBigModelAPIKey,
 	SecretKeyModelScopeAPIKey,
@@ -572,6 +598,8 @@ func TargetVendorLabelForSecretKey(k SecretKey) string {
 		return "OpenRouter"
 	case SecretKeyOpenCodeGoAPIKey:
 		return "OpenCode Go"
+	case SecretKeyMOSSAPIKey:
+		return "MOSS Platform"
 	case SecretKeyGroqAPIKey:
 		return "Groq"
 	case SecretKeyBigModelAPIKey:
@@ -641,7 +669,7 @@ func CheckAPIKeyPrefixAdvisory(slot SecretKey, key []byte) string {
 		checkVendor = "groq"
 	case SecretKeySiliconFlowAPIKey:
 		checkVendor = "siliconflow"
-	case SecretKeyBigModelAPIKey, SecretKeyModelScopeAPIKey, SecretKeyOpenCodeGoAPIKey, SecretKeyDoubaoAPIKey, SecretKeyVolcArkAPIKey, SecretKeyVercelGatewayAPIKey:
+	case SecretKeyBigModelAPIKey, SecretKeyModelScopeAPIKey, SecretKeyOpenCodeGoAPIKey, SecretKeyMOSSAPIKey, SecretKeyDoubaoAPIKey, SecretKeyVolcArkAPIKey, SecretKeyVercelGatewayAPIKey:
 		if detected := detectPublicKeyVendor(trimmed); detected != "" {
 			return fmt.Sprintf("Notice: key prefix resembles %s rather than %s; double-check before saving.", detected, TargetVendorLabelForSecretKey(slot))
 		}
@@ -999,6 +1027,85 @@ func buildPlatformConfigPatch(base Config, platform PlatformID, region string, c
 				fmt.Sprintf("Primary Text/Chat (OpenAI-compat HTTP): %s", visionModel),
 				fmt.Sprintf("L1 Fast Decision (Structured HTTP): %s", spec.DecisionModel),
 				fmt.Sprintf("L3 Planner (OpenAI-compat HTTP, text+AX): %s", plannerModel),
+			}
+		}
+
+	case PlatformMOSS:
+		visionModel := spec.VisionModel
+		plannerModel := spec.PlannerModel
+		if selected != "" {
+			if IsKnownAudioOnlyModel(selected) {
+				return base, nil, nil, fmt.Errorf("%w: model %q is audio-only and cannot be used as primary vision/planner", ErrInvalidConfig, selected)
+			}
+			visionModel = selected
+			plannerModel = selected
+		}
+		isTextOnly := IsKnownTextOnlyModel(visionModel)
+		cfg.Provider.Active = ProviderCustom
+		cfg.Provider.CustomProtocol = CustomProtocolOpenAI
+		cfg.Provider.CustomBaseURL = spec.DefaultBaseURL
+		cfg.Provider.CustomModel = visionModel
+		cfg.Provider.DisableThinking = true
+		cfg.Decision.Strategy = DecisionStrategyLocalFirst
+		cfg.Decision.Backend = spec.DecisionBackend
+		cfg.Decision.StructuredURL = spec.DecisionBaseURL
+		cfg.Decision.StructuredModel = spec.DecisionModel
+		if !isTextOnly {
+			cfg.Grounding.Enabled = true
+			cfg.Grounding.Mode = GroundingModeVLMOnly
+			cfg.Grounding.Protocol = CustomProtocolOpenAI
+			cfg.Grounding.BaseURL = spec.DefaultBaseURL
+			cfg.Grounding.Model = visionModel
+		} else {
+			// Explicitly disable and reset Grounding so switching to a text-only model
+			// never retains a previous vendor's grounding endpoint or key binding (DeepSeek P1-3).
+			cfg.Grounding.Enabled = false
+			cfg.Grounding.Protocol = CustomProtocolOpenAI
+			cfg.Grounding.BaseURL = spec.DefaultBaseURL
+			cfg.Grounding.Model = visionModel
+		}
+		cfg.Planner.Enabled = true
+		cfg.Planner.SendImage = !IsKnownTextOnlyModel(plannerModel)
+		cfg.Planner.Protocol = spec.PlannerProtocol
+		cfg.Planner.BaseURL = spec.DefaultBaseURL
+		cfg.Planner.Model = plannerModel
+		cfg.Planner.DisableThinking = true
+		cfg.Speech.STTEnabled = true
+		cfg.Speech.STTProvider = SpeechSTTOpenAICompat
+		cfg.Speech.STTBaseURL = spec.DefaultBaseURL
+		cfg.Speech.STTModel = spec.STTModel
+		cfg.Speech.TTSEnabled = true
+		cfg.Speech.TTSProvider = SpeechTTSOpenAICompat
+		cfg.Speech.TTSBaseURL = spec.DefaultBaseURL
+		cfg.Speech.TTSModel = spec.TTSModel
+		cfg.Speech.TTSVoice = DefaultMOSSTTSVoiceForLanguage(cfg.UI.Language)
+		roleCodes = []ActivatedRoleCode{
+			RoleCodeVisionGrounding,
+			RoleCodeDecision,
+			RoleCodePlanner,
+			RoleCodeSpeechSTTTTS,
+		}
+		if isTextOnly {
+			roleCodes = []ActivatedRoleCode{
+				RoleCodeDecision,
+				RoleCodePlanner,
+				RoleCodeSpeechSTTTTS,
+			}
+			roles = []string{
+				fmt.Sprintf("Primary Chat (OpenAI-compat HTTP): %s", visionModel),
+				fmt.Sprintf("L1 Fast Decision (Structured HTTP): %s", spec.DecisionModel),
+				fmt.Sprintf("L3 Planner (OpenAI-compat HTTP): %s", plannerModel),
+				fmt.Sprintf("Standalone STT (MOSS Transcribe): %s", spec.STTModel),
+				fmt.Sprintf("Standalone TTS (MOSS TTS 48kHz->24kHz): %s", spec.TTSModel),
+			}
+		} else {
+			roles = []string{
+				fmt.Sprintf("Primary Vision/Chat (OpenAI-compat HTTP): %s", visionModel),
+				fmt.Sprintf("L1 Fast Decision (Structured HTTP): %s", spec.DecisionModel),
+				fmt.Sprintf("L2 Visual Grounding (OpenAI-compat HTTP): %s", visionModel),
+				fmt.Sprintf("L3 Planner (OpenAI-compat HTTP): %s", plannerModel),
+				fmt.Sprintf("Standalone STT (MOSS Transcribe): %s", spec.STTModel),
+				fmt.Sprintf("Standalone TTS (MOSS TTS 48kHz->24kHz): %s", spec.TTSModel),
 			}
 		}
 

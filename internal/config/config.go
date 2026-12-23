@@ -1899,6 +1899,8 @@ func ClassifyRemoteAIProviderID(rawURL string) string {
 		return "openrouter"
 	case host == "opencode.ai" || strings.HasSuffix(host, ".opencode.ai"):
 		return "opencode"
+	case host == "mosi.cn" || strings.HasSuffix(host, ".mosi.cn"):
+		return "moss"
 	case host == "groq.com" || strings.HasSuffix(host, ".groq.com"):
 		return "groq"
 	case host == "siliconflow.cn" || strings.HasSuffix(host, ".siliconflow.cn") ||

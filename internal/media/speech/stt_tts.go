@@ -15,6 +15,7 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -373,19 +374,158 @@ func (c *TTSClient) Close() {
 	}
 }
 
-// SynthesizePCM24k requests raw 24kHz PCM16 audio (stripping a WAV header automatically if returned).
+// ResamplePCM16Mono converts raw mono 16-bit little-endian PCM from srcRate to dstRate in pure Go.
+// For exact 2:1 downsampling (e.g., MOSS TTS 48000Hz -> PlaybackClock 24000Hz), it uses a 2-sample
+// boxcar average to suppress high-frequency aliasing while preserving exact 2:1 duration.
+func ResamplePCM16Mono(pcm []byte, srcRate, dstRate int) []byte {
+	nBytes := len(pcm) &^ 1
+	if nBytes == 0 || srcRate <= 0 || dstRate <= 0 || srcRate == dstRate {
+		return pcm[:nBytes]
+	}
+	inSamples := nBytes / 2
+	if srcRate == dstRate*2 {
+		outSamples := inSamples / 2
+		if outSamples == 0 {
+			return nil
+		}
+		out := make([]byte, outSamples*2)
+		for i := 0; i < outSamples; i++ {
+			s0 := int32(int16(binary.LittleEndian.Uint16(pcm[i*4 : i*4+2])))
+			s1 := int32(int16(binary.LittleEndian.Uint16(pcm[i*4+2 : i*4+4])))
+			avg := int16((s0 + s1) / 2)
+			binary.LittleEndian.PutUint16(out[i*2:i*2+2], uint16(avg))
+		}
+		return out
+	}
+	outSamples := int((int64(inSamples) * int64(dstRate)) / int64(srcRate))
+	if outSamples <= 0 {
+		return nil
+	}
+	out := make([]byte, outSamples*2)
+	ratio := float64(srcRate) / float64(dstRate)
+	for i := 0; i < outSamples; i++ {
+		srcPos := float64(i) * ratio
+		idx0 := int(srcPos)
+		if idx0 >= inSamples-1 {
+			idx0 = inSamples - 1
+			s := binary.LittleEndian.Uint16(pcm[idx0*2 : idx0*2+2])
+			binary.LittleEndian.PutUint16(out[i*2:i*2+2], s)
+			continue
+		}
+		frac := srcPos - float64(idx0)
+		s0 := float64(int16(binary.LittleEndian.Uint16(pcm[idx0*2 : idx0*2+2])))
+		s1 := float64(int16(binary.LittleEndian.Uint16(pcm[(idx0+1)*2 : (idx0+1)*2+2])))
+		v := s0 + (s1-s0)*frac
+		if v > 32767 {
+			v = 32767
+		} else if v < -32768 {
+			v = -32768
+		}
+		binary.LittleEndian.PutUint16(out[i*2:i*2+2], uint16(int16(v)))
+	}
+	return out
+}
+
+func isMOSSTTSRequest(baseURL, model string) bool {
+	if config.IsMOSSEndpoint(baseURL) {
+		return true
+	}
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(model)), "moss-tts")
+}
+
+// extractWAVPCM16Mono parses a standard RIFF/WAVE buffer by walking its chunks from offset 12,
+// locating both "fmt " and "data" chunks regardless of extended headers or metadata chunks.
+// Supports PCM (format=1) 16-bit mono or stereo (downmixing stereo L+R to mono).
+func extractWAVPCM16Mono(raw []byte) (pcm []byte, sampleRate int, ok bool) {
+	if len(raw) < 12 || string(raw[0:4]) != "RIFF" || string(raw[8:12]) != "WAVE" {
+		return nil, 0, false
+	}
+	var (
+		hasFmt        bool
+		audioFormat   uint16
+		channels      uint16
+		bitsPerSample uint16
+		rate          uint32
+		dataSlice     []byte
+	)
+	off := 12
+	for off+8 <= len(raw) {
+		chunkID := string(raw[off : off+4])
+		chunkSize := int(binary.LittleEndian.Uint32(raw[off+4 : off+8]))
+		off += 8
+		if chunkSize < 0 || off+chunkSize > len(raw) {
+			if chunkID == "data" && off < len(raw) {
+				// Tolerate streaming WAV where data size is 0xFFFFFFFF / truncated to EOF.
+				dataSlice = raw[off:]
+			}
+			break
+		}
+		body := raw[off : off+chunkSize]
+		switch chunkID {
+		case "fmt ":
+			if len(body) >= 16 {
+				audioFormat = binary.LittleEndian.Uint16(body[0:2])
+				channels = binary.LittleEndian.Uint16(body[2:4])
+				rate = binary.LittleEndian.Uint32(body[4:8])
+				bitsPerSample = binary.LittleEndian.Uint16(body[14:16])
+				hasFmt = true
+			}
+		case "data":
+			dataSlice = body
+		}
+		off += chunkSize
+		if chunkSize%2 == 1 && off < len(raw) {
+			off++ // RIFF chunks are word-aligned
+		}
+		if hasFmt && dataSlice != nil {
+			break
+		}
+	}
+	if !hasFmt || len(dataSlice) == 0 || audioFormat != 1 || bitsPerSample != 16 || (channels != 1 && channels != 2) {
+		return nil, 0, false
+	}
+	if rate < 8000 || rate > 192000 {
+		return nil, 0, false
+	}
+	if channels == 1 {
+		return dataSlice[:len(dataSlice)&^1], int(rate), true
+	}
+	// Downmix interleaved 16-bit stereo (L, R) to mono.
+	frames := len(dataSlice) / 4
+	mono := make([]byte, frames*2)
+	for i := 0; i < frames; i++ {
+		l := int32(int16(binary.LittleEndian.Uint16(dataSlice[i*4 : i*4+2])))
+		r := int32(int16(binary.LittleEndian.Uint16(dataSlice[i*4+2 : i*4+4])))
+		binary.LittleEndian.PutUint16(mono[i*2:i*2+2], uint16(int16((l+r)/2)))
+	}
+	return mono, int(rate), true
+}
+
+// SynthesizePCM24k requests raw 24kHz PCM16 audio (stripping a WAV header and resampling
+// non-24kHz streams such as MOSS TTS's 48000Hz PCM automatically).
 func (c *TTSClient) SynthesizePCM24k(ctx context.Context, text string) ([]byte, error) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
 		return nil, nil
 	}
-	payload, err := json.Marshal(map[string]any{
-		"model":           c.cfg.Model,
-		"voice":           c.cfg.Voice,
-		"input":           trimmed,
-		"speed":           c.cfg.Speed,
-		"response_format": "pcm",
-	})
+	var reqBody map[string]any
+	if isMOSSTTSRequest(c.cfg.BaseURL, c.cfg.Model) {
+		reqBody = map[string]any{
+			"model":           c.cfg.Model,
+			"voice_id":        config.ResolveMOSSTTSVoiceID(c.cfg.Voice),
+			"input":           trimmed,
+			"response_format": "pcm",
+		}
+	} else {
+		reqBody = map[string]any{
+			"model":           c.cfg.Model,
+			"voice":           c.cfg.Voice,
+			"input":           trimmed,
+			"speed":           c.cfg.Speed,
+			"response_format": "pcm",
+		}
+	}
+	payload, err := json.Marshal(reqBody)
 	if err != nil {
 		return nil, err
 	}
@@ -428,9 +568,27 @@ func (c *TTSClient) SynthesizePCM24k(ctx context.Context, text string) ([]byte, 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("speech tts: upstream returned HTTP %d", resp.StatusCode)
 	}
-	// If a local server ignores response_format=pcm and returns RIFF/WAVE, strip the 44-byte header safely.
-	if len(raw) > 44 && string(raw[0:4]) == "RIFF" && string(raw[8:12]) == "WAVE" {
-		return raw[44:], nil
+	srcRate := 24000
+	if isMOSSTTSRequest(c.cfg.BaseURL, c.cfg.Model) {
+		srcRate = 48000
 	}
-	return raw, nil
+	if hdrRate := strings.TrimSpace(resp.Header.Get("X-Audio-Sample-Rate")); hdrRate != "" {
+		if parsed, perr := strconv.Atoi(hdrRate); perr == nil && parsed >= 8000 && parsed <= 192000 {
+			srcRate = parsed
+		}
+	}
+	// If a server ignores response_format=pcm and returns RIFF/WAVE, parse RIFF chunks safely.
+	pcm := raw
+	if len(raw) >= 12 && string(raw[0:4]) == "RIFF" && string(raw[8:12]) == "WAVE" {
+		if wavPCM, wavRate, ok := extractWAVPCM16Mono(raw); ok {
+			pcm = wavPCM
+			srcRate = wavRate
+		} else {
+			return nil, errors.New("speech tts: unsupported WAV format (expected PCM16 mono/stereo)")
+		}
+	}
+	if srcRate != 24000 {
+		return ResamplePCM16Mono(pcm, srcRate, 24000), nil
+	}
+	return pcm, nil
 }

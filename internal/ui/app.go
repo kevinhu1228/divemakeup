@@ -761,33 +761,35 @@ type DesktopApp struct {
 	skillsDir          string
 
 	// Ordered latest-wins persistence for rapid UI preference switches (Codex P2-2).
-	prefSaveMu           sync.Mutex
-	langSeq              atomic.Uint64
-	themeSeq             atomic.Uint64
-	mouseTakeoverSeq     atomic.Uint64
-	liveBarAnchorSeq     atomic.Uint64
-	routingPresetSeq     atomic.Uint64
-	voiceEnabledSeq      atomic.Uint64
-	autoListenSeq        atomic.Uint64
-	earconsSeq           atomic.Uint64
-	actionMotionSeq      atomic.Uint64
-	showInSeq            atomic.Uint64
-	cliDiscoverSeq       atomic.Uint64
-	cliProbeSeq          atomic.Uint64
-	localProbeSeq        atomic.Uint64
-	providerSelectionSeq atomic.Uint64
-	providerCommitMu     sync.Mutex
-	onboardingLocalDLSeq atomic.Uint64
-	customInstrSeq       atomic.Uint64
-	customInstrTimerMu   sync.Mutex
-	customInstrTimer     *time.Timer
-	platformVerifySeq    atomic.Uint64
-	orbDoneSeq           atomic.Uint64
-	orbDoneTimerMu       sync.Mutex
-	orbDoneTimer         *time.Timer
-	liveBarGlide         WindowGlideController
-	liveBarGlideMu       sync.Mutex
-	liveBarGlideStop     chan struct{}
+	prefSaveMu                 sync.Mutex
+	langSeq                    atomic.Uint64
+	themeSeq                   atomic.Uint64
+	mouseTakeoverSeq           atomic.Uint64
+	liveBarAnchorSeq           atomic.Uint64
+	routingPresetSeq           atomic.Uint64
+	voiceEnabledSeq            atomic.Uint64
+	autoListenSeq              atomic.Uint64
+	earconsSeq                 atomic.Uint64
+	actionMotionSeq            atomic.Uint64
+	showInSeq                  atomic.Uint64
+	cliDiscoverSeq             atomic.Uint64
+	cliProbeSeq                atomic.Uint64
+	localProbeSeq              atomic.Uint64
+	providerSelectionSeq       atomic.Uint64
+	providerCommitMu           sync.Mutex
+	onboardingLocalDLSeq       atomic.Uint64
+	customInstrSeq             atomic.Uint64
+	customInstrTimerMu         sync.Mutex
+	customInstrTimer           *time.Timer
+	platformVerifySeq          atomic.Uint64
+	onboardingCloudDiscoverSeq atomic.Uint64
+	settingsCloudDiscoverSeq   atomic.Uint64
+	orbDoneSeq                 atomic.Uint64
+	orbDoneTimerMu             sync.Mutex
+	orbDoneTimer               *time.Timer
+	liveBarGlide               WindowGlideController
+	liveBarGlideMu             sync.Mutex
+	liveBarGlideStop           chan struct{}
 
 	// M1.5 read-only execution visual feedback poller (broker -> sanitized uiclient -> OverlayManager).
 	// execVisualLifeMu serializes start/stop/close transitions so wg.Add(1) never races wg.Wait()
@@ -905,6 +907,9 @@ type DesktopApp struct {
 	sttCoalesceCancelGen               uint64
 	sttCoalesceGen                     uint64
 	sttCoalesceWindow                  time.Duration
+	voiceReplyWaitGen                  atomic.Uint64
+	voiceReplyWaitMu                   sync.Mutex
+	voiceReplyWaitTimer                *time.Timer
 	forceSTTCoalescer                  atomic.Bool
 	hoverMu                            sync.Mutex
 	hoverAnchor                        hoverAnchor
@@ -1223,6 +1228,7 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 						app.LiveBar.Epoch.Set(ep)
 					}
 					if stopped {
+						app.cancelVoiceReplyWait()
 						app.LiveBar.SetTranscript("")
 						if app.LiveBar.VoiceConnecting != nil {
 							app.pttStateMu.Lock()
@@ -1232,6 +1238,9 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 						}
 						if app.LiveBar.VoiceTranscribing != nil {
 							app.LiveBar.VoiceTranscribing.Set(false)
+						}
+						if app.LiveBar.AwaitingReply != nil {
+							app.LiveBar.AwaitingReply.Set(false)
 						}
 						if app.LiveBar.Busy != nil {
 							app.LiveBar.Busy.Set(false)
@@ -1243,6 +1252,7 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 							app.LiveBar.OrbOverride.Set(OrbIdle)
 						}
 					} else if phase == control.SessionPhasePaused {
+						app.cancelVoiceReplyWait()
 						if app.LiveBar.VoiceConnecting != nil {
 							app.pttStateMu.Lock()
 							wantConn := app.liveBarOpening || app.toggleOpening
@@ -1251,6 +1261,9 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 						}
 						if app.LiveBar.VoiceTranscribing != nil {
 							app.LiveBar.VoiceTranscribing.Set(false)
+						}
+						if app.LiveBar.AwaitingReply != nil {
+							app.LiveBar.AwaitingReply.Set(false)
 						}
 						if app.LiveBar.Busy != nil {
 							app.LiveBar.Busy.Set(false)
@@ -1345,6 +1358,9 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 						app.LiveBar.VoiceTranscribing.Set(false)
 					}
 					if app.LiveBar.Listening.Get() != active {
+						if active {
+							app.LiveBar.SetHeard("", "")
+						}
 						app.LiveBar.Listening.Set(active)
 					}
 					if !active && app.LiveBar.MicRMS != nil {
@@ -1751,6 +1767,7 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 				}
 				sm.OnEpochRevoked(ev.NewEpoch)
 				ovMgr.ClearAll(ev.NewEpoch)
+				app.cancelVoiceReplyWait()
 				app.Dispatcher.Post(WindowRoleLiveBar, func() {
 					if ev.NewEpoch <= lb.Epoch.Get() {
 						return
@@ -1817,17 +1834,20 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 		app.Logger.Info("user declined third-party AI data sharing consent; no remote data transmitted")
 	}
 	lb.OnInterrupt = func() {
+		app.cancelVoiceReplyWait()
 		app.clearLastSubmittedDraftAndUI()
 		rep := app.Core.InterruptReply(control.StopSourceLiveBarButton, "user clicked Interrupt in LiveBar")
 		app.Logger.Info("tutor reply interrupted", "epoch", rep.NewEpoch, "phase", rep.ResultPhase)
 	}
 	lb.OnCancelExecTask = func() {
+		app.cancelVoiceReplyWait()
 		app.cancelControlledExecTask()
 	}
 	lb.OnRetryLastVoice = func() {
 		app.retryLastVoiceTakeAsync()
 	}
 	lb.OnStop = func() {
+		app.cancelVoiceReplyWait()
 		app.playEarcon(EarconStop)
 		app.clearLastSubmittedDraftAndUI()
 		app.propagateEmergencyStop("LiveBar Stop button")
@@ -5446,6 +5466,9 @@ func (a *DesktopApp) submitControlledExecTaskWithOrigin(ctx context.Context, tex
 		})
 	}
 	submitThinkingTok := a.showPreExecutionThinkingVisual(trimmed)
+	if a.Dispatcher != nil && a.LiveBar != nil {
+		a.Dispatcher.Post(WindowRoleLiveBar, func() { a.LiveBar.syncHeardWithRequest(trimmed) })
+	}
 	a.showPreExecutionLiveBarThinking()
 	a.beginExecTrayTimer()
 
@@ -6980,10 +7003,38 @@ func mergeUserTranscriptChunk(prev, next string) string {
 }
 
 func (a *DesktopApp) handleUserTranscript(ep uint64, turnID, text string) {
-	a.setVoiceTranscribing(false)
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
+		a.setVoiceTranscribing(false)
 		return
+	}
+	// Only a non-stale transcript that ends the transcribing wait starts the wait for an answer.
+	// Epoch guard, heard-text update, and transcribing reset happen atomically on the LiveBar UI thread
+	// so a late transcript from a revoked epoch never corrupts a newer turn (Kimi P2-1).
+	waited := new(bool)
+	if a.Dispatcher != nil && a.LiveBar != nil {
+		a.Dispatcher.Post(WindowRoleLiveBar, func() {
+			if a.LiveBar == nil {
+				return
+			}
+			if ep < a.LiveBar.Epoch.Peek() {
+				return
+			}
+			wasTranscribing := a.LiveBar.VoiceTranscribing != nil && a.LiveBar.VoiceTranscribing.Peek()
+			wasAwaiting := a.LiveBar.AwaitingReply != nil && a.LiveBar.AwaitingReply.Peek()
+			*waited = wasTranscribing || wasAwaiting
+			a.LiveBar.SetHeard(turnID, trimmed)
+			if a.LiveBar.VoiceTranscribing != nil && a.LiveBar.VoiceTranscribing.Get() {
+				a.LiveBar.VoiceTranscribing.Set(false)
+			}
+		})
+	}
+	if a.QuickInput != nil && a.Dispatcher != nil {
+		a.Dispatcher.Post(WindowRoleQuickInput, func() {
+			if a.QuickInput != nil && a.QuickInput.VoiceTranscribing != nil && a.QuickInput.VoiceTranscribing.Get() {
+				a.QuickInput.VoiceTranscribing.Set(false)
+			}
+		})
 	}
 	analysis := speech.AnalyzeVoiceUtterance(trimmed)
 	// Feature 1: Wait-free standalone stop command ("停"/"停止"/"stop") runs FIRST
@@ -7038,9 +7089,18 @@ func (a *DesktopApp) handleUserTranscript(ep uint64, turnID, text string) {
 		return
 	}
 	if !a.isExecModeActive() {
+		a.awaitVoiceReply(waited)
 		return
 	}
 	if resolved, handledLocal, hint := a.resolveFollowUpOrBadgePrompt(trimmed); handledLocal {
+		a.cancelVoiceReplyWait()
+		if a.Dispatcher != nil && a.LiveBar != nil {
+			a.Dispatcher.Post(WindowRoleLiveBar, func() {
+				if a.LiveBar != nil && a.LiveBar.AwaitingReply != nil && a.LiveBar.AwaitingReply.Get() {
+					a.LiveBar.AwaitingReply.Set(false)
+				}
+			})
+		}
 		if hint != "" && a.Dispatcher != nil && a.QuickInput != nil {
 			a.Dispatcher.Post(WindowRoleQuickInput, func() {
 				if a.QuickInput != nil && a.QuickInput.StatusHint != nil {
@@ -7978,6 +8038,7 @@ func (a *DesktopApp) resetLiveBarOrb() {
 	if a == nil || a.Dispatcher == nil || a.LiveBar == nil {
 		return
 	}
+	a.cancelVoiceReplyWait()
 	a.cancelOrbDoneTimer()
 	a.Dispatcher.Post(WindowRoleLiveBar, func() {
 		if a.LiveBar == nil {
@@ -7985,6 +8046,9 @@ func (a *DesktopApp) resetLiveBarOrb() {
 		}
 		if a.LiveBar.VoiceTranscribing != nil {
 			a.LiveBar.VoiceTranscribing.Set(false)
+		}
+		if a.LiveBar.AwaitingReply != nil {
+			a.LiveBar.AwaitingReply.Set(false)
 		}
 		if a.LiveBar.Speaking != nil {
 			a.LiveBar.Speaking.Set(false)
@@ -8692,14 +8756,71 @@ func (a *DesktopApp) setVoiceConnecting(src PTTSource, _ bool) {
 	}
 }
 
+const voiceReplyWaitLimit = 30 * time.Second
+
+func (a *DesktopApp) cancelVoiceReplyWait() {
+	if a == nil {
+		return
+	}
+	a.voiceReplyWaitGen.Add(1)
+	a.voiceReplyWaitMu.Lock()
+	if a.voiceReplyWaitTimer != nil {
+		a.voiceReplyWaitTimer.Stop()
+		a.voiceReplyWaitTimer = nil
+	}
+	a.voiceReplyWaitMu.Unlock()
+}
+
+// awaitVoiceReply keeps the bar in its thinking state between "heard you" and the first sign of an
+// answer. Every reply, error and reset path ends it through setVoiceTranscribing(false) or
+// resetLiveBarOrb; the time limit only covers a model that never answers.
+// waited is written and read on the LiveBar UI thread.
+func (a *DesktopApp) awaitVoiceReply(waited *bool) {
+	if a == nil || a.Dispatcher == nil || a.LiveBar == nil {
+		return
+	}
+	gen := a.voiceReplyWaitGen.Add(1)
+	a.Dispatcher.Post(WindowRoleLiveBar, func() {
+		if a.LiveBar == nil || a.voiceReplyWaitGen.Load() != gen {
+			return
+		}
+		if *waited && !a.turnBusy.Load() {
+			a.LiveBar.AwaitingReply.Set(true)
+		}
+	})
+	a.voiceReplyWaitMu.Lock()
+	if a.voiceReplyWaitGen.Load() != gen {
+		a.voiceReplyWaitMu.Unlock()
+		return
+	}
+	if a.voiceReplyWaitTimer != nil {
+		a.voiceReplyWaitTimer.Stop()
+	}
+	a.voiceReplyWaitTimer = time.AfterFunc(voiceReplyWaitLimit, func() {
+		if a.voiceReplyWaitGen.Load() != gen || a.Dispatcher == nil {
+			return
+		}
+		a.Dispatcher.Post(WindowRoleLiveBar, func() {
+			if a.LiveBar != nil && a.voiceReplyWaitGen.Load() == gen {
+				a.LiveBar.AwaitingReply.Set(false)
+			}
+		})
+	})
+	a.voiceReplyWaitMu.Unlock()
+}
+
 func (a *DesktopApp) setVoiceTranscribing(transcribing bool) {
 	if a == nil || a.Dispatcher == nil {
 		return
 	}
+	a.cancelVoiceReplyWait()
 	if a.LiveBar != nil {
 		a.Dispatcher.Post(WindowRoleLiveBar, func() {
 			if a.LiveBar != nil && a.LiveBar.VoiceTranscribing != nil && a.LiveBar.VoiceTranscribing.Get() != transcribing {
 				a.LiveBar.VoiceTranscribing.Set(transcribing)
+			}
+			if a.LiveBar != nil && a.LiveBar.AwaitingReply != nil {
+				a.LiveBar.AwaitingReply.Set(false)
 			}
 		})
 	}
@@ -9439,8 +9560,9 @@ func (a *DesktopApp) verifyAndApplyOnboardingPlatformWithGen(
 		})
 		return
 	}
+	effectiveLang := a.currentLangSnapshot()
 	curCfg := a.Core.Config()
-	previewCfg, _, err := config.BuildPlatformConfigPatchDetailed(curCfg, plat, reg, cURL, wsID, selectedModel)
+	previewCfg, _, err := buildPlatformPatchForEffectiveLang(curCfg, effectiveLang, plat, reg, cURL, wsID, selectedModel)
 	if err != nil {
 		postErr(func(lang Language) string {
 			return localizedOnboardingVerifyStatus(lang, "verify_failed", spec.DisplayName, localizedSettingsError(lang, err), 0)
@@ -9493,12 +9615,12 @@ func (a *DesktopApp) verifyAndApplyOnboardingPlatformWithGen(
 	// Also clear stale custom.api_key when switching CustomGateway between distinct non-Vercel hosts
 	// without providing a new key.
 	if !isRawCustomHost && primarySlot != config.SecretKeyCustomAPIKey && (!spec.RequiresDualKey || spec.SecondaryKey != config.SecretKeyCustomAPIKey) {
-		secretDeletes = []config.SecretKey{config.SecretKeyCustomAPIKey}
+		secretDeletes = append(secretDeletes, config.SecretKeyCustomAPIKey)
 	} else if isRawCustomHost && len(pRaw) == 0 {
 		prevOrigin := normalizedOriginFromURL(curCfg.Provider.CustomBaseURL)
 		nextOrigin := normalizedOriginFromURL(previewCfg.Provider.CustomBaseURL)
 		if prevOrigin != "" && nextOrigin != "" && prevOrigin != nextOrigin && !isVercelAIGatewayURL(curCfg.Provider.CustomBaseURL) {
-			secretDeletes = []config.SecretKey{config.SecretKeyCustomAPIKey}
+			secretDeletes = append(secretDeletes, config.SecretKeyCustomAPIKey)
 		}
 	}
 
@@ -9512,7 +9634,7 @@ func (a *DesktopApp) verifyAndApplyOnboardingPlatformWithGen(
 		if isStale() {
 			return latest, errStalePlatformVerify
 		}
-		next, roleCodes, patchErr := config.BuildPlatformConfigPatchDetailed(latest, plat, reg, cURL, wsID, selectedModel)
+		next, roleCodes, patchErr := buildPlatformPatchForEffectiveLang(latest, effectiveLang, plat, reg, cURL, wsID, selectedModel)
 		if patchErr != nil {
 			return latest, patchErr
 		}
@@ -14307,6 +14429,7 @@ func (a *DesktopApp) Run() error {
 		a.Onboarding.OnVerifyAndApplyPlatform = func(platform config.PlatformID, primaryKey, secondaryKey, region, workspaceID, customURL string) {
 			verifyPlatform(platform, primaryKey, secondaryKey, region, workspaceID, customURL, "")
 		}
+		a.Onboarding.OnDiscoverCloudModels = a.discoverCloudModelsForOnboarding
 		a.Onboarding.OnContinueLocalBackground = func() {
 			a.Onboarding.StatusMessage.Set("")
 			a.Onboarding.Step.Set(a.Core.AdvanceOnboardingFromProvider(true))
@@ -14329,6 +14452,7 @@ func (a *DesktopApp) Run() error {
 			a.Settings.V030.OnSelectCLIBridge = func(agentID string, allowTier2 bool, modelID string) {
 				a.selectCLIAgent(agentID, allowTier2, modelID, refreshTray)
 			}
+			a.Settings.V030.OnDiscoverCloudModels = a.discoverCloudModelsForSettings
 		}
 		a.Onboarding.OnRevealAppInFinder = func() {
 			a.ipcMu.Lock()

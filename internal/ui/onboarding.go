@@ -83,8 +83,20 @@ func setOnboardingPlatform(state *OnboardingUIState, id config.PlatformID) {
 	if state == nil {
 		return
 	}
+	var prev config.PlatformID
 	if state.SelectedPlatform != nil {
+		prev = state.SelectedPlatform.Peek()
 		state.SelectedPlatform.Set(id)
+	}
+	// Clear unsaved API key drafts when switching to a different platform so an existing draft
+	// cannot be sent accidentally to the newly selected vendor on Fetch models / Verify (DeepSeek P1-2).
+	if prev != "" && prev != id {
+		if state.APIKeyDraft != nil && state.APIKeyDraft.Peek() != "" {
+			state.APIKeyDraft.Set("")
+		}
+		if state.SecondaryKeyDraft != nil && state.SecondaryKeyDraft.Peek() != "" {
+			state.SecondaryKeyDraft.Set("")
+		}
 	}
 	if state.SelectedModel != nil {
 		state.SelectedModel.Set(firstPlatformPreset(id))
@@ -94,6 +106,27 @@ func setOnboardingPlatform(state *OnboardingUIState, id config.PlatformID) {
 	}
 	if state.PrefixHintText != nil {
 		state.PrefixHintText.Set("")
+	}
+	if state.AutoSwitchedNotice != nil {
+		state.AutoSwitchedNotice.Set("")
+	}
+	if state.CloudDiscoveredModels != nil {
+		state.CloudDiscoveredModels.Set(nil)
+	}
+	if state.CloudDiscoverStatus != nil {
+		state.CloudDiscoverStatus.Set("")
+	}
+	if state.CloudDiscoverError != nil {
+		state.CloudDiscoverError.Set(false)
+	}
+	if state.CloudDiscoverBusy != nil {
+		state.CloudDiscoverBusy.Set(false)
+	}
+	if state.CloudDiscoverURL != nil {
+		state.CloudDiscoverURL.Set("")
+	}
+	if state.CloudDiscoverExpanded != nil {
+		state.CloudDiscoverExpanded.Set(false)
 	}
 }
 
@@ -273,6 +306,13 @@ type OnboardingUIState struct {
 	BailianRegion         *ui.Signal[string] // "cn" or "intl"
 	BailianWorkspaceDraft *ui.Signal[string]
 	PrefixHintText        *ui.Signal[string]
+	AutoSwitchedNotice    *ui.Signal[string]
+	CloudDiscoveredModels *ui.Signal[[]string]
+	CloudDiscoverURL      *ui.Signal[string]
+	CloudDiscoverBusy     *ui.Signal[bool]
+	CloudDiscoverStatus   *ui.Signal[string]
+	CloudDiscoverError    *ui.Signal[bool]
+	CloudDiscoverExpanded *ui.Signal[bool]
 	ProbeStatusText       *ui.Signal[string]
 	ProbeStatusError      *ui.Signal[bool]
 	ActivatedRoles        *ui.Signal[[]string]
@@ -324,6 +364,7 @@ type OnboardingUIState struct {
 	OnTrySandbox                      func()
 	OnVerifyAndApplyPlatform          func(platform config.PlatformID, primaryKey, secondaryKey, region, workspaceID, customURL string)
 	OnVerifyAndApplyPlatformWithModel func(platform config.PlatformID, primaryKey, secondaryKey, region, workspaceID, customURL, selectedModel string)
+	OnDiscoverCloudModels             func(platform config.PlatformID, apiKey, region, customURL string)
 	OnContinueLocalBackground         func()
 	OnProbeLocalBackend               func(backend, endpoint, apiKey string)
 	OnApplyLocalBackend               func(backend, endpoint, apiKey, modelID string)
@@ -338,6 +379,7 @@ type OnboardingUIState struct {
 
 	// Unexported UI animation & test-only layout hooks.
 	previewCycleIdx         *ui.Signal[int]
+	manualPlatformSelected  bool
 	showFinderRevealForTest bool
 	storeModeForTest        *bool
 }
@@ -385,6 +427,13 @@ func NewOnboardingUIState(langSig *ui.Signal[Language], initial control.Onboardi
 		BailianRegion:         ui.NewSignal(string(config.QwenRegionCN)),
 		BailianWorkspaceDraft: ui.NewSignal(""),
 		PrefixHintText:        ui.NewSignal(""),
+		AutoSwitchedNotice:    ui.NewSignal(""),
+		CloudDiscoveredModels: ui.NewSignalFunc[[]string](nil, slices.Equal),
+		CloudDiscoverURL:      ui.NewSignal(""),
+		CloudDiscoverBusy:     ui.NewSignal(false),
+		CloudDiscoverStatus:   ui.NewSignal(""),
+		CloudDiscoverError:    ui.NewSignal(false),
+		CloudDiscoverExpanded: ui.NewSignal(false),
 		ProbeStatusText:       ui.NewSignal(""),
 		ProbeStatusError:      ui.NewSignal(false),
 		ActivatedRoles:        ui.NewSignalFunc[[]string](nil, slices.Equal),
@@ -528,6 +577,28 @@ func (st *OnboardingUIState) ResetTransientForOnboarding() {
 	}
 	if st.PrefixHintText != nil {
 		st.PrefixHintText.Set("")
+	}
+	st.manualPlatformSelected = false
+	if st.AutoSwitchedNotice != nil {
+		st.AutoSwitchedNotice.Set("")
+	}
+	if st.CloudDiscoveredModels != nil {
+		st.CloudDiscoveredModels.Set(nil)
+	}
+	if st.CloudDiscoverBusy != nil {
+		st.CloudDiscoverBusy.Set(false)
+	}
+	if st.CloudDiscoverStatus != nil {
+		st.CloudDiscoverStatus.Set("")
+	}
+	if st.CloudDiscoverError != nil {
+		st.CloudDiscoverError.Set(false)
+	}
+	if st.CloudDiscoverURL != nil {
+		st.CloudDiscoverURL.Set("")
+	}
+	if st.CloudDiscoverExpanded != nil {
+		st.CloudDiscoverExpanded.Set(false)
 	}
 	if st.ProbeStatusText != nil {
 		st.ProbeStatusText.Set("")
@@ -1326,7 +1397,49 @@ func renderChooseAIAPIKeySubviewFor(state *OnboardingUIState, lang Language, ctx
 		roleLabel = v.OnbRoleRealtime
 	}
 	updatePrefixHint := func() {
-		state.PrefixHintText.Set(localizedPrefixHint(lang, state.APIKeyDraft.Peek()))
+		raw := state.APIKeyDraft.Peek()
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			state.manualPlatformSelected = false
+			if state.AutoSwitchedNotice != nil {
+				state.AutoSwitchedNotice.Set("")
+			}
+			state.PrefixHintText.Set("")
+			return
+		}
+		if forcedPlatform == "" && !state.manualPlatformSelected && state.SelectedPlatform != nil {
+			if detectedPlat, _ := config.HintPlatformForKeyPrefixCode(trimmed); detectedPlat != "" && detectedPlat != state.SelectedPlatform.Peek() {
+				state.SelectedPlatform.Set(detectedPlat)
+				if state.SelectedModel != nil {
+					state.SelectedModel.Set(firstPlatformPreset(detectedPlat))
+				}
+				if state.CustomModelDraft != nil {
+					state.CustomModelDraft.Set("")
+				}
+				if state.CloudDiscoveredModels != nil {
+					state.CloudDiscoveredModels.Set(nil)
+				}
+				if state.CloudDiscoverStatus != nil {
+					state.CloudDiscoverStatus.Set("")
+				}
+				if state.CloudDiscoverError != nil {
+					state.CloudDiscoverError.Set(false)
+				}
+				if state.CloudDiscoverBusy != nil {
+					state.CloudDiscoverBusy.Set(false)
+				}
+				if state.CloudDiscoverURL != nil {
+					state.CloudDiscoverURL.Set("")
+				}
+				if state.CloudDiscoverExpanded != nil {
+					state.CloudDiscoverExpanded.Set(false)
+				}
+				if state.AutoSwitchedNotice != nil {
+					state.AutoSwitchedNotice.Set(v0716Format(lang, "auto_switched_platform", platformDisplayLabel(detectedPlat, lang)))
+				}
+			}
+		}
+		state.PrefixHintText.Set(localizedPrefixHint(lang, raw))
 	}
 
 	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(580), s.Gap(3), s.Align(s.Center)).Children(func() {
@@ -1424,9 +1537,23 @@ func renderChooseAIAPIKeySubviewFor(state *OnboardingUIState, lang Language, ctx
 				Label(v.OnbCustomBaseURLLabel)
 		}
 
-		// Soft prefix advisory isolated in its own nested ui.Dynamic so typing into any
-		// TextInput never destroys or drops focus from the active input node.
+		// Soft prefix advisory + auto-detected platform notice isolated in its own nested ui.Dynamic
+		// so typing into any TextInput never destroys or drops focus from the active input node.
 		ui.Dynamic(func() {
+			autoNotice := ""
+			if state.AutoSwitchedNotice != nil {
+				autoNotice = strings.TrimSpace(state.AutoSwitchedNotice.Get())
+			}
+			if autoNotice != "" {
+				ui.Row().Style(
+					s.Width(s.Fill), s.Padding(s.Pad(5, 10)), s.Radius(10), s.Gap(6), s.Align(s.Center),
+					s.Background(tokStatusOKBg), s.BorderWidth(1),
+					s.BorderColor(s.LightDark(s.Hex("#A7F3D0"), s.RGBA(16, 185, 129, 0.35))),
+				).Children(func() {
+					ui.Icon(iconCheck).Style(s.Width(13), s.Height(13), s.TextColor(tokStatusOKFg), s.NoShrink(true))
+					ui.Text(autoNotice).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(tokStatusOKFg))
+				})
+			}
 			hintText := strings.TrimSpace(state.PrefixHintText.Get())
 			if hintText == "" {
 				if raw := state.APIKeyDraft.Get(); raw != "" {
@@ -1451,7 +1578,7 @@ func renderChooseAIAPIKeySubviewFor(state *OnboardingUIState, lang Language, ctx
 		})
 	})
 
-	// Role-typed model selector block: preset chips + custom model ID override input.
+	// Role-typed model selector block: preset chips + live /v1/models fetch + capability badges + custom override.
 	// Preset pills live inside an isolated ui.Dynamic so typing into CustomModelDraft keeps focus.
 	ui.Column().Style(onbCenteredCard, s.MaxWidth(580), s.Padding(s.Pad(10, 16)), s.Gap(7)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
@@ -1466,6 +1593,36 @@ func renderChooseAIAPIKeySubviewFor(state *OnboardingUIState, lang Language, ctx
 					s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(tokAccentInk), s.NoWrap(true),
 				)
 			})
+			if modelRole == config.PlatformModelRoleVisionPlanner {
+				ui.Spacer()
+				ui.Dynamic(func() {
+					busy := state.CloudDiscoverBusy != nil && state.CloudDiscoverBusy.Get()
+					btnLbl := v0716Label(lang, "fetch_models_btn")
+					if busy {
+						btnLbl = v0716Label(lang, "fetch_models_busy")
+					}
+					ui.Row().Style(
+						s.Padding(s.Pad(3, 10)), s.Radius(999), s.NoShrink(true),
+						s.Background(tokSurfaceSubtle), s.BorderWidth(1), s.BorderColor(tokBorder),
+						s.Cursor(s.CursorPointer), motionState,
+					).Label(v0716Label(lang, "fetch_models_btn")).OnClick(func() {
+						if busy || state.OnDiscoverCloudModels == nil {
+							return
+						}
+						reg := ""
+						if state.BailianRegion != nil {
+							reg = state.BailianRegion.Peek()
+						}
+						cURL := ""
+						if state.CustomBaseURLDraft != nil {
+							cURL = state.CustomBaseURLDraft.Peek()
+						}
+						state.OnDiscoverCloudModels(platform, state.APIKeyDraft.Peek(), reg, cURL)
+					}).Children(func() {
+						ui.Text(btnLbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokAccentInk), s.NoWrap(true))
+					})
+				})
+			}
 		})
 		ui.Dynamic(func() {
 			curSel := ""
@@ -1476,8 +1633,59 @@ func renderChooseAIAPIKeySubviewFor(state *OnboardingUIState, lang Language, ctx
 				curSel = modelPresets[0]
 			}
 			hasCustom := state.CustomModelDraft != nil && strings.TrimSpace(state.CustomModelDraft.Get()) != ""
+			// Merge built-in presets + dynamically discovered cloud models (bound to current CustomGateway URL).
+			discoveryMatchesURL := true
+			if platform == config.PlatformCustomGateway && state.CloudDiscoverURL != nil {
+				boundURL := normalizedDiscoveryURL(state.CloudDiscoverURL.Get())
+				curGatewayURL := normalizedDiscoveryURL(spec.DefaultBaseURL)
+				if state.CustomBaseURLDraft != nil {
+					if rawDraftURL := normalizedDiscoveryURL(state.CustomBaseURLDraft.Get()); rawDraftURL != "" {
+						curGatewayURL = rawDraftURL
+					}
+				}
+				if boundURL != "" && !strings.EqualFold(boundURL, curGatewayURL) {
+					discoveryMatchesURL = false
+				}
+			}
+			allModels := make([]string, 0, len(modelPresets)+8)
+			seen := make(map[string]struct{}, len(modelPresets)+8)
+			for _, m := range modelPresets {
+				key := strings.ToLower(strings.TrimSpace(m))
+				if key == "" {
+					continue
+				}
+				seen[key] = struct{}{}
+				allModels = append(allModels, m)
+			}
+			if discoveryMatchesURL && state.CloudDiscoveredModels != nil {
+				for _, dm := range state.CloudDiscoveredModels.Get() {
+					trimmed := strings.TrimSpace(dm)
+					key := strings.ToLower(trimmed)
+					if key == "" {
+						continue
+					}
+					if _, dup := seen[key]; dup {
+						continue
+					}
+					seen[key] = struct{}{}
+					allModels = append(allModels, trimmed)
+				}
+			}
+			const onbModelLimit = 16
+			const onbExpandedLimit = 64
+			expanded := state.CloudDiscoverExpanded != nil && state.CloudDiscoverExpanded.Get()
+			cappedModels := allModels
+			if len(cappedModels) > onbExpandedLimit {
+				cappedModels = cappedModels[:onbExpandedLimit]
+			}
+			visibleModels := cappedModels
+			hiddenCount := 0
+			if !expanded && len(cappedModels) > onbModelLimit {
+				visibleModels = cappedModels[:onbModelLimit]
+				hiddenCount = len(cappedModels) - onbModelLimit
+			}
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
-				for _, preset := range modelPresets {
+				for _, preset := range visibleModels {
 					m := preset
 					selected := !hasCustom && curSel == m
 					bg := tokSurfaceSubtle
@@ -1488,8 +1696,11 @@ func renderChooseAIAPIKeySubviewFor(state *OnboardingUIState, lang Language, ctx
 						fg = tokAccentInk
 						bc = tokAccent
 					}
+					capTags := modelCapabilityTags(lang, m, platform, false)
 					ui.Row().Style(
 						s.Padding(s.Pad(4, 10)),
+						s.Gap(5),
+						s.Align(s.Center),
 						s.Radius(999),
 						s.Background(bg),
 						s.BorderWidth(1),
@@ -1505,9 +1716,50 @@ func renderChooseAIAPIKeySubviewFor(state *OnboardingUIState, lang Language, ctx
 						}
 					}).Children(func() {
 						ui.Text(m).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
+						for _, tag := range capTags {
+							t := tag
+							ui.Row().Style(
+								s.Padding(s.Pad(1, 5)), s.Radius(999),
+								s.Background(tokSurface), s.BorderWidth(1), s.BorderColor(tokBorder),
+							).Children(func() {
+								ui.Text(t).Style(s.FontSize(10), s.FontWeight(s.Medium), s.TextColor(tokInkSecondary), s.NoWrap(true))
+							})
+						}
 					})
 				}
+				if state.CloudDiscoverExpanded != nil && len(allModels) > onbModelLimit {
+					if !expanded && hiddenCount > 0 {
+						toggleLbl := fmt.Sprintf("%s (+%d)", v050Label(lang, "more_presets"), hiddenCount)
+						ui.Row().Style(
+							s.Padding(s.Pad(4, 10)), s.Radius(999), s.Background(tokSurfaceSubtle),
+							s.BorderWidth(1), s.BorderColor(tokBorder), s.Cursor(s.CursorPointer),
+						).Label(toggleLbl).OnClick(func() {
+							state.CloudDiscoverExpanded.Set(true)
+						}).Children(func() {
+							ui.Text(toggleLbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokAccentInk), s.NoWrap(true))
+						})
+					} else if expanded {
+						toggleLbl := v050Label(lang, "less_presets")
+						ui.Row().Style(
+							s.Padding(s.Pad(4, 10)), s.Radius(999), s.Background(tokSurfaceSubtle),
+							s.BorderWidth(1), s.BorderColor(tokBorder), s.Cursor(s.CursorPointer),
+						).Label(toggleLbl).OnClick(func() {
+							state.CloudDiscoverExpanded.Set(false)
+						}).Children(func() {
+							ui.Text(toggleLbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokAccentInk), s.NoWrap(true))
+						})
+					}
+				}
 			})
+			if discoveryMatchesURL && state.CloudDiscoverStatus != nil {
+				if stMsg := strings.TrimSpace(state.CloudDiscoverStatus.Get()); stMsg != "" {
+					stColor := tokInkSecondary
+					if state.CloudDiscoverError != nil && state.CloudDiscoverError.Get() {
+						stColor = tokStatusDangerFg
+					}
+					ui.Text(stMsg).Style(s.FontSize(12), s.TextColor(stColor))
+				}
+			}
 		})
 		if state.CustomModelDraft != nil {
 			ui.TextInput(state.CustomModelDraft).
@@ -1592,6 +1844,7 @@ func renderChooseAIAPIKeySubviewFor(state *OnboardingUIState, lang Language, ctx
 							s.Cursor(s.CursorPointer),
 							motionState,
 						).Label(lbl).OnClick(func() {
+							state.manualPlatformSelected = true
 							setOnboardingPlatform(state, p.ID)
 						}).Children(func() {
 							if p.FreeTierAvailable {

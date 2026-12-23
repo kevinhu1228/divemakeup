@@ -21,6 +21,7 @@ const (
 	liveBarSingleWinExtraW  = 86
 	liveBarCompactHeight    = 44
 	liveBarMiniSize         = 44
+	liveBarHeardUnits       = 18 // newest heard words that fit the 260-wide island next to its buttons
 	liveBarWindowWidth      = 520
 	liveBarCompactH         = 66 // 6px soft shadow breathing + 54px crisp single-row Liquid Glass capsule + 6px
 	liveBarBannerExtraH     = 78
@@ -248,6 +249,9 @@ type LiveBarState struct {
 	HasRetryableVoice        *ui.Signal[bool]
 	OnRetryLastVoice         func()
 	TranscriptText           *ui.Signal[string]
+	HeardText                *ui.Signal[string]
+	heardTurnID              string
+	AwaitingReply            *ui.Signal[bool] // heard and submitted, no answer yet
 	ActiveSkill              *ui.Signal[*SkillRunStatus]
 	OnSkillNextStep          func()
 	OnSkillStop              func()
@@ -362,6 +366,8 @@ func NewLiveBarStateWithLang(langSig *ui.Signal[Language], initialEpoch uint64) 
 		ExecStatusHint:    ui.NewSignal(""),
 		HasRetryableVoice: ui.NewSignal(false),
 		TranscriptText:    ui.NewSignal(""),
+		HeardText:         ui.NewSignal(""),
+		AwaitingReply:     ui.NewSignal(false),
 		ActiveSkill:       ui.NewSignal[*SkillRunStatus](nil),
 	}
 	st.dragSession = newPointerWindowDragSession(st)
@@ -413,7 +419,7 @@ func (st *LiveBarState) currentOrbState() OrbState {
 	if (st.Listening != nil && st.Listening.Get()) || (st.VoiceConnecting != nil && st.VoiceConnecting.Get()) {
 		return OrbListening
 	}
-	if st.VoiceTranscribing != nil && st.VoiceTranscribing.Get() {
+	if (st.VoiceTranscribing != nil && st.VoiceTranscribing.Get()) || (st.AwaitingReply != nil && st.AwaitingReply.Get()) {
 		return OrbThinking
 	}
 	if iss := st.ActiveIssue.Get(); iss != nil && iss.Severity == control.IssueSeverityCritical {
@@ -466,6 +472,20 @@ func (st *LiveBarState) SetTranscript(text string) {
 		clean = string(runes[:137]) + "…"
 	}
 	st.TranscriptText.Set(clean)
+}
+
+// SetHeard shows the user's own words while they are still speaking. Chunks of one turn are merged;
+// a new turn replaces the previous one. Must run on the LiveBar UI thread.
+func (st *LiveBarState) SetHeard(turnID, text string) {
+	if st == nil || st.HeardText == nil {
+		return
+	}
+	text = strings.TrimSpace(text)
+	if text != "" && turnID == st.heardTurnID {
+		text = mergeUserTranscriptChunk(st.HeardText.Peek(), text)
+	}
+	st.heardTurnID = turnID
+	st.HeardText.Set(text)
 }
 
 // SetAIConsentPending updates the pending third-party AI data-sharing consent providers on the UI thread.
@@ -690,12 +710,44 @@ func renderExecPermButtons(lang Language, target string, rad RadiusSpec, compact
 	})
 }
 
+// syncHeardWithRequest drops words from an earlier utterance when a different request is submitted,
+// for example one typed after speaking.
+func (st *LiveBarState) syncHeardWithRequest(request string) {
+	if st == nil || st.HeardText == nil {
+		return
+	}
+	if heard := st.HeardText.Peek(); heard == "" || !strings.Contains(request, heard) {
+		st.SetHeard("", "")
+		st.SetHeard("", request)
+	}
+}
+
+// isPreparing reports that a request was understood and submitted but no real step has started yet.
+func (st *LiveBarState) isPreparing() bool {
+	return st.ExecTaskActive != nil && st.ExecTaskActive.Get() && st.ExecTaskStage != nil && st.Lang != nil &&
+		st.ExecTaskStage.Get() == v078For(st.Lang.Get()).ThinkingLiveBarStage
+}
+
+// subtitleText is the text shown under the capsule. The compact island already shows that it is
+// preparing inside the capsule, so repeating it below would only make the window jump wider.
+func (st *LiveBarState) subtitleText() string {
+	if st.TranscriptText == nil {
+		return ""
+	}
+	txt := strings.TrimSpace(st.TranscriptText.Get())
+	if txt != "" && st.CompactIsland != nil && st.CompactIsland.Get() && st.isPreparing() &&
+		txt == v078For(st.Lang.Get()).ThinkingLiveBarStage {
+		return ""
+	}
+	return txt
+}
+
 func (st *LiveBarState) extraLayersHeight() int {
 	h := 0
 	if st.ActiveSkill != nil && st.ActiveSkill.Get() != nil {
 		h += liveBarSkillGuideH
 	}
-	if st.TranscriptText != nil && strings.TrimSpace(st.TranscriptText.Get()) != "" {
+	if st.subtitleText() != "" {
 		h += liveBarTranscriptH
 	}
 	if st.AIConsentPending != nil {
@@ -824,6 +876,9 @@ func (st *LiveBarState) SetListening(listening bool) {
 	if st.Listening.Get() == listening {
 		return
 	}
+	if listening {
+		st.SetHeard("", "")
+	}
 	st.Listening.Set(listening)
 	st.StatusText.Set(st.effectiveStatusText(st.Lang.Get(), st.Phase.Get()))
 	if st.OnTogglePTT != nil {
@@ -837,6 +892,9 @@ func (st *LiveBarState) AbortListening() {
 	wasConnecting := st.VoiceConnecting != nil && st.VoiceConnecting.Get()
 	if st.VoiceTranscribing != nil && st.VoiceTranscribing.Get() {
 		st.VoiceTranscribing.Set(false)
+	}
+	if st.AwaitingReply != nil && st.AwaitingReply.Get() {
+		st.AwaitingReply.Set(false)
 	}
 	if !wasListening && !wasConnecting {
 		return
@@ -1053,11 +1111,23 @@ func RenderLiveBar(state *LiveBarState) {
 	voiceActiveFn := func() bool {
 		return voiceConnectingFn() || (state.Listening != nil && state.Listening.Get())
 	}
+	thinkingFn := func() bool {
+		return voiceTranscribingFn() || (state.AwaitingReply != nil && state.AwaitingReply.Get()) || state.isPreparing()
+	}
+	seaMoodFn := func() seaMood {
+		switch {
+		case voiceActiveFn():
+			return seaListening
+		case thinkingFn():
+			return seaThinking
+		}
+		return seaIdle
+	}
 	compactBusyFn := func() bool {
 		if voiceActiveFn() {
 			return false
 		}
-		if voiceTranscribingFn() {
+		if thinkingFn() {
 			return true
 		}
 		if state.ExecTaskActive != nil && state.ExecTaskActive.Get() {
@@ -1103,12 +1173,12 @@ func RenderLiveBar(state *LiveBarState) {
 							s.Radius(999),
 							s.Align(s.Center),
 							s.Justify(s.Center),
-							s.Background(tokGlassSurface),
+							s.Background(tokSkySurface),
 							s.BorderWidth(1),
-							s.BorderColor(tokGlassOuterRim),
-							s.Shadow(shadowFloating, shadowGlassRim),
+							s.BorderColor(tokSkyRim),
+							s.Shadow(shadowFloating),
 							s.Cursor(s.CursorGrab),
-						).Material(glacierIslandMaterial(true)).Label(dragLbl).DragWindow().Children(func() {
+						).Material(skylightIslandMaterial()).Label(dragLbl).DragWindow().Children(func() {
 							ui.Box().Style(
 								s.Width(30),
 								s.Height(30),
@@ -1132,12 +1202,12 @@ func RenderLiveBar(state *LiveBarState) {
 						s.Radius(999),
 						s.Align(s.Center),
 						s.Justify(s.Center),
-						s.Background(tokGlassSurface),
+						s.Background(tokSkySurface),
 						s.BorderWidth(1),
-						s.BorderColor(tokGlassOuterRim),
-						s.Shadow(shadowFloating, shadowGlassRim),
+						s.BorderColor(tokSkyRim),
+						s.Shadow(shadowFloating),
 						s.Cursor(s.CursorPointer),
-					).Material(glacierIslandMaterial(true)).Label(expandLbl).OnPointer(func(ev ui.PointerEvent) {
+					).Material(skylightIslandMaterial()).Label(expandLbl).OnPointer(func(ev ui.PointerEvent) {
 						state.ensureDragSession().HandlePointer(ev, func() {
 							if state.CollapsedMini != nil {
 								state.CollapsedMini.Set(false)
@@ -1162,10 +1232,23 @@ func RenderLiveBar(state *LiveBarState) {
 						return v0711Label(lang, "voice_preparing")
 					}
 					if state.Listening != nil && state.Listening.Get() {
+						if state.HeardText != nil {
+							if heard := state.HeardText.Get(); heard != "" {
+								return heardTail(heard, liveBarHeardUnits)
+							}
+						}
 						return copyFor(lang).PTTListening
 					}
-					if voiceTranscribingFn() {
-						return v0711Label(lang, "voice_transcribing")
+					if thinkingFn() {
+						// Keep the user's own words in view: they prove what was heard.
+						if state.HeardText != nil {
+							if heard := state.HeardText.Get(); heard != "" {
+								return heardTail(heard, liveBarHeardUnits)
+							}
+						}
+						if voiceTranscribingFn() {
+							return v0711Label(lang, "voice_transcribing")
+						}
 					}
 					if state.ExecTaskActive != nil && state.ExecTaskActive.Get() {
 						if state.ExecTaskStage != nil {
@@ -1199,22 +1282,23 @@ func RenderLiveBar(state *LiveBarState) {
 				if singleWinOn {
 					compactW += liveBarSingleWinExtraW
 				}
-				ui.Row().DragWindow().Style(
+				capsule := ui.Row().DragWindow().Style(
 					s.Width(compactW),
 					s.Height(liveBarCompactHeight),
 					s.Padding(s.Pad(0, 6, 0, 6)),
 					s.Gap(5),
 					s.Align(s.Center),
 					s.Radius(barRadius),
-					s.Background(tokGlassSurface),
+					s.Background(tokSkySurface),
 					s.BorderWidth(1),
-					s.BorderColor(tokGlassOuterRim),
-					s.Shadow(shadowFloating, shadowGlassRim),
-				).Material(glacierIslandMaterial(true)).OnHover(func(in bool) {
+					s.BorderColor(tokSkyRim),
+					s.Shadow(shadowFloating),
+				).Material(skylightIslandMaterial()).OnHover(func(in bool) {
 					if state.Hovered != nil {
 						state.Hovered.Set(in)
 					}
-				}).Children(func() {
+				})
+				AttachVoiceSea(capsule, barRadius, seaMoodFn, micRMSFn, reduceFn).Children(func() {
 					// Subtle 6-dot native window drag handle (pure .DragWindow(), zero click/pointer).
 					ui.Box().Style(
 						s.Width(12),
@@ -1227,10 +1311,7 @@ func RenderLiveBar(state *LiveBarState) {
 						if p == nil || r.Empty() {
 							return
 						}
-						dotColor := s.RGBA(100, 116, 139, 0.45)
-						if state.Theme != nil && state.Theme.Get() == ThemeDark {
-							dotColor = s.RGBA(203, 213, 225, 0.42)
-						}
+						dotColor := s.RGBA(203, 232, 242, 0.45)
 						cx := r.X + r.W*0.5
 						cy := r.Y + r.H*0.5
 						for _, ox := range []float32{-3, 1} {
@@ -1279,15 +1360,10 @@ func RenderLiveBar(state *LiveBarState) {
 							openSheet(IslandModePrompt)
 						})
 					}).Children(func() {
-						ui.Show(func() bool {
-							return state.Listening != nil && state.Listening.Get() && !voiceConnectingFn()
-						}, func() {
-							RenderVoiceWaveWithRMS(func() bool { return state.Listening.Get() && !voiceConnectingFn() }, micRMSFn, reduceFn)
-						})
 						ui.Text(promptTextFn).Style(
 							s.FontSize(CaptionFontSize),
 							s.FontWeight(s.Medium),
-							s.TextColor(tokInkSecondary),
+							s.TextColor(tokSkyInk),
 							s.NoWrap(true),
 							s.MaxLines(1),
 						)
@@ -1309,13 +1385,13 @@ func RenderLiveBar(state *LiveBarState) {
 							return 0
 						}),
 						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(tokSurfaceHover)),
+						s.Hover(s.Background(s.RGBA(255, 255, 255, 0.14))),
 					).Label(gearLbl).OnFocus(func(focused bool) {
 						gearFocused.Set(focused)
 					}).OnClick(func() {
 						openSheet(IslandModeSettings)
 					}).Children(func() {
-						ui.Icon(qsGearIconSVG).Style(s.Width(14), s.Height(14), s.TextColor(tokInkSecondary))
+						ui.Icon(qsGearIconSVG).Style(s.Width(14), s.Height(14), s.TextColor(tokSkyMuted))
 					})
 
 					// Fixed right-hand 32×32 circular action slot with 3 distinct states:
@@ -1363,8 +1439,7 @@ func RenderLiveBar(state *LiveBarState) {
 						}
 						radC := r.H * 0.5
 						if voiceActiveFn() {
-							p.Fill(r, s.Hex("#E6FAF7"), radC)
-							p.Border(r, s.Hex("#14B8A6"), 1.5, radC)
+							p.Fill(r, tokSkyFoam, radC)
 							return
 						}
 						if compactBusyFn() {
@@ -1372,8 +1447,7 @@ func RenderLiveBar(state *LiveBarState) {
 							p.Border(r, s.RGBA(14, 26, 51, 0.14), 1, radC)
 							return
 						}
-						p.FillGradient(r, *gradPrimaryPill, radC)
-						p.Border(r, s.RGBA(255, 255, 255, 0.25), 1, radC)
+						p.Fill(r, s.Hex("#F5FCFF"), radC)
 					}).Label(actionLblFn).OnPointer(func(ev ui.PointerEvent) {
 						switch ev.Kind {
 						case ui.PointerPress:
@@ -1403,6 +1477,9 @@ func RenderLiveBar(state *LiveBarState) {
 								}
 								if state.VoiceTranscribing != nil && state.VoiceTranscribing.Get() {
 									state.VoiceTranscribing.Set(false)
+								}
+								if state.AwaitingReply != nil && state.AwaitingReply.Get() {
+									state.AwaitingReply.Set(false)
 								}
 								if state.ExecTaskActive != nil && state.ExecTaskActive.Get() && state.OnCancelExecTask != nil {
 									state.OnCancelExecTask()
@@ -1456,17 +1533,17 @@ func RenderLiveBar(state *LiveBarState) {
 						ui.Dynamic(func() {
 							if voiceActiveFn() {
 								if voiceConnectingFn() {
-									ui.Icon(iconStop).Style(s.Width(10), s.Height(10), s.TextColor(s.Hex("#0F766E")))
+									ui.Icon(iconStop).Style(s.Width(10), s.Height(10), s.TextColor(tokSkyDeep))
 									return
 								}
-								ui.Icon(iconIslandArrowUp).Style(s.Width(14), s.Height(14), s.TextColor(s.Hex("#0F766E")))
+								ui.Icon(iconIslandArrowUp).Style(s.Width(14), s.Height(14), s.TextColor(tokSkyDeep))
 								return
 							}
 							if compactBusyFn() {
 								ui.Icon(iconStop).Style(s.Width(11), s.Height(11), s.TextColor(s.Hex("#0E1A33")))
 								return
 							}
-							ui.Icon(iconMic).Style(s.Width(14), s.Height(14), s.TextColor(s.Hex("#FFFFFF")))
+							ui.Icon(iconMic).Style(s.Width(14), s.Height(14), s.TextColor(tokSkyDeep))
 						})
 					})
 					ui.Watch(actionStateFn, func(_, _ uint8) {
@@ -1714,7 +1791,7 @@ func RenderLiveBar(state *LiveBarState) {
 			if state.TranscriptText == nil {
 				return
 			}
-			txt := strings.TrimSpace(state.TranscriptText.Get())
+			txt := state.subtitleText()
 			if txt == "" {
 				return
 			}

@@ -49,7 +49,7 @@
 
 If you like the live screen-annotation and voice-guided desktop workflow pioneered by **OpenAI Skydive**, but need **Windows 10/11 &amp; Linux support**, **macOS 14+ compatibility**, **open-source auditability**, or **bring-your-own models (BYOK) &amp; local `$0` tutoring**, **Dive Makeup** is built cleanly from scratch for that exact role:
 
-| Dimension | OpenAI Skydive (Proprietary) | Dive Makeup v0.7.15 (Open-Source Alternative) |
+| Dimension | OpenAI Skydive (Proprietary) | Dive Makeup v0.8.0 (Open-Source Alternative) |
 | :--- | :--- | :--- |
 | **OS Support** | macOS 26+ only at launch | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **License &amp; Runtime** | Closed-source companion inside ChatGPT | **100% Clean-Room Apache-2.0** (OSI-approved Open Source) pure Go + MyGo `v1.0.0-beta.14` Native GPU (~30 MB RSS, zero Electron / WebView) |
@@ -62,7 +62,7 @@ If you like the live screen-annotation and voice-guided desktop workflow pioneer
 
 ## Product Screenshots
 
-Every screenshot below is captured directly from Dive Makeup `v0.7.15` running natively on macOS (2× Retina CoreText SF Pro) and Windows 11 24H2 (Direct3D 11).
+Every screenshot below is captured directly from Dive Makeup `v0.8.0` running natively on macOS (2× Retina CoreText SF Pro) and Windows 11 24H2 (Direct3D 11).
 
 <table>
   <tr>
@@ -443,9 +443,9 @@ go build -o bin/ ./cmd/...
 ./scripts/check_third_party_licenses.sh
 
 # Build reproducible installers locally
-VERSION=0.7.15 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.15 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.15 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.8.0 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.8.0 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.8.0 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -510,7 +510,8 @@ For real-OS desktop verification (`pywinauto` UIA + click-through + broker force
 | **`v0.7.12`** | Shipped | **3-Layer Browser-Targeted `open_url` Routing** (explicit `Action.App`, lock-verified foreground browser inheritance `1 A` + `LastOpenedBrowser` memory, anchored compound 0-Token micro-commands), **`One window only` `open_url` Scope Lock &amp; Trusted Browser Launching** (zero-quote URL check, macOS `-b &lt;BundleID&gt;`, Windows `HKLM`/system paths, Linux trusted-prefix async launch), **macOS `proc_pidpath` Localization-Immune Window Detection**, **HTTP `413` Adaptive Screenshot Retry** &amp; **Native `node24` GitHub Actions + Gate 0 Check** |
 | **`v0.7.13`** | Shipped | **First-Run `AI Auto` Preselection &amp; Honest Copy** (`HelpModeOperate` primary left card, `aiNotConnected()` before exec dispatch, `config_recovered_readonly` banner), **UI Polish** (`Required` primary rail label, independent `ShowMorePlannerPresets`, 2-pane Replay timeline, General language dropdown stale-closure fix), **Fail-Closed Config &amp; SQLite `secure_delete` Physical Erase**, **`llama.cpp` Lite Multi-Hop Symlink Materialization / SONAME Repair / HTTP `Range` / Disk Preflight / 120s Startup**, **Classic `Fallback.MaxRetries` &amp; Per-Task `webTaint` Reset**, and **40-char SHA Pinned Native `node24` CI** |
 | **`v0.7.14`** | Shipped | **Linux Wayland Fractional Scaling (`1.25x`/`1.5x`/`1.75x`) &amp; `zxdg_output_manager_v1` (`#23`)** (`enumerateWaylandOutputs` + `waylandVirtualBackend` true logical geometry &amp; `--doctor` alignment), **KDE / Portal `"Entire Workspace"` Union Stream &amp; `CompositeMemberCSV` Privacy Authorization**, **Fail-Closed Proportional Scale Fallback (`scale &gt;= 1.0` + ceiling contract)**, and **Zero-Queue macOS `arm64` Signing &amp; Notarization** |
-| **`v0.7.15`** | **Shipped (Current)** | **Zero-LLM Web-App URL Routing &amp; Hybrid Desktop/Web Fallback** (`open Gmail`, `YouTube`, `GitHub`, `Notion`, `Figma` + automatic `[open_app_not_found]` Planner recovery), **7-Code Privacy Pause Reasons &amp; Honest Vendor Labelling** (`gemini-3.5-flash-lite` + Live/Realtime HTTP auto-remap), **4-in-1 `Check my computer`** (opt-in `Test Vision`, `Copy Summary`, `Practice Approval` + macOS TCC reset &amp; DMG duplicate guard), **Mic Selector + `Test Microphone (6s)` + Zero-Disk Failed Voice Retry + `SegmentCoalescer`**, **8-Locale LIFO `"Undo that"` (`ActionJournal` + `SafetyBroker`)**, **2-Step Hover Spatial Disambiguation + `"Click it"`**, **Hard-Floor Focused Password &amp; Under-Cursor Verb Guard**, and **Semantic `PostVerifier` + Win11 `SM_SWAPBUTTON` / `EcoQoS` / MPO Hardening** |
+| **`v0.8.0`** | **Shipped (Current)** | **Skylight Deep-Water VoiceSea Floating Island &amp; Speech-to-Answer Bridge** (3-layer RMS Bézier sea waves, live heard-tail echo, calm underwater thinking sweep &amp; zero-jitter hold-to-talk), **First-Class MOSS Platform (`api.mosi.cn`)** (`Nex-N2.6` vision/planning with auto `reasoning_effort=low`, `MOSS-Transcribe-Diarize-Pro` STT, `MOSS-TTS-2.0-Flash-Preview` with 5 public voices &amp; pure-Go 48kHz→24kHz PCM16 resampling), and **Live Cloud `GET /v1/models` Discovery + 8-Locale Capability Badges + Paste-Key Auto-Platform Detection** |
+| **`v0.7.15`** | Shipped | **Zero-LLM Web-App URL Routing &amp; Hybrid Desktop/Web Fallback** (`open Gmail`, `YouTube`, `GitHub`, `Notion`, `Figma` + automatic `[open_app_not_found]` Planner recovery), **7-Code Privacy Pause Reasons &amp; Honest Vendor Labelling** (`gemini-3.5-flash-lite` + Live/Realtime HTTP auto-remap), **4-in-1 `Check my computer`** (opt-in `Test Vision`, `Copy Summary`, `Practice Approval` + macOS TCC reset &amp; DMG duplicate guard), **Mic Selector + `Test Microphone (6s)` + Zero-Disk Failed Voice Retry + `SegmentCoalescer`**, **8-Locale LIFO `"Undo that"` (`ActionJournal` + `SafetyBroker`)**, **2-Step Hover Spatial Disambiguation + `"Click it"`**, **Hard-Floor Focused Password &amp; Under-Cursor Verb Guard**, and **Semantic `PostVerifier` + Win11 `SM_SWAPBUTTON` / `EcoQoS` / MPO Hardening** |
 | **`v0.8` – `v0.9`** | Planned | Task-scoped encrypted context memory, **`Dive Runtime`** headless Go SDK for AI harnesses &amp; **`Dive Benchmark`** reproducible public evaluation suite |
 | **`v1.0`** | Planned | Cross-platform stability certification, third-party security audit &amp; full store / package-manager distribution |
 
@@ -524,7 +525,7 @@ Dive Makeup is a **100% Clean-Room** implementation licensed under the **Apache 
 - [Privacy Policy (`dive.makeup/privacy`)](https://dive.makeup/privacy)
 - [Support Center (`dive.makeup/support`)](https://dive.makeup/support)
 - [Glacier Ceramic &amp; Liquid Glass Design Specification](docs/DESIGN.md)
-- [Product Roadmap (`v0.7.15` – `v1.0`)](docs/ROADMAP.md)
+- [Product Roadmap (`v0.8.0` – `v1.0`)](docs/ROADMAP.md)
 - [ADR-0001: Architecture Baseline](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: M1 Read-Only Boundaries](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: M1.5 Controlled Execution &amp; SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

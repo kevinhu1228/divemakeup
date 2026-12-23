@@ -83,6 +83,8 @@ func classicPlannerProviderLabel(endpoint string, protocol config.CustomProtocol
 		return "siliconflow"
 	case "opencode":
 		return "opencode_go"
+	case "moss":
+		return "moss"
 	case "groq":
 		return "groq"
 	case "doubao":
@@ -816,7 +818,7 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 			}
 		}
 		if thinkingInjected {
-			config.StripDisableThinkingPayload(retryObj)
+			config.StripInjectedDisableThinkingPayload(retryObj, !config.IsOpenCodeEndpoint(p.endpoint))
 			changed = true
 			if config.IsOpenCodeEndpoint(p.endpoint) {
 				if _, hasTemp := retryObj["temperature"]; hasTemp {

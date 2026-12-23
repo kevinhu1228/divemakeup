@@ -478,6 +478,11 @@ func glacierIslandMaterial(prominent bool) glass.Glass {
 	}
 }
 
+// skylightIslandMaterial returns the deep-water glass used by the compact floating island.
+func skylightIslandMaterial() glass.Glass {
+	return glass.Glass{Style: glass.Regular, Tint: tokSkySurface, Interactive: true}
+}
+
 // statusTone identifies semantic status pill coloring (always paired with text + dot, never color-only).
 type statusTone int
 

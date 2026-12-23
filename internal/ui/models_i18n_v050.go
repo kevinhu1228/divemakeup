@@ -312,6 +312,18 @@ var v050Dict = map[string]locale8{
 		de: "Vision · Entscheidung · Planer", ko: "시각 기본 · 결정 · 계획",
 		es: "Visión · Decisión · Planificador", fr: "Vision · Décision · Planificateur",
 	},
+	"vendor_moss": {
+		zh: "MOSS 平台（Nex-N2.6 + 语音转写/播报）", tw: "MOSS 平台（Nex-N2.6 + 語音轉寫/播報）",
+		en: "MOSS Platform (Nex-N2.6 + STT/TTS)", ja: "MOSS プラットフォーム（Nex-N2.6 + 音声認識/合成）",
+		de: "MOSS-Plattform (Nex-N2.6 + STT/TTS)", ko: "MOSS 플랫폼 (Nex-N2.6 + STT/TTS)",
+		es: "Plataforma MOSS (Nex-N2.6 + STT/TTS)", fr: "Plateforme MOSS (Nex-N2.6 + STT/TTS)",
+	},
+	"roles_moss": {
+		zh: "主视觉 · 决策 · 规划 · 语音转写 & 播报", tw: "主視覺 · 決策 · 規劃 · 語音轉寫 & 播報",
+		en: "Vision · Decision · Planner · STT & TTS", ja: "視覚・判定・計画・音声認識＆合成",
+		de: "Vision · Entscheidung · Planer · STT & TTS", ko: "시각 · 결정 · 계획 · STT 및 TTS",
+		es: "Visión · Decisión · Plan · STT y TTS", fr: "Vision · Décision · Plan · STT et TTS",
+	},
 	"vendor_groq": {
 		zh: "Groq（免费超低延迟 / Whisper）", tw: "Groq（免費超低延遲 / Whisper）", en: "Groq (Free fast LPU / Whisper)", ja: "Groq（無料高速 / Whisper）",
 		de: "Groq (Gratis LPU / Whisper)", ko: "Groq (무료 초저지연 / Whisper)", es: "Groq (Gratis / Whisper)", fr: "Groq (Gratuit / Whisper)",
@@ -739,6 +751,10 @@ var v050Dict = map[string]locale8{
 		zh: "Groq Whisper v3", tw: "Groq Whisper v3", en: "Groq Whisper v3", ja: "Groq Whisper v3",
 		de: "Groq Whisper v3", ko: "Groq Whisper v3", es: "Groq Whisper v3", fr: "Groq Whisper v3",
 	},
+	"stt_moss_transcribe": {
+		zh: "MOSS 语音转写 Pro", tw: "MOSS 語音轉寫 Pro", en: "MOSS Transcribe Pro", ja: "MOSS 音声認識 Pro",
+		de: "MOSS Transcribe Pro", ko: "MOSS 음성 인식 Pro", es: "MOSS Transcribe Pro", fr: "MOSS Transcribe Pro",
+	},
 	"stt_openai_whisper": {
 		zh: "OpenAI Whisper", tw: "OpenAI Whisper", en: "OpenAI Whisper", ja: "OpenAI Whisper",
 		de: "OpenAI Whisper", ko: "OpenAI Whisper", es: "OpenAI Whisper", fr: "OpenAI Whisper",
@@ -1012,6 +1028,10 @@ var v050Dict = map[string]locale8{
 		zh: "Lemonade 本地播报", tw: "Lemonade 本機播報", en: "Lemonade Local TTS", ja: "Lemonade ローカル TTS",
 		de: "Lemonade Lokal-TTS", ko: "Lemonade 로컬 TTS", es: "Lemonade TTS local", fr: "Lemonade TTS local",
 	},
+	"tts_moss_tts": {
+		zh: "MOSS TTS 2.0", tw: "MOSS TTS 2.0", en: "MOSS TTS 2.0", ja: "MOSS TTS 2.0",
+		de: "MOSS TTS 2.0", ko: "MOSS TTS 2.0", es: "MOSS TTS 2.0", fr: "MOSS TTS 2.0",
+	},
 	"tts_openai_preset": {
 		zh: "OpenAI TTS", tw: "OpenAI TTS", en: "OpenAI TTS", ja: "OpenAI TTS",
 		de: "OpenAI TTS", ko: "OpenAI TTS", es: "OpenAI TTS", fr: "OpenAI TTS",
@@ -1109,6 +1129,10 @@ var v050Dict = map[string]locale8{
 	"vendor_short_opencode_go": {
 		zh: "OpenCode Go", tw: "OpenCode Go", en: "OpenCode Go", ja: "OpenCode Go",
 		de: "OpenCode Go", ko: "OpenCode Go", es: "OpenCode Go", fr: "OpenCode Go",
+	},
+	"vendor_short_moss": {
+		zh: "MOSS 平台", tw: "MOSS 平台", en: "MOSS Platform", ja: "MOSS プラットフォーム",
+		de: "MOSS-Plattform", ko: "MOSS 플랫폼", es: "Plataforma MOSS", fr: "Plateforme MOSS",
 	},
 	"vendor_short_siliconflow": {
 		zh: "硅基流动", tw: "矽基流動", en: "SiliconFlow", ja: "SiliconFlow",

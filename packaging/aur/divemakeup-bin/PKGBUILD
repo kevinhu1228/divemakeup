@@ -2,7 +2,7 @@
 # Co-Maintainer: WebCasa <opensource@webcasa.dev>
 
 pkgname=divemakeup-bin
-pkgver=0.7.15
+pkgver=0.8.0
 pkgrel=1
 pkgdesc='Real-time visual desktop AI companion and computer-use agent harness (prebuilt binary)'
 arch=('x86_64' 'aarch64')

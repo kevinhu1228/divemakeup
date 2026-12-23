@@ -262,7 +262,7 @@ func (r *OpenAICompatVLMResolver) Resolve(ctx context.Context, target string, fr
 
 	statusCode, rawResp, err := sendOnce(payload)
 	if err == nil && (statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity) && thinkingInjected && ctx.Err() == nil {
-		config.StripDisableThinkingPayload(payload)
+		config.StripInjectedDisableThinkingPayload(payload, !config.IsOpenCodeEndpoint(r.endpoint))
 		delete(payload, "temperature")
 		statusCode, rawResp, err = sendOnce(payload)
 	}

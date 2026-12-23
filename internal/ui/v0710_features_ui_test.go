@@ -48,11 +48,11 @@ func (r *recordingAudioSink) Interrupt(_ uint64) error { return nil }
 func (r *recordingAudioSink) PlayedDuration() time.Duration { return 0 }
 
 func TestV0710_VersionBump(t *testing.T) {
-	if AppVersion != "0.7.15" {
-		t.Fatalf("AppVersion = %q, want 0.7.15", AppVersion)
+	if AppVersion != "0.8.0" {
+		t.Fatalf("AppVersion = %q, want 0.8.0", AppVersion)
 	}
-	if defaultQuickSettingsVer != "v0.7.15" {
-		t.Fatalf("defaultQuickSettingsVer = %q, want v0.7.15", defaultQuickSettingsVer)
+	if defaultQuickSettingsVer != "v0.8.0" {
+		t.Fatalf("defaultQuickSettingsVer = %q, want v0.8.0", defaultQuickSettingsVer)
 	}
 }
 
