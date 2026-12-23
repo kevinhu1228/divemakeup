@@ -1,69 +1,62 @@
-# Dive Makeup Design System (`Glacier Fluent`)
+# Dive Makeup Design System (`Nordic Sculpted Ceramic · v0.9.0`)
 
 ## 1. Direction
 
-Dive Makeup is a calm, light-first desktop companion built on **MyGo v1.0 Native GPU UI**. v0.4.2 replaces the old
-3D "glass orb" look with **Glacier Fluent**, a hybrid of three materials, each used where it does its job best:
+Dive Makeup is an everyday desktop AI companion built on **MyGo v1.0 Native GPU UI**. v0.9.0 introduces the **Nordic Sculpted Ceramic & Klein Cobalt** design system (inspired by Bang & Olufsen tactile ceramic hardware and minimalist Scandinavian industrial craft):
 
 | Surface | Material | Why |
 | --- | --- | --- |
-| Illustrations (Onboarding, empty states, practice sheets) and sidebar icons | **Fluent 2 flat-layered color art** | Crisp at any size, warm, light/dark-neutral |
-| Floating layers on the user's desktop (LiveBar, QuickInput, menus) | **Liquid Glass** via `plugins/glass` (falls back to opaque when the OS reduces transparency) | Reads as part of the OS, never a heavy box |
-| Control Center, Onboarding window, Replay, Sandbox | **Solid ceramic**: white cards, 1px hairlines | Long reading sessions need contrast, not translucency |
+| Illustrations (`internal/ui/assets`) | **Nordic Matte Sculpted Ceramic art** | Tactile pearl-white ceramic, brushed anodized silver & Klein Cobalt accents, consistent blue Dive mascot on both Light & Dark |
+| Compact Floating Island (`LiveBar`) | **Sculpted Ceramic Capsule** with brushed-silver inset rim & luminous **2px Klein Cobalt glow ring** when executing | Calm & unobtrusive while idle; unmistakably live while listening or operating |
+| Unified Task Panel (`QuickInput`) | **460px Sculpted Ceramic Sheet** | Honest live step route (left Klein Cobalt vertical bar, zero fake total steps) + recent tasks (Replay/Undo) + compact Safety/Voice bar |
+| Control Center (`920×620`) | **Matte Limestone / Obsidian Ceramic** with elevated sculpted ceramic active tabs & 1px hairlines | Consolidates 7 tabs into 3 clear everyday sections (`AI 与语音`, `安全与权限`, `通用`), hiding multi-role/CLI/local-engine complexity one disclosure down |
+| Onboarding (`680×600`) | **3-Step Horizontal Route Bar** + sculpted everyday quick-try chips | Zero scrollbar on `680×600`; Step 3「试一句」offers 4 relatable everyday chips (`整理桌面截图`, `查周末高铁票`, `记明天 10 点开会`, `切换深色模式`) |
 
-The brand character is **Dive**, a flat two-tone blue mascot (sky `#38BDF8` → cobalt `#2563EB`). It appears in every
-illustration and, painted live on the GPU, as the LiveBar status mascot whose face follows the session state. There is
-no 3D shading, specular highlight or glass sphere anywhere.
+The brand character **Dive** remains a friendly round blue mascot whose expression follows live session state (`OrbIdle` stays calm blue even when ExecMode is enabled and idle; `OrbExec` activates only during active execution).
 
 ## 2. Principles
 
-- **Few, larger words.** Four type tiers only: Display 26 (page titles) · Title 16 (section/card titles) · Body 14 ·
-  Caption 12 (status pills and keycaps only). Nothing smaller than 12. No engineering jargon in labels.
-- **One container per idea.** Resting cards declare elevation with a hairline border only (no ghost shadow). Shadows
-  are reserved for things that float or are selected.
-- **Progressive disclosure.** Each page leads with its primary action; advanced fields sit below.
-- **Every empty state is designed.** Replay without steps, missing permission, offline mode all show Dive + one line.
-- **Motion with a purpose.** A 160 ms ease-out on state changes (hover, selection, progress) and one 260 ms page entrance
-  (fade + 6px rise) when a Control Center tab or Onboarding step changes. The mascot bobs, blinks and breathes; all of
-  it freezes under OS or in-app Reduce Motion (opacity still cross-fades).
+- **Say it, watch it happen.** Everyday language first; model routing, CLI bridges, local runtimes, and key vaults stay cleanly behind one disclosure toggle.
+- **Honest live progress.** Show only real completed steps + the currently executing step with step numeral (`第 N 步`) and instant Stop — never fabricate total step counts.
+- **Tactile sculpted clarity.** Ceramic cards carry a crisp top-edge brushed-silver inset rim (`shadowCeramicRim`) and soft elevation (`shadowCard`). Klein Cobalt (`#1B5CFF` / `#2563EB`) marks active interaction and live execution.
+- **Motion with restraint.** 160ms ease-out state transitions and 260ms gentle page entrance (`fade + 6px rise`); all wave/orb animations degrade cleanly to static indicators under OS or in-app Reduce Motion.
 
 ## 3. Tokens (`internal/ui/theme.go`)
 
-| Token | Light | Dark | Role |
+| Token | Light (Danish Limestone Ceramic) | Dark (Obsidian Ceramic) | Role |
 | --- | --- | --- | --- |
-| `Canvas` | `#F5F8FC` | `#0D1424` | Window background |
-| `Sidebar` | `#EEF3FA` | `#101A2D` | Control Center navigation |
-| `Surface` | `#FFFFFF` | `#152036` | Cards, inputs |
-| `Border` | `#E1E8F2` | `#22314C` | 1px hairlines |
-| `InkPrimary` / `InkSecondary` / `InkMuted` | `#0E1A33` / `#46566E` / `#5B6B82` | `#F3F6FB` / `#C5D0E0` / `#9AA9C0` | Text tiers |
-| `Accent` | `#2563EB` | `#60A5FA` | Primary actions, selection |
-| `Status OK / Warn / Danger` | `#059669` / `#D97706` / `#DC2626` | `#34D399` / `#FBBF24` / `#F87171` | Always paired with text |
-
-Mascot moods (`internal/ui/orb.go`): idle = blue + happy arcs · listening = teal + open eyes + smile + breathing halo ·
-acting = amber + open eyes · safety stop = red + alert dots · paused/stopped = slate + sleepy lines.
+| `Canvas` | `#ECEAE4` | `#12151C` | Window canvas |
+| `Sidebar` | `#E6E3DC` | `#0E1117` | Control Center 3-tab sidebar & Onboarding route bar |
+| `Surface` | `#F8F7F4` | `#1B202B` | Sculpted ceramic cards & inputs |
+| `SurfaceSubtle` | `#EFECE6` | `#222836` | Recessed pills, segmented tracks, icon tiles |
+| `Border` | `#D3CFC6` | `#2E3646` | 1px hairlines |
+| `CeramicRim` | `rgba(255,255,255,0.92)` | `rgba(255,255,255,0.09)` | Top-edge brushed-silver inset rim light |
+| `InkPrimary` / `InkSecondary` / `InkMuted` | `#141821` / `#3F4654` / `#565E6E` | `#F2F4F8` / `#C4CBD8` / `#9AA4B6` | WCAG AA ≥ 5.09:1 in Light & ≥ 5.17:1 in Dark |
+| `Accent` / `Signal` | `#1B5CFF` (`#FFFFFF` ink, 5.22:1) | `#2563EB` (`#FFFFFF` ink, 5.17:1) | Primary actions, active executing island ring, active route step |
+| `AccentSoft` / `AccentInk` | `#E4ECFF` / `#1243C4` | `rgba(59,130,246,0.20)` / `#93BBFF` | Soft active step fill, badges, icon tiles |
+| `Status OK / Warn / Danger` | `#0F6B3E` / `#8A4B00` / `#B42318` | `#5BD69A` / `#FFC14D` / `#FF8A80` | Always paired with text & dot |
 
 ## 4. Surfaces
 
-1. **LiveBar (`520×66`)**: Liquid Glass capsule, Dive mascot + status (drag handle), one primary pill, Stop, Ask, `•••`.
-2. **Control Center (`920×640`)**: 236px sidebar with Fluent color icons, Display-size page titles, full-width segmented
-   sub-navigation, 2×2 equal provider tiles, sticky footer with Close / Save.
-3. **Onboarding (`680×600`)**: progress segments, a Dive illustration per step, one headline, one sentence, one primary CTA.
-4. **QuickInput (`540×108`)**: pill-shaped Liquid Glass command bar with round send button.
-5. **Replay (`640×360`)** and **Practice Sandbox (`860×580`)**: illustrated empty state; practice sheets show their art in
-   a region that never overlaps a graded target.
-6. **Isolated approval (`dive-approval`)**: intentionally keeps a distinct dark "security slate + amber" identity so a
-   model-driven overlay can never imitate it.
+1. **Compact Floating Island (`livebar.go` + `voice_sea.go`)**:
+   - Idle: calm sculpted ceramic pill with Dive orb, `"说一句话，让我来做"`, and monochrome/cobalt mic button.
+   - Listening: live `heardTail` transcript + flowing Klein Cobalt acoustic waveform (`voice_sea.go`).
+   - Executing: luminous 2px Klein Cobalt border + soft cobalt outer halo (`shadowCobaltGlow`), live step summary, `第 N 步` cobalt pill, and tactile Stop button.
+2. **Unified Task Panel (`quickinput.go`, `460px`)**: Top command bar + `"正在进行"` honest live step list (Klein Cobalt left accent bar on current step) + `"最近任务"` (Replay / Undo) + compact Safety Mode / Voice / All Settings footer.
+3. **3-Tab Control Center (`settings.go`, `920×620`)**:
+   - `AI 与语音`: 1 prominent active AI platform card (`正在使用 · 已连接` + `更换`), simple Voice toggle, and collapsible `高级设置（分角色模型、本地引擎、CLI 桥接、密钥库）`.
+   - `安全与权限`: 4-tier Safety Mode, Single-Window lock, OS permissions & visual monitor selector, Privacy & Budget.
+   - `通用`: Language, Theme, Hotkeys, Tray/Dock, Launch at Login, Desktop Skills, Practice & Replay, About & Diagnostics.
+4. **3-Step Horizontal Onboarding (`onboarding.go`, `680×600`)**: Horizontal route strip (`1 授权` → `2 连接 AI` → `3 试一句`), zero scrollbar; Step 3 offers 4 relatable everyday chips wired directly to prefill & launch the Task Panel.
+5. **Isolated Approval (`cmd/dive-approval`)**: Intentionally preserves its distinct dark "security slate + amber" identity so overlays can never spoof it.
 
-## 5. Assets (`internal/ui/assets`, ~1.6 MB)
+## 5. Assets (`internal/ui/assets`)
 
-Original Clean-Room art generated for this project (`Apache-2.0`) with GPT Image 2.5 via the maintainer's image gateway,
-then trimmed and stored as full-RGBA PNG (palette quantisation visibly banded the gradients). Decoded lazily and never
-load-bearing for any control or safety path. No third-party logos are used; providers are shown with original glyphs.
+12 Clean-Room Nordic Sculpted Ceramic illustrations (`onb-*`, `empty-*`, `sb-*`, Apache-2.0, full-RGBA PNG with real alpha transparency) plus crisp monochrome vector SVG navigation icons (`assets.go`). Decoded lazily and never load-bearing for any control or safety path.
 
 ## 6. Accessibility, Motion & Security Invariants
 
-- Body text ≥ 4.5:1 contrast in both themes; status is never color-only.
-- Every animation respects `Painter.ReduceMotion()` and the in-app Reduce Motion toggle.
-- `plugins/glass` degrades to opaque surfaces when the OS reduces transparency.
-- All `AGENTS.md` boundaries (Zero-MyGo core, M1 read-only AST gates, `SetContentProtection(true)` plus capture-side
-  exclusion, UI main-thread Signal writes) are unchanged by this redesign.
+- All Light & Dark token pairs verified ≥ 4.5:1 WCAG AA via `TestDesignTokensWCAGContrastAndMinFontSize` and `TestVoiceSeaInkContrast`.
+- Transparent floating windows verified `A == 0` at corner pixels via `TestTransparentWindowsEmitTrueZeroAlphaAndIdleOverlayHidden`.
+- Full 8-language coverage (`zh`, `zh-TW`, `en`, `ja`, `ko`, `de`, `es`, `fr`) enforced by `TestI18nGate_*` and `TestV090_All8LocalesDictionaryCompleteAndNoEnglishLeaks`.
+- All `AGENTS.md` boundaries (Zero-MyGo core, M1 read-only AST gates, `SetContentProtection(true)` + capture exclusion, UI main-thread Signal writes, isolated `cmd/dive-approval`) remain intact.

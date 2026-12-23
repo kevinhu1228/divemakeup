@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"math"
 	"runtime"
 	"slices"
@@ -18,6 +19,7 @@ const (
 	islandSheetCompactWidth   = 368
 	islandSheetExecBadgeWidth = 436
 	islandSheetExpandedWidth  = 368
+	islandSheetTaskPanelWidth = 460
 	islandSheetBarHeight      = 44
 	islandSheetPadV           = 12
 	islandSheetPermStripH     = 136
@@ -28,6 +30,14 @@ const (
 	islandSheetReplyChromeH   = islandSheetBarHeight + islandSheetPadV + islandSheetOuterGap
 	islandSheetReplyMaxDrawH  = islandSheetReplyMaxH - islandSheetReplyChromeH
 )
+
+// TaskPanelRecentItem represents one recent user instruction surfaced in the expanded Task Panel.
+type TaskPanelRecentItem struct {
+	ID        string
+	Prompt    string
+	TimeLabel string
+	CanUndo   bool
+}
 
 // IslandSheetMode selects the active drawer panel beneath the pixel-flush IslandSheet prompt bar.
 type IslandSheetMode int
@@ -76,9 +86,20 @@ type QuickInputState struct {
 	ApprovalTier           *ui.Signal[string]
 	LauncherConnected      *ui.Signal[bool]
 	ExecPermNeeded         *ui.Signal[string]
+	ExecTaskActive         *ui.Signal[bool]
+	ExecStepNumber         *ui.Signal[int]
+	CompletedSteps         *ui.Signal[[]string]
+	CurrentStepText        *ui.Signal[string]
+	RecentTasks            *ui.Signal[[]TaskPanelRecentItem]
+	VoiceEnabled           *ui.Signal[bool]
+	ShowTaskPanelFooter    *ui.Signal[bool]
 	QuickSettings          *QuickSettingsState
 	EscCtrl                *TwoStageEscController
 	OnSubmit               func(text string)
+	OnReplayTask           func(prompt string)
+	OnUndoLastTask         func()
+	OnToggleVoice          func()
+	OnOpenControlCenter    func()
 	OnDraftNonEmpty        func()
 	OnStop                 func()
 	OnToggleMic            func()
@@ -135,10 +156,69 @@ func NewQuickInputStateWithLang(langSig *ui.Signal[Language]) *QuickInputState {
 		ApprovalTier:        ui.NewSignal("relaxed_safe"),
 		LauncherConnected:   ui.NewSignal(false),
 		ExecPermNeeded:      ui.NewSignal(""),
+		ExecTaskActive:      ui.NewSignal(false),
+		ExecStepNumber:      ui.NewSignal(0),
+		CompletedSteps:      ui.NewSignalFunc[[]string](nil, slices.Equal),
+		CurrentStepText:     ui.NewSignal(""),
+		RecentTasks:         ui.NewSignalFunc[[]TaskPanelRecentItem](nil, slices.Equal),
+		VoiceEnabled:        ui.NewSignal(true),
+		ShowTaskPanelFooter: ui.NewSignal(false),
 		QuickSettings:       NewQuickSettingsStateWithLang(langSig),
 		EscCtrl:             NewTwoStageEscController(nil),
 		lastNonSettings:     IslandModePrompt,
 	}
+}
+
+// SetExecProgress updates the honest live step route on the QuickInput UI thread (zero fake total steps).
+func (st *QuickInputState) SetExecProgress(active bool, stepNum int, completed []string, current string) {
+	if st == nil {
+		return
+	}
+	if st.ExecTaskActive != nil {
+		st.ExecTaskActive.Set(active)
+	}
+	if st.ExecStepNumber != nil {
+		if stepNum < 0 {
+			stepNum = 0
+		}
+		st.ExecStepNumber.Set(stepNum)
+	}
+	if st.CompletedSteps != nil {
+		cp := append([]string(nil), completed...)
+		st.CompletedSteps.Set(cp)
+	}
+	if st.CurrentStepText != nil {
+		st.CurrentStepText.Set(strings.TrimSpace(current))
+	}
+}
+
+// AddRecentTask prepends a user instruction to the Task Panel's recent tasks list (capped at 3).
+func (st *QuickInputState) AddRecentTask(prompt, timeLabel string, canUndo bool) {
+	if st == nil || st.RecentTasks == nil {
+		return
+	}
+	clean := strings.TrimSpace(strings.ReplaceAll(prompt, "\n", " "))
+	if clean == "" {
+		return
+	}
+	cur := st.RecentTasks.Peek()
+	next := make([]TaskPanelRecentItem, 0, 3)
+	next = append(next, TaskPanelRecentItem{
+		ID:        clean,
+		Prompt:    clean,
+		TimeLabel: strings.TrimSpace(timeLabel),
+		CanUndo:   canUndo,
+	})
+	for _, it := range cur {
+		if strings.EqualFold(strings.TrimSpace(it.Prompt), clean) {
+			continue
+		}
+		next = append(next, it)
+		if len(next) >= 3 {
+			break
+		}
+	}
+	st.RecentTasks.Set(next)
 }
 
 func splitReplyParagraphs(fullText string) []string {
@@ -339,9 +419,56 @@ func (st *QuickInputState) desiredSize(reactive bool) (int, int) {
 	showTopPermStrip := hasPermNeeded && mode != IslandModeSettings
 	showNoAICard := noAI && mode != IslandModeSettings
 
+	execActive := false
+	if st.ExecTaskActive != nil {
+		if reactive {
+			execActive = st.ExecTaskActive.Get()
+		} else {
+			execActive = st.ExecTaskActive.Peek()
+		}
+	}
+	var completedSteps []string
+	if st.CompletedSteps != nil {
+		if reactive {
+			completedSteps = st.CompletedSteps.Get()
+		} else {
+			completedSteps = st.CompletedSteps.Peek()
+		}
+	}
+	currentStep := ""
+	if st.CurrentStepText != nil {
+		if reactive {
+			currentStep = strings.TrimSpace(st.CurrentStepText.Get())
+		} else {
+			currentStep = strings.TrimSpace(st.CurrentStepText.Peek())
+		}
+	}
+	var recentTasks []TaskPanelRecentItem
+	if st.RecentTasks != nil {
+		if reactive {
+			recentTasks = st.RecentTasks.Get()
+		} else {
+			recentTasks = st.RecentTasks.Peek()
+		}
+	}
+	showFooter := false
+	if st.ShowTaskPanelFooter != nil {
+		if reactive {
+			showFooter = st.ShowTaskPanelFooter.Get()
+		} else {
+			showFooter = st.ShowTaskPanelFooter.Peek()
+		}
+	}
+	hasTaskRoute := execActive || len(completedSteps) > 0 || currentStep != ""
+	hasRecent := len(recentTasks) > 0
+	showTaskPanelDrawer := mode != IslandModeSettings && (hasTaskRoute || hasRecent || showFooter)
+
 	w := islandSheetCompactWidth
 	if showBadge {
 		w = islandSheetExecBadgeWidth
+	}
+	if showTaskPanelDrawer && w < islandSheetTaskPanelWidth {
+		w = islandSheetTaskPanelWidth
 	}
 	h := islandSheetBarHeight + islandSheetPadV
 
@@ -390,6 +517,29 @@ func (st *QuickInputState) desiredSize(reactive bool) (int, int) {
 		if hasReply && w < islandSheetExpandedWidth {
 			w = islandSheetExpandedWidth
 		}
+	}
+	if showTaskPanelDrawer {
+		panelH := 20 // top+bottom padding + borders
+		if hasTaskRoute {
+			shownCompleted := len(completedSteps)
+			if shownCompleted > 4 {
+				shownCompleted = 4
+			}
+			panelH += 26 + shownCompleted*26 + 52
+		}
+		if hasRecent {
+			shownRecent := len(recentTasks)
+			if shownRecent > 3 {
+				shownRecent = 3
+			}
+			panelH += 28 + shownRecent*38
+		} else if showFooter && !hasTaskRoute && mode != IslandModeReply {
+			panelH += 34
+		}
+		if showFooter || hasTaskRoute || hasRecent {
+			panelH += 44 // compact bottom safety + voice bar
+		}
+		h += islandSheetOuterGap + panelH
 	}
 	if showTopPermStrip {
 		h += islandSheetPermStripH
@@ -827,7 +977,21 @@ func RenderQuickInput(state *QuickInputState) {
 		// Top bar: persistent across mode changes so Draft and CJK IME state stay untouched.
 		ui.Row().Style(quickInputGlassBar, s.Radius(barRadius)).Material(glacierIslandMaterial(true)).Children(func() {
 			ui.Icon(iconSparkles).Style(s.Width(16), s.Height(16), s.TextColor(tokAccent), s.NoShrink(true))
-			ui.Show(func() bool { return state.showExecModeBadge(true) }, func() {
+			ui.Show(func() bool {
+				if !state.showExecModeBadge(true) {
+					return false
+				}
+				// Avoid duplicating the Safety Mode badge when the unified Task Panel footer is showing it below.
+				if state.Mode != nil && state.Mode.Get() == IslandModeSettings {
+					return true
+				}
+				showFooter := state.ShowTaskPanelFooter != nil && state.ShowTaskPanelFooter.Get()
+				hasRoute := (state.ExecTaskActive != nil && state.ExecTaskActive.Get()) ||
+					(state.CompletedSteps != nil && len(state.CompletedSteps.Get()) > 0) ||
+					(state.CurrentStepText != nil && strings.TrimSpace(state.CurrentStepText.Get()) != "")
+				hasRecent := state.RecentTasks != nil && len(state.RecentTasks.Get()) > 0
+				return !(showFooter || hasRoute || hasRecent)
+			}, func() {
 				renderExecModePillBadge(state.Lang, state.ExecMode, state.ApprovalTier, state.OnQuickToggleExec)
 			})
 			ui.Show(func() bool {
@@ -878,14 +1042,19 @@ func RenderQuickInput(state *QuickInputState) {
 				)
 			})
 
-			// Fixed right-hand 32×32 circular action slot:
-			// Busy -> White Stop ■; non-empty Draft -> White Send ↑;
-			// empty + OnToggleMic != nil -> Blue Mic; empty + legacy -> Submit (no-op).
+			// Fixed right-hand 32×32 action slot (Terminal Wayfinding palette):
+			// Busy -> Black Stop square; non-empty Draft -> Signal Yellow Send ↑;
+			// Listening -> Signal Yellow Stop; Idle -> Monochrome Mic circle.
 			var actionEl ui.Element
 			actionEl = ui.Box().Style(
 				s.Width(32),
 				s.Height(32),
-				s.Radius(999),
+				s.Radius(func() float32 {
+					if isBusyFn() {
+						return 8
+					}
+					return 999
+				}),
 				s.NoShrink(true),
 				s.Align(s.Center),
 				s.Justify(s.Center),
@@ -900,31 +1069,29 @@ func RenderQuickInput(state *QuickInputState) {
 				busyPeek := state.Busy != nil && state.Busy.Peek()
 				listenPeek := (state.Listening != nil && state.Listening.Peek()) || (state.VoiceConnecting != nil && state.VoiceConnecting.Peek())
 				draftPeek := strings.TrimSpace(state.Draft.Peek()) != ""
-				if busyPeek || draftPeek {
-					p.Fill(r, s.Hex("#FFFFFF"), radCircle)
-					p.Border(r, s.RGBA(14, 26, 51, 0.14), 1, radCircle)
+				if busyPeek {
+					p.Fill(r, tokSurfaceSubtle, radCircle)
+					p.Border(r, tokBorder, 1, radCircle)
 					return
 				}
-				if listenPeek {
-					p.Fill(r, s.Hex("#FFFFFF"), radCircle)
-					p.Border(r, tokAccent, 1.5, radCircle)
+				if draftPeek || listenPeek {
+					p.Fill(r, tokSignal, radCircle)
 					return
 				}
-				p.FillGradient(r, *gradPrimaryPill, radCircle)
-				p.Border(r, s.RGBA(255, 255, 255, 0.25), 1, radCircle)
+				p.Fill(r, tokAccent, radCircle)
 			}).Label(actionSlotLabelFn).OnClick(actionSlotClick).Children(func() {
 				ui.Dynamic(func() {
 					switch {
 					case isBusyFn():
-						ui.Icon(iconStop).Style(s.Width(11), s.Height(11), s.TextColor(s.Hex("#0E1A33")))
+						ui.Icon(iconStop).Style(s.Width(11), s.Height(11), s.TextColor(tokInkPrimary))
 					case hasDraftFn():
-						ui.Icon(iconIslandArrowUp).Style(s.Width(15), s.Height(15), s.TextColor(s.Hex("#0E1A33")))
+						ui.Icon(iconIslandArrowUp).Style(s.Width(15), s.Height(15), s.TextColor(tokOnPrimary))
 					case isListeningFn():
-						ui.Icon(iconStop).Style(s.Width(11), s.Height(11), s.TextColor(tokAccent))
+						ui.Icon(iconStop).Style(s.Width(11), s.Height(11), s.TextColor(tokOnPrimary))
 					case state.OnToggleMic != nil:
-						ui.Icon(iconMic).Style(s.Width(14), s.Height(14), s.TextColor(s.Hex("#FFFFFF")))
+						ui.Icon(iconMic).Style(s.Width(14), s.Height(14), s.TextColor(tokOnPrimary))
 					default:
-						ui.Icon(iconCornerEnter).Style(s.Width(14), s.Height(14), s.TextColor(s.Hex("#FFFFFF")))
+						ui.Icon(iconCornerEnter).Style(s.Width(14), s.Height(14), s.TextColor(tokOnPrimary))
 					}
 				})
 			})
@@ -1052,7 +1219,7 @@ func RenderQuickInput(state *QuickInputState) {
 							state.OnActionHint()
 						}
 					}).Children(func() {
-						ui.Text(actLbl).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+						ui.Text(actLbl).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 					})
 				}
 			})
@@ -1081,13 +1248,31 @@ func RenderQuickInput(state *QuickInputState) {
 			}
 		})
 
-		// Expandable drawer below prompt bar (Reply OR 8-row Quick Settings).
+		// Expandable drawer below prompt bar (Unified Wayfinding Task Panel, Reply, OR Quick Settings).
 		ui.Dynamic(func() {
 			if state.Mode == nil {
 				return
 			}
-			switch state.Mode.Get() {
-			case IslandModeReply:
+			curMode := state.Mode.Get()
+			if curMode == IslandModeSettings {
+				if state.QuickSettings == nil {
+					return
+				}
+				ui.Column().Style(
+					quickInputDrawerShell,
+					s.Radius(rad.Card),
+					s.Padding(s.Pad(6, 4)),
+					s.Grow(1),
+					s.MinHeight(0),
+					s.Overflow(s.Clip),
+				).Material(glacierGlassMaterial(false)).Children(func() {
+					RenderQuickSettingsWithContext(ctx, state.QuickSettings)
+				})
+				return
+			}
+
+			// Streaming text reply drawer (when IslandModeReply has paragraphs).
+			if curMode == IslandModeReply {
 				ui.Column().Style(
 					quickInputDrawerShell,
 					s.Radius(rad.Card),
@@ -1108,21 +1293,299 @@ func RenderQuickInput(state *QuickInputState) {
 						})
 					})
 				})
-			case IslandModeSettings:
-				if state.QuickSettings == nil {
-					return
-				}
-				ui.Column().Style(
-					quickInputDrawerShell,
-					s.Radius(rad.Card),
-					s.Padding(s.Pad(6, 4)),
-					s.Grow(1),
-					s.MinHeight(0),
-					s.Overflow(s.Clip),
-				).Material(glacierGlassMaterial(false)).Children(func() {
-					RenderQuickSettingsWithContext(ctx, state.QuickSettings)
-				})
 			}
+
+			// Unified Wayfinding Task Panel: Honest Live Step Route + Recent Tasks + Compact Safety/Voice Bar.
+			execActive := state.ExecTaskActive != nil && state.ExecTaskActive.Get()
+			var completed []string
+			if state.CompletedSteps != nil {
+				completed = state.CompletedSteps.Get()
+			}
+			curStep := ""
+			if state.CurrentStepText != nil {
+				curStep = strings.TrimSpace(state.CurrentStepText.Get())
+			}
+			stepNum := 0
+			if state.ExecStepNumber != nil {
+				stepNum = state.ExecStepNumber.Get()
+			}
+			if stepNum <= 0 && (execActive || curStep != "") {
+				stepNum = len(completed) + 1
+			}
+			var recents []TaskPanelRecentItem
+			if state.RecentTasks != nil {
+				recents = state.RecentTasks.Get()
+			}
+			showFooter := state.ShowTaskPanelFooter != nil && state.ShowTaskPanelFooter.Get()
+			hasRoute := execActive || len(completed) > 0 || curStep != ""
+			hasRecent := len(recents) > 0
+			if !hasRoute && !hasRecent && !showFooter {
+				return
+			}
+
+			lang := state.Lang.Get()
+			ui.Column().Style(
+				quickInputDrawerShell,
+				s.Radius(rad.Card),
+				s.Padding(s.Pad(10, 12)),
+				s.Gap(10),
+				motionPageEnter,
+			).Material(glacierGlassMaterial(false)).Children(func() {
+				// 1. Honest Live Step Route ("正在进行") — only completed steps + current active step.
+				if hasRoute {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+							ui.Text(v090Label(lang, "tp_in_progress")).Style(
+								s.FontSize(12),
+								s.FontWeight(s.Semibold),
+								s.TextColor(tokInkMuted),
+								s.LetterSpacing(0.3),
+							)
+							ui.Spacer()
+							if stepNum > 0 {
+								ui.Row().Style(
+									s.Padding(s.Pad(2, 9)),
+									s.Radius(999),
+									s.Background(tokAccentSoft),
+									s.BorderWidth(1),
+									s.BorderColor(s.LightDark(s.Hex("#B8CEFF"), s.RGBA(96, 165, 250, 0.35))),
+								).Children(func() {
+									ui.Text(fmt.Sprintf(v090Label(lang, "island_step_fmt"), stepNum)).Style(
+										s.FontSize(11.5),
+										s.FontWeight(s.Semibold),
+										s.TextColor(tokAccentInk),
+										s.NoWrap(true),
+									)
+								})
+							}
+						})
+
+						// Completed steps (capped to last 4 so the panel stays tight and scannable).
+						startIdx := 0
+						if len(completed) > 4 {
+							startIdx = len(completed) - 4
+						}
+						for _, stepText := range completed[startIdx:] {
+							stTxt := stepText
+							ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Padding(s.Pad(2, 4))).Children(func() {
+								ui.Box().Style(
+									s.Width(18), s.Height(18), s.Radius(5), s.NoShrink(true),
+									s.Align(s.Center), s.Justify(s.Center),
+									s.Background(tokSurfaceSubtle),
+									s.BorderWidth(1),
+									s.BorderColor(tokBorder),
+								).Children(func() {
+									ui.Icon(iconCheck).Style(s.Width(10), s.Height(10), s.TextColor(tokInkMuted))
+								})
+								ui.Text(stTxt).Style(
+									s.FontSize(CaptionFontSize),
+									s.TextColor(tokInkMuted),
+									s.Grow(1),
+									s.MinWidth(0),
+									s.SingleLine(true),
+									s.Ellipsis("…"),
+								)
+							})
+						}
+
+						// Active step highlighted with Nordic Ceramic sculpted left Klein Cobalt bar.
+						if execActive || curStep != "" {
+							activeLabel := curStep
+							if activeLabel == "" {
+								activeLabel = v090Label(lang, "tp_working")
+							}
+							ui.Row().Style(
+								s.Width(s.Fill),
+								s.Padding(s.Pad(8, 10, 8, 8)),
+								s.Gap(9),
+								s.Align(s.Center),
+								s.Radius(12),
+								s.Background(tokAccentSoft),
+								s.BorderWidth(1),
+								s.BorderColor(s.LightDark(s.Hex("#B8CEFF"), s.RGBA(96, 165, 250, 0.38))),
+								s.Shadow(shadowCeramicRim),
+							).Children(func() {
+								ui.Box().Style(
+									s.Width(4), s.Height(24), s.Radius(2), s.NoShrink(true),
+									s.Background(tokSignal),
+								)
+								ui.Box().Style(
+									s.Width(22), s.Height(22), s.Radius(11), s.NoShrink(true),
+									s.Align(s.Center), s.Justify(s.Center),
+									s.Background(tokSignal),
+								).Children(func() {
+									ui.Text(fmt.Sprintf("%d", max(stepNum, 1))).Style(s.FontSize(11.5), s.FontWeight(s.Bold), s.TextColor(tokSignalInk), s.NoWrap(true))
+								})
+								ui.Text(activeLabel).Style(
+									s.FontSize(13.5),
+									s.FontWeight(s.Semibold),
+									s.TextColor(tokInkPrimary),
+									s.Grow(1),
+									s.MinWidth(0),
+									s.MaxLines(2),
+									s.Ellipsis("…"),
+								)
+								if state.OnStop != nil {
+									stopLbl := v090Label(lang, "island_stop_btn")
+									ui.Row().Style(
+										styleGhostPillBtn,
+										s.Padding(s.Pad(4, 10)),
+										s.Radius(999),
+										s.NoShrink(true),
+									).Label(stopLbl).OnClick(func() {
+										if state.OnStop != nil {
+											state.OnStop()
+										}
+									}).Children(func() {
+										ui.Text(stopLbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary), s.NoWrap(true))
+									})
+								}
+							})
+						}
+					})
+				}
+
+				// 2. Recent Tasks ("最近任务") with Replay & Undo pills.
+				if hasRecent {
+					if hasRoute {
+						renderGlacierDivider()
+					}
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						ui.Text(v090Label(lang, "tp_recent_tasks")).Style(
+							s.FontSize(12),
+							s.FontWeight(s.Semibold),
+							s.TextColor(tokInkMuted),
+							s.LetterSpacing(0.3),
+						)
+						limit := len(recents)
+						if limit > 3 {
+							limit = 3
+						}
+						replayLbl := v090Label(lang, "tp_replay")
+						undoLbl := v090Label(lang, "tp_undo")
+						for i := 0; i < limit; i++ {
+							item := recents[i]
+							ui.Row().Style(
+								s.Width(s.Fill),
+								s.Padding(s.Pad(5, 6)),
+								s.Gap(8),
+								s.Align(s.Center),
+								s.Radius(8),
+								s.Hover(s.Background(tokSurfaceHover)),
+							).Children(func() {
+								ui.Box().Style(
+									s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
+									s.Background(tokInkMuted),
+								)
+								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+									ui.Text(item.Prompt).Style(
+										s.FontSize(CaptionFontSize),
+										s.FontWeight(s.Medium),
+										s.TextColor(tokInkPrimary),
+										s.SingleLine(true),
+										s.Ellipsis("…"),
+									)
+								})
+								if item.TimeLabel != "" {
+									ui.Text(item.TimeLabel).Style(s.FontSize(11.5), s.TextColor(tokInkMuted), s.NoWrap(true), s.NoShrink(true))
+								}
+								ui.Row().Style(
+									styleGhostPillBtn,
+									s.Padding(s.Pad(3, 9)),
+									s.Radius(6),
+									s.NoShrink(true),
+								).Label(replayLbl + " · " + item.Prompt).OnClick(func() {
+									if state.OnReplayTask != nil {
+										state.OnReplayTask(item.Prompt)
+									} else if state.OnSubmit != nil {
+										state.OnSubmit(item.Prompt)
+									}
+								}).Children(func() {
+									ui.Text(replayLbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+								})
+								if item.CanUndo && state.OnUndoLastTask != nil {
+									ui.Row().Style(
+										styleGhostPillBtn,
+										s.Padding(s.Pad(3, 9)),
+										s.Radius(6),
+										s.NoShrink(true),
+									).Label(undoLbl).OnClick(func() {
+										if state.OnUndoLastTask != nil {
+											state.OnUndoLastTask()
+										}
+									}).Children(func() {
+										ui.Text(undoLbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkSecondary), s.NoWrap(true))
+									})
+								}
+							})
+						}
+					})
+				} else if showFooter && !hasRoute && curMode != IslandModeReply {
+					ui.Text(v090Label(lang, "tp_empty_recent")).Style(
+						s.FontSize(CaptionFontSize),
+						s.TextColor(tokInkMuted),
+					)
+				}
+
+				// 3. Bottom Compact Bar: Safety Mode + Voice Toggle + All Settings.
+				renderGlacierDivider()
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+					if state.showExecModeBadge(true) {
+						renderExecModePillBadge(state.Lang, state.ExecMode, state.ApprovalTier, func() {
+							if state.OnQuickToggleExec != nil {
+								state.OnQuickToggleExec()
+								return
+							}
+							toggleSettings()
+						})
+					}
+					voiceOn := state.VoiceEnabled == nil || state.VoiceEnabled.Get()
+					voiceTxt := v090Label(lang, "tp_voice_on")
+					if !voiceOn {
+						voiceTxt = v090Label(lang, "tp_voice_off")
+					}
+					ui.Row().Style(
+						s.Padding(s.Pad(4, 9)),
+						s.Gap(5),
+						s.Align(s.Center),
+						s.Radius(999),
+						s.Background(tokSurfaceSubtle),
+						s.BorderWidth(1),
+						s.BorderColor(tokBorder),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(tokSurfaceHover)),
+					).Label(voiceTxt).OnClick(func() {
+						if state.OnToggleVoice != nil {
+							state.OnToggleVoice()
+						} else if state.VoiceEnabled != nil {
+							state.VoiceEnabled.Set(!state.VoiceEnabled.Peek())
+						}
+					}).Children(func() {
+						ui.Icon(iconMic).Style(s.Width(12), s.Height(12), s.TextColor(func() s.Color {
+							if voiceOn {
+								return tokInkPrimary
+							}
+							return tokInkMuted
+						}))
+						ui.Text(voiceTxt).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkSecondary), s.NoWrap(true))
+					})
+					ui.Spacer()
+					allSetLbl := v090Label(lang, "tp_all_settings")
+					ui.Row().Style(
+						styleTextLinkBtn,
+						s.Padding(s.Pad(4, 8)),
+						s.NoShrink(true),
+					).Label(allSetLbl).OnClick(func() {
+						if state.OnOpenControlCenter != nil {
+							state.OnOpenControlCenter()
+							return
+						}
+						toggleSettings()
+					}).Children(func() {
+						ui.Text(allSetLbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkMuted), s.NoWrap(true))
+					})
+				})
+			})
 		})
 	})
 }

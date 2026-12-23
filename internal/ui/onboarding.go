@@ -28,17 +28,17 @@ var (
 	iconOnbSpinnerDot   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3a9 9 0 0 1 9 9"/></svg>`))
 )
 
-// High-contrast electric-blue gradient for the primary 2+2 Choose-AI hero card (white text >= 5.1:1 everywhere).
+// Gallery Klein Cobalt ceramic card for the primary 2+2 Choose-AI hero card (white text >= 5.2:1 everywhere).
 var (
 	gradOnbPrimaryCard = &ui.LinearGradient{
-		From:  s.Hex("#2563EB"),
-		To:    s.Hex("#1E3A8A"),
+		From:  s.Hex("#1B5CFF"),
+		To:    s.Hex("#113DB3"),
 		Angle: 145,
 		Oklab: true,
 	}
 	gradOnbPrimaryCardHover = &ui.LinearGradient{
-		From:  s.Hex("#1D4ED8"),
-		To:    s.Hex("#1E3A8A"),
+		From:  s.Hex("#144BE0"),
+		To:    s.Hex("#0F349C"),
 		Angle: 145,
 		Oklab: true,
 	}
@@ -374,6 +374,7 @@ type OnboardingUIState struct {
 	OnRevealAppInFinder               func()
 	OnPollPermissions                 func()
 	OnRunCoachTask                    func(taskID string) // "circle", "skill", "safety"
+	OnTryPrompt                       func(prompt string)
 	OnTextOnlyModeChange              func(textOnly bool)
 	OnOpenExecPermSettings            func(target string)
 
@@ -728,11 +729,11 @@ var (
 		s.BorderColor(tokBorderDivider),
 	)
 	onbMainColumn = s.Of(
+		s.Width(s.Fill),
 		s.Grow(1),
-		s.Height(s.Fill),
-		s.MinWidth(0),
-		s.Padding(s.Pad(16, 26, 18, 26)),
-		s.Gap(12),
+		s.MinHeight(0),
+		s.Padding(s.Pad(6, 22, 10, 22)),
+		s.Gap(8),
 		s.Align(s.Center),
 	)
 	onbStepScroll = s.Of(
@@ -808,77 +809,105 @@ func onboardingStageIndex(step control.OnboardingStep) int {
 	}
 }
 
-func renderDeepDiveGauge(step control.OnboardingStep, lang Language) {
-	v := v070For(lang)
-	activeIdx := onboardingStageIndex(step)
-	stageLabels := [4]string{
-		v.OnbStageWelcome,
-		v.OnbStagePerms,
-		v.OnbStageChooseAI,
-		v.OnbStagePractice,
+// onboardingWayfindingStep maps control.OnboardingStep onto the 3 horizontal Terminal Wayfinding stops:
+// 0 = Permissions (Welcome / Permissions), 1 = Connect AI (ProviderSetup), 2 = Try One (Practice), 3 = all done (Complete).
+func onboardingWayfindingStep(step control.OnboardingStep) int {
+	switch step {
+	case control.OnboardingStepWelcome, control.OnboardingStepPermissions:
+		return 0
+	case control.OnboardingStepProviderSetup:
+		return 1
+	case control.OnboardingStepPractice:
+		return 2
+	default:
+		return 3
 	}
-	tickNormal := s.LightDark(s.RGBA(82, 98, 122, 0.28), s.RGBA(203, 213, 225, 0.28))
-	tickDone := tokStatusOKFg
-	tickActive := tokAccent
+}
 
-	ui.Column().Style(onbGaugeRail).Label(v.OnbGaugeLabel).Children(func() {
-		ui.Column().Style(s.Gap(11), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
-			for stage := 0; stage < 4; stage++ {
-				done := stage < activeIdx
-				active := stage == activeIdx
+// renderWayfindingRouteBar draws the 3-step horizontal Terminal Wayfinding route strip across the top of Onboarding.
+func renderWayfindingRouteBar(step control.OnboardingStep, lang Language) {
+	activeIdx := onboardingWayfindingStep(step)
+	stops := [3]struct {
+		Num   string
+		Label string
+	}{
+		{"1", v090Label(lang, "onb_route_2")},
+		{"2", v090Label(lang, "onb_route_1")},
+		{"3", v090Label(lang, "onb_route_3")},
+	}
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Padding(s.Pad(6, 18)),
+		s.Gap(10),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Background(tokSidebar),
+		s.BorderWidth(0, 0, 1, 0),
+		s.BorderColor(tokBorderDivider),
+		s.NoShrink(true),
+	).Label(v090Label(lang, "onb_route_bar_aria")).Children(func() {
+		for i, stop := range stops {
+			done := i < activeIdx
+			active := i == activeIdx
 
-				// Major stage marker row: crisp gauge bar + checkmark when completed or active dot.
-				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Height(18)).Label(stageLabels[stage]).Children(func() {
-					barW := float32(14)
-					barH := float32(2)
-					barCol := tickNormal
+			pillBg := s.Transparent
+			pillBorder := s.Transparent
+			numBg := tokSurfaceSubtle
+			numFg := tokInkMuted
+			lblCol := tokInkMuted
+			lblWt := s.Medium
+
+			if done {
+				numBg = tokStatusOKBg
+				numFg = tokStatusOKFg
+				lblCol = tokInkSecondary
+			}
+			if active {
+				pillBg = tokSignal
+				pillBorder = tokSignal
+				numBg = s.RGBA(255, 255, 255, 0.24)
+				numFg = tokSignalInk
+				lblCol = tokSignalInk
+				lblWt = s.Semibold
+			}
+
+			ui.Row().Style(
+				s.Padding(s.Pad(4, 12, 4, 6)),
+				s.Gap(7),
+				s.Align(s.Center),
+				s.Radius(999),
+				s.Background(pillBg),
+				s.BorderWidth(1),
+				s.BorderColor(pillBorder),
+				motionState,
+			).Label(stop.Label).Children(func() {
+				ui.Box().Style(
+					s.Width(20), s.Height(20), s.Radius(10), s.NoShrink(true),
+					s.Align(s.Center), s.Justify(s.Center),
+					s.Background(numBg),
+				).Children(func() {
 					if done {
-						barW = 16
-						barCol = tickDone
-					}
-					if active {
-						barW = 22
-						barH = 3
-						barCol = tickActive
-					}
-					ui.Box().Style(s.Width(barW), s.Height(barH), s.Radius(2), s.Background(barCol), motionState)
-					if done {
-						ui.Box().Style(
-							s.Width(16), s.Height(16), s.Radius(8), s.NoShrink(true),
-							s.Align(s.Center), s.Justify(s.Center),
-							s.Background(tokStatusOKBg),
-						).Children(func() {
-							ui.Icon(iconCheck).Style(s.Width(10), s.Height(10), s.TextColor(tokStatusOKFg))
-						})
-					} else if active {
-						ui.Box().Style(
-							s.Width(10), s.Height(10), s.Radius(5), s.NoShrink(true),
-							s.Background(tokAccent),
-						)
+						ui.Icon(iconCheck).Style(s.Width(11), s.Height(11), s.TextColor(numFg))
 					} else {
-						ui.Box().Style(
-							s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
-							s.Background(tickNormal),
-						)
+						ui.Text(stop.Num).Style(s.FontSize(11.5), s.FontWeight(s.Bold), s.TextColor(numFg), s.NoWrap(true))
 					}
 				})
+				ui.Text(stop.Label).Style(
+					s.FontSize(CaptionFontSize),
+					s.FontWeight(lblWt),
+					s.TextColor(lblCol),
+					s.NoWrap(true),
+				)
+			})
 
-				// Subtle ruler minor ticks between stages (matching ~/jietu/001.png depth gauge aesthetic).
-				if stage < 3 {
-					for m := 0; m < 3; m++ {
-						minorCol := tickNormal
-						if stage < activeIdx {
-							minorCol = s.LightDark(s.RGBA(4, 120, 87, 0.35), s.RGBA(52, 211, 153, 0.35))
-						}
-						minorW := float32(7)
-						if m == 1 {
-							minorW = 10
-						}
-						ui.Box().Style(s.Width(minorW), s.Height(1.5), s.Radius(1), s.Background(minorCol))
-					}
+			if i < len(stops)-1 {
+				lineCol := tokBorder
+				if done {
+					lineCol = tokSignal
 				}
+				ui.Box().Style(s.Width(28), s.Height(1.5), s.Radius(1), s.Background(lineCol), s.NoShrink(true))
 			}
-		})
+		}
 	})
 }
 
@@ -886,16 +915,16 @@ func renderOnboardingHeroCompact(step control.OnboardingStep, title, subtitle st
 	artH := float32(84)
 	switch step {
 	case control.OnboardingStepWelcome:
-		artH = 148
+		artH = 128
 		if !buildflags.DisableControlledExecution {
-			artH = 112 // Leaves room for the help-mode choice.
+			artH = 92 // Leaves clean headroom under the top route bar for the help-mode choice.
 		}
 	case control.OnboardingStepComplete:
-		artH = 112
+		artH = 100
 	case control.OnboardingStepPermissions:
-		artH = 72
+		artH = 60
 	case control.OnboardingStepPractice:
-		artH = 104
+		artH = 54
 	}
 	renderOnboardingHeroCompactHeight(step, title, subtitle, artH)
 }
@@ -1062,10 +1091,10 @@ func renderWelcomePreviewBar(state *OnboardingUIState, lang Language, reduce boo
 		s.Padding(s.Pad(14, 18)),
 		s.Gap(10),
 		s.Radius(r.Bar),
-		s.Background(tokGlassSurface),
+		s.Background(tokSurface),
 		s.BorderWidth(1),
-		s.BorderColor(s.LightDark(s.Hex("#CBD5E1"), s.RGBA(148, 163, 184, 0.28))),
-		s.Shadow(shadowFloating),
+		s.BorderColor(tokBorder),
+		s.Shadow(shadowCard),
 	).Label(v070For(lang).OnbPreviewLabel).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 			ui.Icon(iconBrandMark).Style(s.Width(22), s.Height(22), s.NoShrink(true))
@@ -1099,10 +1128,10 @@ func renderWelcomePreviewBar(state *OnboardingUIState, lang Language, reduce boo
 					dotIdx := i
 					active := i == idx
 					w := float32(6)
-					col := s.LightDark(s.Hex("#CBD5E1"), s.Hex("#334155"))
+					col := tokBorder
 					if active {
 						w = 18
-						col = tokAccent
+						col = tokSignal
 					}
 					ui.Box().Style(
 						s.Width(w), s.Height(6), s.Radius(3),
@@ -1145,7 +1174,7 @@ func renderChooseAIMainGrid(state *OnboardingUIState, lang Language, ctx *ui.Con
 			multiBorder := s.RGBA(255, 255, 255, 0.22)
 			var multiBorderW float32 = 1
 			if multiSelected {
-				multiBorder = s.Hex("#7DD3FC")
+				multiBorder = tokSignal
 				multiBorderW = 2.5
 			}
 			// Borderless flex wrappers guarantee exact 50/50 outer widths regardless of selected border thickness.
@@ -1173,7 +1202,7 @@ func renderChooseAIMainGrid(state *OnboardingUIState, lang Language, ctx *ui.Con
 						ui.Box().Style(
 							s.Width(34), s.Height(34), s.Radius(10),
 							s.Align(s.Center), s.Justify(s.Center),
-							s.Background(s.RGBA(14, 26, 51, 0.24)),
+							s.Background(s.RGBA(255, 255, 255, 0.20)),
 						).Children(func() {
 							ui.Icon(iconSparkles).Style(s.Width(18), s.Height(18), s.TextColor(s.Hex("#FFFFFF")))
 						})
@@ -1181,10 +1210,10 @@ func renderChooseAIMainGrid(state *OnboardingUIState, lang Language, ctx *ui.Con
 						ui.Row().Style(
 							s.Padding(s.Pad(3, 10)),
 							s.Radius(999),
-							s.Background(s.RGBA(14, 26, 51, 0.28)),
+							s.Background(s.RGBA(255, 255, 255, 0.22)),
 						).Children(func() {
 							ui.Text(v.OnbHeroBadge).Style(
-								s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true),
+								s.FontSize(MinBodyFontSize), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true),
 							)
 						})
 					})
@@ -1194,7 +1223,7 @@ func renderChooseAIMainGrid(state *OnboardingUIState, lang Language, ctx *ui.Con
 							s.FontSize(18), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.LetterSpacing(-0.3),
 						)
 						ui.Text(v.OnbCardMultiSub).Style(
-							s.FontSize(MinBodyFontSize), s.LineHeight(1.36), s.TextColor(s.RGBA(255, 255, 255, 0.94)),
+							s.FontSize(MinBodyFontSize), s.LineHeight(1.36), s.TextColor(s.RGBA(242, 242, 238, 0.88)),
 						)
 					})
 				})
@@ -2247,7 +2276,7 @@ func renderChooseAILocalSubview(state *OnboardingUIState, lang Language) {
 					state.OnContinueLocalBackground()
 				}
 			}).Children(func() {
-				ui.Text(actionLbl).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+				ui.Text(actionLbl).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 			})
 			ui.Spacer()
 			ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(6, 12)), s.Radius(r.Button)).Label(v.OnbLocalOpenSettingsBtn).OnClick(func() {
@@ -2547,8 +2576,8 @@ func renderOnboardingFooter(state *OnboardingUIState, lang Language, step contro
 					state.Step.Set(control.OnboardingStepPermissions)
 				}
 			}).Children(func() {
-				ui.Text(c.OnbStartBtn).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
-				ui.Icon(iconArrowRight).Style(s.Width(16), s.Height(16), s.TextColor(s.Hex("#FFFFFF")))
+				ui.Text(c.OnbStartBtn).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
+				ui.Icon(iconArrowRight).Style(s.Width(16), s.Height(16), s.TextColor(tokOnPrimary))
 			})
 		})
 
@@ -2589,7 +2618,7 @@ func renderOnboardingFooter(state *OnboardingUIState, lang Language, step contro
 							state.OnContinueProvider()
 						}
 					}).Children(func() {
-						ui.Text(contBgLbl).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+						ui.Text(contBgLbl).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 					})
 				} else if localReady {
 					ui.Row().Style(stylePrimaryPillBtn).Label(c.OnbNextBtn).OnClick(func() {
@@ -2597,7 +2626,7 @@ func renderOnboardingFooter(state *OnboardingUIState, lang Language, step contro
 							state.OnContinueProvider()
 						}
 					}).Children(func() {
-						ui.Text(c.OnbNextBtn).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+						ui.Text(c.OnbNextBtn).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 					})
 				} else {
 					ui.Row().Style(
@@ -2688,7 +2717,7 @@ func renderOnboardingFooter(state *OnboardingUIState, lang Language, step contro
 							state.OnContinueProvider()
 						}
 					}).Children(func() {
-						ui.Text(c.OnbNextBtn).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+						ui.Text(c.OnbNextBtn).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 					})
 				} else {
 					ui.Row().Style(
@@ -2771,8 +2800,8 @@ func renderOnboardingFooter(state *OnboardingUIState, lang Language, step contro
 						state.ChooseAISubview.Set("multi_platform")
 					}
 				}).Children(func() {
-					ui.Text(ctaLabel).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
-					ui.Icon(iconArrowRight).Style(s.Width(15), s.Height(15), s.TextColor(s.Hex("#FFFFFF")))
+					ui.Text(ctaLabel).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
+					ui.Icon(iconArrowRight).Style(s.Width(15), s.Height(15), s.TextColor(tokOnPrimary))
 				})
 			})
 		}
@@ -2810,7 +2839,7 @@ func renderOnboardingFooter(state *OnboardingUIState, lang Language, step contro
 						state.OnRestartAfterTCC()
 					}
 				}).Children(func() {
-					ui.Text(restartLbl).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+					ui.Text(restartLbl).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 				})
 				ui.Row().Style(styleTextLinkBtn, s.Padding(s.Pad(6, 8))).Label(c.OnbNextBtn).OnClick(func() {
 					if state.OnContinuePerms != nil {
@@ -2825,7 +2854,7 @@ func renderOnboardingFooter(state *OnboardingUIState, lang Language, step contro
 						state.OnContinuePerms()
 					}
 				}).Children(func() {
-					ui.Text(c.OnbNextBtn).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+					ui.Text(c.OnbNextBtn).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 				})
 			}
 		})
@@ -2841,7 +2870,7 @@ func renderOnboardingFooter(state *OnboardingUIState, lang Language, step contro
 					state.Step.Set(control.OnboardingStepComplete)
 				}
 			}).Children(func() {
-				ui.Text(c.OnbFinishBtn).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+				ui.Text(c.OnbFinishBtn).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 			})
 		})
 
@@ -2862,7 +2891,7 @@ func renderOnboardingFooter(state *OnboardingUIState, lang Language, step contro
 					state.OnFinish()
 				}
 			}).Children(func() {
-				ui.Text(c.OnbFinishBtn).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+				ui.Text(c.OnbFinishBtn).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 			})
 		})
 	}
@@ -2934,7 +2963,7 @@ func renderChooseAIAPIKeyFooter(state *OnboardingUIState, lang Language, forcedP
 				)
 			}
 		}).Children(func() {
-			ui.Text(verifyLbl).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+			ui.Text(verifyLbl).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 		})
 	})
 }
@@ -3059,10 +3088,10 @@ func RenderOnboarding(state *OnboardingUIState) {
 		return state.ReduceMotion != nil && state.ReduceMotion.Get()
 	}
 
-	ui.Row().Style(onbShellRow).Children(func() {
-		// Left slender vertical 「Deep-Dive Gauge」 step rail spanning 100% height top-to-bottom.
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(tokCanvas)).Children(func() {
+		// Top horizontal 3-step Terminal Wayfinding route bar.
 		ui.Dynamic(func() {
-			renderDeepDiveGauge(state.Step.Get(), state.Lang.Get())
+			renderWayfindingRouteBar(state.Step.Get(), state.Lang.Get())
 		})
 
 		ui.Column().Style(onbMainColumn).Children(func() {
@@ -3138,9 +3167,9 @@ func RenderOnboarding(state *OnboardingUIState) {
 								case textOnly:
 									permSub = v.OnbPermTextOnlyBody
 								}
-								permArtH := float32(72)
+								permArtH := float32(52)
 								if densePerms {
-									permArtH = 36
+									permArtH = 0
 								}
 								renderOnboardingHeroCompactHeight(step, c.OnbPermHeading, permSub, permArtH)
 
@@ -3160,10 +3189,10 @@ func RenderOnboarding(state *OnboardingUIState) {
 								rowLabelGap := float32(3)
 								btnPad := s.Padding(s.Pad(6, 14))
 								if densePerms {
-									permCardStyle = s.Of(onbCenteredCard, s.Padding(s.Pad(10, 16)), s.Gap(6))
+									permCardStyle = s.Of(onbCenteredCard, s.Padding(s.Pad(8, 14)), s.Gap(5))
 									tileFn = renderFluentTileCompact
-									rowLabelGap = 2
-									btnPad = s.Padding(s.Pad(5, 12))
+									rowLabelGap = 1
+									btnPad = s.Padding(s.Pad(4, 10))
 								}
 
 								ui.Column().Style(permCardStyle).Children(func() {
@@ -3267,13 +3296,63 @@ func RenderOnboarding(state *OnboardingUIState) {
 
 							case control.OnboardingStepPractice:
 								v := v070For(lang)
-								pracSub := c.OnbPracticeBody
+								pracSub := v090Label(lang, "onb_try_sub")
 								if textOnly {
 									pracSub = v.OnbPracticeTextOnlyBody
 								}
-								renderOnboardingHeroCompact(step, c.OnbPracticeHeading, pracSub)
+								renderOnboardingHeroCompact(step, v090Label(lang, "onb_try_heading"), pracSub)
 
-								// Tactile shortcut confirmation strip (turns emerald green when verified).
+								// 4 Down-to-earth everyday quick-try chips (Nordic sculpted ceramic pills).
+								everydayChips := [4]string{
+									v090Label(lang, "onb_try_chip_1"),
+									v090Label(lang, "onb_try_chip_2"),
+									v090Label(lang, "onb_try_chip_3"),
+									v090Label(lang, "onb_try_chip_4"),
+								}
+								ui.Row().Style(
+									s.Width(s.Fill), s.MaxWidth(560),
+									s.Wrap(true), s.Justify(s.Center), s.Gap(7),
+								).Children(func() {
+									for i, chip := range everydayChips {
+										promptText := chip
+										isFirst := i == 0
+										bg := tokSurface
+										bc := tokBorder
+										fg := tokInkPrimary
+										if isFirst {
+											bg = tokAccentSoft
+											bc = s.LightDark(s.Hex("#B8CEFF"), s.RGBA(96, 165, 250, 0.40))
+											fg = tokAccentInk
+										}
+										ui.Row().Style(
+											s.Padding(s.Pad(5, 12)),
+											s.Gap(5),
+											s.Align(s.Center),
+											s.Radius(999),
+											s.Background(bg),
+											s.BorderWidth(1),
+											s.BorderColor(bc),
+											s.Shadow(shadowCeramicRim),
+											s.Cursor(s.CursorPointer),
+											s.Hover(s.Background(tokAccentSoft), s.BorderColor(tokSignal)),
+											s.Pressed(s.Scale(0.96)),
+										).Label(promptText).OnClick(func() {
+											if state.OnTryPrompt != nil {
+												state.OnTryPrompt(promptText)
+												return
+											}
+											if state.OnRunCoachTask != nil {
+												state.OnRunCoachTask("circle")
+											} else if state.OnRunSandbox != nil {
+												state.OnRunSandbox(tutor.SandboxFlyerAnnotateID)
+											}
+										}).Children(func() {
+											ui.Text(promptText).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
+										})
+									}
+								})
+
+								// Compact shortcut confirmation strip.
 								scVerified := state.ShortcutVerified != nil && state.ShortcutVerified.Get()
 								scBg := tokSurface
 								scBorder := tokBorder
@@ -3289,11 +3368,11 @@ func RenderOnboarding(state *OnboardingUIState) {
 								}
 								ui.Row().Style(
 									s.Width(s.Fill), s.MaxWidth(560),
-									s.Padding(s.Pad(9, 16)), s.Radius(12),
+									s.Padding(s.Pad(6, 12)), s.Radius(12),
 									s.Background(scBg), s.BorderWidth(1), s.BorderColor(scBorder),
-									s.Align(s.Center), s.Gap(10),
+									s.Align(s.Center), s.Gap(8),
 								).Label(v.OnbShortcutConfirmARIA).Children(func() {
-									ui.Text(scText).Style(s.FontSize(14), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary))
+									ui.Text(scText).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
 									for _, k := range onboardingShortcutKeycaps(state) {
 										kcStyle := styleKeycap
 										if scVerified {
@@ -3309,7 +3388,7 @@ func RenderOnboarding(state *OnboardingUIState) {
 									if scVerified {
 										scStatusCol = tokStatusOKFg
 									}
-									ui.Text(scStatus).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Semibold), s.TextColor(scStatusCol))
+									ui.Text(scStatus).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Semibold), s.TextColor(scStatusCol), s.NoWrap(true))
 								})
 
 								// 3-Task Floating Practice Coach Card (also honors legacy CompletedSandboxes).

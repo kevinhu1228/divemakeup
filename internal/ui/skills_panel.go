@@ -680,7 +680,7 @@ func RenderSkillsPanel(st *SkillsPanelState) {
 						st.BeginRecording()
 						st.OnStartRecord()
 					}).Children(func() {
-						ui.Text(lbl).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+						ui.Text(lbl).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 					})
 				}
 			})
@@ -811,7 +811,7 @@ func RenderSkillsPanel(st *SkillsPanelState) {
 							st.OnNextStep()
 						}
 					}).Children(func() {
-						ui.Text(nextLbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+						ui.Text(nextLbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 					})
 
 					ui.Spacer()
@@ -1148,7 +1148,7 @@ func renderDiscoverView(st *SkillsPanelState, langFn func() Language) {
 			}
 			st.OnRefreshCatalog()
 		}).Children(func() {
-			ui.Text(refreshLbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+			ui.Text(refreshLbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 		})
 	})
 
@@ -1270,7 +1270,7 @@ func renderRemoteSkillCard(st *SkillsPanelState, lang Language, cat *skills.Veri
 				}
 				st.OnInstallRemoteSkill(cat, e, overwrite)
 			}).Children(func() {
-				ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+				ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 			})
 		})
 	})
@@ -1351,7 +1351,7 @@ func renderSkillCard(st *SkillsPanelState, lang Language, it SkillListItem) {
 				}
 				st.OnStartSkill(it.Name)
 			}).Children(func() {
-				ui.Text(startLbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+				ui.Text(startLbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 			})
 		})
 	})

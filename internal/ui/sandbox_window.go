@@ -202,7 +202,7 @@ func RenderSandboxPreview(state *SandboxPreviewState) {
 				}
 			}).Children(func() {
 				ui.Text(func() string { return copyFor(state.Lang.Get()).OnbRunSandboxBtn }).Style(
-					s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true),
+					s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true),
 				)
 			})
 			ui.Row().Style(styleGhostPillBtn).Label(func() string { return copyFor(state.Lang.Get()).Cancel }).OnClick(func() {

@@ -20,6 +20,7 @@ func TestV051Batch0CustomPrimaryFitsViewport600AndPresetExpandToggle(t *testing.
 	cfg.Provider.CustomModel = "deepseek-flash"
 
 	st := NewSettingsState(langSig, cfg, true, nil)
+	st.AdvancedAIExpanded.Set(true)
 	var tested atomic.Bool
 	st.OnTestConnection = func(_ config.Config, _ []byte) (time.Duration, error) {
 		tested.Store(true)

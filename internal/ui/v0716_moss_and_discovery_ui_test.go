@@ -134,6 +134,7 @@ func TestV0716_MOSSSettingsSpeechVoicesDiscoveryConsentAnd8Locales(t *testing.T)
 	langSig := mygoui.NewSignal(LangEN)
 	st := NewSettingsState(langSig, cfg, true, nil)
 	st.ActiveTab.Set(TabModels)
+	st.AdvancedAIExpanded.Set(true)
 	st.ModelsSub.Set(ModelsSubSpeech)
 
 	tt := mygoui.NewTester(func() { RenderSettings(st) }, 920, 980)

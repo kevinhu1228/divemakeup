@@ -332,6 +332,7 @@ func TestV052VisualLayoutAndAllUserBugRegressions(t *testing.T) {
 
 	// === 1. Regression 003.png: Primary Qwen -> real models only, zero qwen3.6, Provider chip >= Version chip ===
 	st.ActiveTab.Set(TabModels)
+	st.AdvancedAIExpanded.Set(true)
 	st.ModelsSub.Set(ModelsSubRealtime)
 	tt.Frame()
 	if tt.HasText("qwen3.6-omni-realtime") {

@@ -5014,6 +5014,7 @@ func (a *DesktopApp) applyExecTaskStatusForGen(gen uint64, st uiclient.ExecTaskS
 	}
 	a.foldExecTaskCost(st)
 	terminal := isTerminalExecTaskState(st.State)
+	var stepSummariesCopy []string
 	if !terminal && st.StepCount > 0 {
 		if stepSum := localizeCanonicalExecSummary(a.currentLangSnapshot(), sanitizeDiagDetail(st.Summary)); stepSum != "" {
 			a.execTaskMu.Lock()
@@ -5028,8 +5029,17 @@ func (a *DesktopApp) applyExecTaskStatusForGen(gen uint64, st uiclient.ExecTaskS
 					}
 				}
 			}
+			stepSummariesCopy = append(stepSummariesCopy, a.execTaskStepSummaries...)
 			a.execTaskMu.Unlock()
 		}
+	} else if !terminal {
+		a.execTaskMu.Lock()
+		stepSummariesCopy = append(stepSummariesCopy, a.execTaskStepSummaries...)
+		a.execTaskMu.Unlock()
+	}
+	stepNum := st.StepCount
+	if !terminal && stepNum <= 0 {
+		stepNum = len(stepSummariesCopy) + 1
 	}
 	if a.Dispatcher != nil {
 		if a.LiveBar != nil {
@@ -5046,6 +5056,9 @@ func (a *DesktopApp) applyExecTaskStatusForGen(gen uint64, st uiclient.ExecTaskS
 					if a.LiveBar.ExecTaskStage != nil {
 						a.LiveBar.ExecTaskStage.Set("")
 					}
+					if a.LiveBar.ExecStepNumber != nil {
+						a.LiveBar.ExecStepNumber.Set(0)
+					}
 					if a.LiveBar.Busy != nil {
 						a.LiveBar.Busy.Set(false)
 					}
@@ -5055,6 +5068,9 @@ func (a *DesktopApp) applyExecTaskStatusForGen(gen uint64, st uiclient.ExecTaskS
 					}
 					if a.LiveBar.ExecTaskStage != nil {
 						a.LiveBar.ExecTaskStage.Set(stage)
+					}
+					if a.LiveBar.ExecStepNumber != nil {
+						a.LiveBar.ExecStepNumber.Set(stepNum)
 					}
 				}
 				if stage != "" {
@@ -5072,6 +5088,15 @@ func (a *DesktopApp) applyExecTaskStatusForGen(gen uint64, st uiclient.ExecTaskS
 				}
 				lang := a.QuickInput.Lang.Get()
 				stage := formatExecTaskStage(lang, st)
+				if terminal {
+					a.QuickInput.SetExecProgress(false, 0, nil, "")
+				} else {
+					completed := stepSummariesCopy
+					if len(completed) > 0 && stage != "" && completed[len(completed)-1] == stage {
+						completed = completed[:len(completed)-1]
+					}
+					a.QuickInput.SetExecProgress(true, stepNum, completed, stage)
+				}
 				if strings.EqualFold(strings.TrimSpace(st.State), "failed") {
 					// Avoid rendering duplicate gray reply drawer underneath the red ErrorText pill on failure.
 					a.QuickInput.UpdateStreamingReply("")
@@ -13546,7 +13571,39 @@ func (a *DesktopApp) Run() error {
 			}()
 		}
 
+		a.QuickInput.ShowTaskPanelFooter.Set(true)
+		a.QuickInput.VoiceEnabled.Set(a.Core.Config().Audio.MicEnabled)
 		a.QuickInput.OnClose = closeIslandSheet
+		a.QuickInput.OnOpenControlCenter = func() {
+			closeIslandSheet()
+			openControlCenter(TabModels)
+		}
+		a.QuickInput.OnReplayTask = func(prompt string) {
+			if a.QuickInput.OnSubmit != nil {
+				a.QuickInput.OnSubmit(prompt)
+			}
+		}
+		a.QuickInput.OnUndoLastTask = func() {
+			if !a.isExecModeActive() || a.QuickInput.OnSubmit == nil {
+				return
+			}
+			lang := a.QuickInput.Lang.Peek()
+			a.QuickInput.OnSubmit(v090Label(lang, "tp_undo_prompt"))
+		}
+		a.QuickInput.OnToggleVoice = func() {
+			if a.QuickInput.VoiceEnabled != nil {
+				next := !a.QuickInput.VoiceEnabled.Peek()
+				a.QuickInput.VoiceEnabled.Set(next)
+				if a.QuickInput.QuickSettings != nil {
+					if a.QuickInput.QuickSettings.VoiceEnabled != nil {
+						a.QuickInput.QuickSettings.VoiceEnabled.Set(next)
+					}
+					if a.QuickInput.QuickSettings.OnVoiceEnabledChange != nil {
+						a.QuickInput.QuickSettings.OnVoiceEnabledChange(next)
+					}
+				}
+			}
+		}
 		a.QuickInput.OnHideBar = func() {
 			closeIslandSheetWithMode(true)
 		}
@@ -13750,6 +13807,7 @@ func (a *DesktopApp) Run() error {
 					return
 				}
 			}
+			a.QuickInput.AddRecentTask(text, time.Now().Format("15:04"), a.isExecModeActive())
 			a.islandBusy.Store(true)
 			a.turnBusy.Store(true)
 			a.triggerTrayRefresh()
@@ -13910,6 +13968,9 @@ func (a *DesktopApp) Run() error {
 				qs.RoutingPreset.Set(routingPreset)
 				qs.ModelCards.Set(cards)
 				qs.VoiceEnabled.Set(cfg.Audio.MicEnabled)
+				if a.QuickInput != nil && a.QuickInput.VoiceEnabled != nil {
+					a.QuickInput.VoiceEnabled.Set(cfg.Audio.MicEnabled)
+				}
 				qs.AutoListen.Set(cfg.Audio.HandsFreeEnabled)
 				qs.EarconsEnabled.Set(cfg.UI.EffectiveEarconsEnabled())
 				if qs.ActionMotionMode != nil {
@@ -14471,6 +14532,21 @@ func (a *DesktopApp) Run() error {
 		}
 		a.Onboarding.OnPollPermissions = func() {
 			refreshPermissionsUI(false)
+		}
+		a.Onboarding.OnTryPrompt = func(prompt string) {
+			trimmed := strings.TrimSpace(prompt)
+			if trimmed == "" {
+				return
+			}
+			mygo.RunOnMain(func() {
+				openIslandSheetWithOptions(IslandModePrompt, false)
+				a.Dispatcher.Post(WindowRoleQuickInput, func() {
+					if a.QuickInput != nil && a.QuickInput.Draft != nil {
+						a.QuickInput.Draft.Set(trimmed)
+						a.QuickInput.FocusInput()
+					}
+				})
+			})
 		}
 		a.Onboarding.OnRunCoachTask = func(taskID string) {
 			postCoachDone := func(setDone func()) {

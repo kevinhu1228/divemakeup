@@ -112,6 +112,7 @@ func TestV025LiveBarRestoreMenusAndAboutWebsite(t *testing.T) {
 
 	// 1. Models & Keys tab: switch to OpenAI Realtime & Custom Model (Ollama preset) + Test Connection!
 	st.ActiveTab.Set(TabModels)
+	st.AdvancedAIExpanded.Set(true)
 	_ = rasterizeFrame(t, tt, 920, 640)
 	if err := tt.Click(copyFor(LangZH).ProviderOpenAIName); err != nil {
 		t.Fatalf("click OpenAI Realtime card: %v", err)
@@ -177,17 +178,15 @@ func TestV025LiveBarRestoreMenusAndAboutWebsite(t *testing.T) {
 		t.Fatalf("expected Lang=fr LangPref=fr, got lang=%q pref=%q", st.Lang.Get(), st.LangPref.Get())
 	}
 
-	// Test About tab in French first, then switch back to ZH and verify https://dive.makeup CTA!
-	if err := tt.Click(copyFor(LangFR).NavAbout); err != nil {
-		t.Fatalf("click About tab in French: %v", err)
-	}
+	// Test About section in French first (via TabAbout deep-link under consolidated General), then ZH and verify https://dive.makeup CTA!
+	st.ActiveTab.Set(TabAbout)
 	_ = rasterizeFrame(t, tt, 920, 640)
+	if !tt.HasText(copyFor(LangFR).NavAbout) {
+		t.Fatalf("expected French About heading, texts=%v", tt.Texts())
+	}
 	st.Lang.Set(LangZH)
 	st.LangPref.Set(LangZH)
 	tt.Frame()
-	if err := tt.Click(copyFor(LangZH).NavAbout); err != nil {
-		t.Fatalf("click About tab: %v", err)
-	}
 	imgAbout := rasterizeFrame(t, tt, 920, 640)
 	if err := tt.Click(copyFor(LangZH).AboutVisitWebsiteBtn); err != nil {
 		t.Fatalf("click Visit dive.makeup button: %v", err)
@@ -312,6 +311,7 @@ func TestV025DecisionAndPlannerSubTabsAndLiveLoopbackProbes(t *testing.T) {
 
 	tt := newVisualTester(t, func() { RenderSettings(st) }, 920, 640)
 	st.ActiveTab.Set(TabModels)
+	st.AdvancedAIExpanded.Set(true)
 	_ = rasterizeFrame(t, tt, 920, 640)
 
 	// Switch to L3 Planner in the Master-Detail left rail and test loopback DeepSeek server!

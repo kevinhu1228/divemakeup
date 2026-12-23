@@ -155,6 +155,7 @@ func TestControlCenterCompactMinimumWidth(t *testing.T) {
 		cfg.Provider.Active = config.ProviderQwen
 		st := NewSettingsState(mygoui.NewSignal(lang), cfg, true, nil)
 		st.ActiveTab.Set(TabModels)
+		st.AdvancedAIExpanded.Set(true)
 		st.ModelsSub.Set(ModelsSubRealtime)
 		// A very long custom model ID on the SELECTED card must ellipsize, keeping its checkmark inside.
 		st.QwenModel.Set("qwen3.8-omni-flash-realtime-2026-12-preview-extended-context-build")

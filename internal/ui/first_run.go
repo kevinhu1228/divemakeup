@@ -188,7 +188,7 @@ func renderAINotConnectedCard(state *QuickInputState, rad RadiusSpec) {
 	button := func(label string, primary bool, onClick func()) {
 		style, fg := styleGhostPillBtn, tokInkPrimary
 		if primary {
-			style, fg = stylePrimaryPillBtn, s.Hex("#FFFFFF")
+			style, fg = stylePrimaryPillBtn, tokOnPrimary
 		}
 		ui.Row().Style(style, s.Padding(s.Pad(5, 12)), s.Radius(rad.Button), s.NoShrink(true)).Label(label).OnClick(func() {
 			state.AINotConnected.Set(false)

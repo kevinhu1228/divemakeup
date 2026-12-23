@@ -59,6 +59,7 @@ func TestV042ModelsVaultSingleSaveAndReuse(t *testing.T) {
 	tt := mygoui.NewTester(func() { RenderSettings(st) }, 920, 640)
 	defer tt.Close()
 	st.ActiveTab.Set(TabModels)
+	st.AdvancedAIExpanded.Set(true)
 	tt.Frame()
 
 	// Navigate to API Keys sub-tab and enter OpenAI key once.
@@ -188,6 +189,7 @@ func TestV042OpenAIDecisionProbeNeverLeaksVendorKeyToLoopback(t *testing.T) {
 	tt := mygoui.NewTester(func() { RenderSettings(st) }, 920, 640)
 	defer tt.Close()
 	st.ActiveTab.Set(TabModels)
+	st.AdvancedAIExpanded.Set(true)
 	st.ModelsSub.Set(ModelsSubDecision)
 	tt.Frame()
 
@@ -263,6 +265,7 @@ func TestV042HostReconciliationFailureAbortsSaveAndProbesNeverDeleteKeys(t *test
 	tt := mygoui.NewTester(func() { RenderSettings(st) }, 920, 640)
 	defer tt.Close()
 	st.ActiveTab.Set(TabModels)
+	st.AdvancedAIExpanded.Set(true)
 	st.ModelsSub.Set(ModelsSubPlanner)
 	tt.Frame()
 	// Codex P1-1: probe MUST NOT delete persisted SecretKeyPlannerAPIKey, and MUST exclude it from probe!
@@ -321,6 +324,7 @@ func TestV042VaultEditInvalidatesInFlightProbe(t *testing.T) {
 	tt := mygoui.NewTester(func() { RenderSettings(st) }, 920, 640)
 	defer tt.Close()
 	st.ActiveTab.Set(TabModels)
+	st.AdvancedAIExpanded.Set(true)
 	tt.Frame()
 
 	if err := tt.Click(copyFor(LangEN).SettingsTestConnBtn); err != nil {
@@ -347,6 +351,7 @@ func TestV042STTToggleFromDefaultsValidatesCleanly(t *testing.T) {
 	defer tt.Close()
 
 	st.ActiveTab.Set(TabModels)
+	st.AdvancedAIExpanded.Set(true)
 	st.ModelsSub.Set(ModelsSubDecision)
 	tt.Frame()
 
@@ -378,6 +383,7 @@ func TestV042CloudDecisionToggleAndProgressiveDisclosure(t *testing.T) {
 	defer tt.Close()
 
 	st.ActiveTab.Set(TabModels)
+	st.AdvancedAIExpanded.Set(true)
 	st.ModelsSub.Set(ModelsSubDecision)
 	tt.Frame()
 
@@ -432,6 +438,7 @@ func TestV042ScenePresetsTwoWaySync(t *testing.T) {
 	defer tt.Close()
 
 	st.ActiveTab.Set(TabModels)
+	st.AdvancedAIExpanded.Set(true)
 	st.ModelsSub.Set(ModelsSubRealtime)
 	tt.Frame()
 
@@ -482,6 +489,7 @@ func TestV042ModelsHygieneAndCompactBounds(t *testing.T) {
 		tt := mygoui.NewTester(func() { RenderSettings(st) }, w, h)
 
 		st.ActiveTab.Set(TabModels)
+		st.AdvancedAIExpanded.Set(true)
 		for _, sub := range []ModelsSubTab{ModelsSubRealtime, ModelsSubDecision, ModelsSubKeys} {
 			st.ModelsSub.Set(sub)
 			tt.Advance(250 * time.Millisecond)

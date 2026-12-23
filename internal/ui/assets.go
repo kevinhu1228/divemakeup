@@ -84,8 +84,52 @@ func renderArt(name string, w, h float32) {
 	ui.Image(bm).Fit(ui.Contain).Style(s.Width(w), s.Height(h), s.NoShrink(true))
 }
 
-// renderNavIcon places a Fluent color icon bitmap at size×size DIPs.
+// Clean-room Terminal Wayfinding monochrome vector icons replacing legacy glossy 3D nav bitmaps.
+var (
+	svgWayfindingGeneral  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="7" x2="20" y2="7"/><circle cx="9" cy="7" r="2.2" fill="currentColor" stroke="none"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="15" cy="17" r="2.2" fill="currentColor" stroke="none"/></svg>`))
+	svgWayfindingModels   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.2 6.2L20.5 11.5l-6.3 2.3L12 20l-2.2-6.2L3.5 11.5l6.3-2.3L12 3z"/></svg>`))
+	svgWayfindingScreen   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="8" y1="20" x2="16" y2="20"/><line x1="12" y1="16" x2="12" y2="20"/></svg>`))
+	svgWayfindingVoice    = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="21"/></svg>`))
+	svgWayfindingPrivacy  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.6-2.9 8.6-7 10-4.1-1.4-7-5.4-7-10V6l7-3z"/></svg>`))
+	svgWayfindingPractice = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>`))
+	svgWayfindingAbout    = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="12" y1="11" x2="12" y2="16"/><circle cx="12" cy="7.8" r="1" fill="currentColor" stroke="none"/></svg>`))
+	svgWayfindingStop     = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`))
+)
+
+func wayfindingNavSVG(name string) *ui.SVG {
+	switch name {
+	case icoNavGeneral:
+		return svgWayfindingGeneral
+	case icoNavModels:
+		return svgWayfindingModels
+	case icoNavScreen:
+		return svgWayfindingScreen
+	case icoNavVoice:
+		return svgWayfindingVoice
+	case icoNavPrivacy, icoValReadOnly:
+		return svgWayfindingPrivacy
+	case icoNavPractice, icoValSandbox:
+		return svgWayfindingPractice
+	case icoNavAbout:
+		return svgWayfindingAbout
+	case icoValStop:
+		return svgWayfindingStop
+	default:
+		return nil
+	}
+}
+
+// renderNavIcon places a monochrome Wayfinding vector icon (or embedded bitmap fallback) at size×size DIPs.
 func renderNavIcon(name string, size float32) {
+	renderNavIconTinted(name, size, tokInkPrimary)
+}
+
+// renderNavIconTinted draws the named Wayfinding vector icon using fg, falling back to embedded PNG.
+func renderNavIconTinted(name string, size float32, fg s.Color) {
+	if svg := wayfindingNavSVG(name); svg != nil {
+		ui.Icon(svg).Style(s.Width(size), s.Height(size), s.TextColor(fg), s.NoShrink(true))
+		return
+	}
 	bm := assetBitmap(name)
 	if bm == nil {
 		ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true))
@@ -106,12 +150,14 @@ func sandboxArtFor(id string) string {
 	}
 }
 
-// renderSandboxThumb draws a sandbox illustration inside a soft tinted tile.
+// renderSandboxThumb draws a sandbox illustration inside a neutral Wayfinding tile.
 func renderSandboxThumb(id string) {
 	ui.Box().Style(
-		s.Width(68), s.Height(48), s.NoShrink(true), s.Radius(12),
+		s.Width(68), s.Height(48), s.NoShrink(true), s.Radius(10),
 		s.Align(s.Center), s.Justify(s.Center),
-		s.Background(s.LightDark(s.Hex("#EEF4FD"), s.Hex("#1A263E"))),
+		s.Background(tokSurfaceSubtle),
+		s.BorderWidth(1),
+		s.BorderColor(tokBorder),
 	).Children(func() {
 		renderArt(sandboxArtFor(id), 60, 40)
 	})

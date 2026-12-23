@@ -18,7 +18,7 @@ const (
 	QuickSettingsDrawerWidth = 368
 	// MaxCustomInstructionsRunes caps user-entered guidance instructions safely.
 	MaxCustomInstructionsRunes = 2000
-	defaultQuickSettingsVer    = "v0.8.0"
+	defaultQuickSettingsVer    = "v0.9.0"
 )
 
 // QuickSettingsPage identifies the active page inside the inline Quick Settings drawer.
@@ -819,7 +819,7 @@ func renderQSYourAI(state *QuickSettingsState, rad RadiusSpec) {
 					state.OnOpenAISetup()
 				}
 			}).Children(func() {
-				ui.Text(setupBtn).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))
+				ui.Text(setupBtn).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary))
 			})
 		})
 	})
@@ -889,7 +889,7 @@ func renderQSSkills(state *QuickSettingsState, rad RadiusSpec) {
 						state.OnOpenSkillsManager()
 					}
 				}).Children(func() {
-					ui.Text(mgrBtn).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+					ui.Text(mgrBtn).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 				})
 			})
 		})
@@ -1108,9 +1108,9 @@ func renderFullAutoConfirmBanner(lang Language, rad RadiusSpec, gesture *fullAut
 				s.NoShrink(true),
 				s.Align(s.Center),
 				s.Justify(s.Center),
-				s.Background(s.Hex("#7C3AED")),
+				s.Background(s.Hex("#B42318")),
 				s.BorderWidth(1),
-				s.BorderColor(s.Hex("#F43F5E")),
+				s.BorderColor(s.Hex("#DC2626")),
 				s.Cursor(s.CursorPointer),
 				s.Pressed(s.Scale(0.97)),
 			).Label(v78.FullAutoConfirmBtn).OnKey(func(k ui.KeyEvent) bool {
@@ -1524,7 +1524,7 @@ func renderQSAccess(ctx *ui.Context, state *QuickSettingsState, rad RadiusSpec) 
 				state.OnRefreshPermissions()
 			}
 		}).Children(func() {
-			ui.Text(refreshBtn).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))
+			ui.Text(refreshBtn).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary))
 		})
 	})
 }
@@ -1557,7 +1557,7 @@ func renderQSShortcut(state *QuickSettingsState, rad RadiusSpec) {
 				state.OnOpenShortcutEditor()
 			}
 		}).Children(func() {
-			ui.Text(editBtn).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))
+			ui.Text(editBtn).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary))
 		})
 	})
 }
@@ -1583,7 +1583,7 @@ func renderQSMore(state *QuickSettingsState, rad RadiusSpec) {
 						state.OnOpenFullSettings()
 					}
 				}).Children(func() {
-					ui.Text(fullBtn).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))
+					ui.Text(fullBtn).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary))
 				})
 				ui.Row().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 					ui.Row().Style(styleGhostPillBtn, s.Grow(1), s.Radius(rad.Button)).Label(updBtn).OnClick(func() {

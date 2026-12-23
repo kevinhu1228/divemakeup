@@ -1019,8 +1019,8 @@ func TestOnboardingV070_All8LocalesRenderedAndClean(t *testing.T) {
 
 func TestOnboardingV070_GaugeOrderFullHeightRailFooterPinAndVersion(t *testing.T) {
 	mygoui.TakeTurn(t)
-	if AppVersion != "0.8.0" {
-		t.Fatalf("expected AppVersion='0.8.0', got %q", AppVersion)
+	if AppVersion != "0.9.0" {
+		t.Fatalf("expected AppVersion='0.9.0', got %q", AppVersion)
 	}
 
 	// Gauge index order MUST match OnboardingMachine progression monotonically.
@@ -1062,33 +1062,32 @@ func TestOnboardingV070_GaugeOrderFullHeightRailFooterPinAndVersion(t *testing.T
 		tt.Advance(300 * time.Millisecond)
 		tt.Frame()
 
-		rail, ok := tt.Find("Setup Gauge")
+		bar, ok := tt.Find(v090Label(LangEN, "onb_route_bar_aria"))
 		if !ok {
-			t.Fatalf("step=%s: missing Setup Gauge rail", tc.step)
+			t.Fatalf("step=%s: missing Wayfinding horizontal route bar", tc.step)
 		}
-		if rail.Y != 0 || rail.H < 619 {
-			t.Fatalf("step=%s: Setup Gauge rail must span full 620px height, got y=%.1f h=%.1f", tc.step, rail.Y, rail.H)
+		if bar.Y != 0 || bar.W < 679 {
+			t.Fatalf("step=%s: Wayfinding route bar must span full 680px top edge, got y=%.1f w=%.1f", tc.step, bar.Y, bar.W)
 		}
 		ctaRect, ok := tt.Find(tc.cta)
 		if !ok {
 			t.Fatalf("step=%s: missing footer CTA %q, texts=%v", tc.step, tc.cta, tt.Texts())
 		}
 		bottom := ctaRect.Y + ctaRect.H
-		if bottom < 564 || bottom > 614 {
+		if bottom < 564 || bottom > 616 {
 			t.Fatalf("step=%s: footer CTA %q should be pinned near bottom of 620px window, got y=%.1f h=%.1f bottom=%.1f",
 				tc.step, tc.cta, ctaRect.Y, ctaRect.H, bottom)
 		}
 		if tc.step == control.OnboardingStepWelcome {
-			wR, ok1 := tt.Find("Welcome")
-			pR, ok2 := tt.Find("Permissions")
-			cR, ok3 := tt.Find("Choose AI")
-			prR, ok4 := tt.Find("Practice")
-			if !ok1 || !ok2 || !ok3 || !ok4 {
-				t.Fatalf("missing stage markers on gauge: %v %v %v %v", ok1, ok2, ok3, ok4)
+			pR, ok1 := tt.Find(v090Label(LangEN, "onb_route_2"))
+			cR, ok2 := tt.Find(v090Label(LangEN, "onb_route_1"))
+			tR, ok3 := tt.Find(v090Label(LangEN, "onb_route_3"))
+			if !ok1 || !ok2 || !ok3 {
+				t.Fatalf("missing 3 horizontal Wayfinding route stops: %v %v %v", ok1, ok2, ok3)
 			}
-			if !(wR.Y < pR.Y && pR.Y < cR.Y && cR.Y < prR.Y) {
-				t.Fatalf("gauge stage vertical order wrong: Welcome=%.1f Permissions=%.1f ChooseAI=%.1f Practice=%.1f",
-					wR.Y, pR.Y, cR.Y, prR.Y)
+			if !(pR.X < cR.X && cR.X < tR.X) {
+				t.Fatalf("route stops horizontal order wrong: perms=%.1f connect=%.1f try=%.1f",
+					pR.X, cR.X, tR.X)
 			}
 		}
 	}

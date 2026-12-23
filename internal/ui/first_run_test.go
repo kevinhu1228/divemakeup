@@ -237,6 +237,7 @@ func TestFirstRun_PrimaryModelReadyForMockAndConfigured(t *testing.T) {
 	tt := mygoui.NewTester(func() { RenderSettings(st) }, 960, 660)
 	defer tt.Close()
 	st.ActiveTab.Set(TabModels)
+	st.AdvancedAIExpanded.Set(true)
 	tt.Frame()
 	if !tt.HasText(v050Label(LangZH, "badge_required")) {
 		t.Fatalf("fresh ProviderMock install must display badge_required on rail/header: %v", tt.Texts())

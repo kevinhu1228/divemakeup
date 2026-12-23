@@ -243,6 +243,7 @@ type LiveBarState struct {
 	ExecStarting             *ui.Signal[bool]
 	ExecTaskActive           *ui.Signal[bool]
 	ExecTaskStage            *ui.Signal[string]
+	ExecStepNumber           *ui.Signal[int]
 	ConsentPending           *ui.Signal[bool]
 	AIConsentPending         *ui.Signal[*[]ThirdPartyAIProviderInfo]
 	ExecStatusHint           *ui.Signal[string]
@@ -361,6 +362,7 @@ func NewLiveBarStateWithLang(langSig *ui.Signal[Language], initialEpoch uint64) 
 		ExecStarting:      ui.NewSignal(false),
 		ExecTaskActive:    ui.NewSignal(false),
 		ExecTaskStage:     ui.NewSignal(""),
+		ExecStepNumber:    ui.NewSignal(0),
 		ConsentPending:    ui.NewSignal(false),
 		AIConsentPending:  ui.NewSignal[*[]ThirdPartyAIProviderInfo](nil),
 		ExecStatusHint:    ui.NewSignal(""),
@@ -444,7 +446,7 @@ func (st *LiveBarState) currentOrbState() OrbState {
 	if st.Busy != nil && st.Busy.Get() {
 		return OrbThinking
 	}
-	if st.ExecMode != nil && st.ExecMode.Get() {
+	if st.ExecTaskActive != nil && st.ExecTaskActive.Get() {
 		return OrbExec
 	}
 	return OrbIdle
@@ -540,17 +542,17 @@ func execModeBadgeVisual(lang Language, execMode bool, tier string) execModeBadg
 	if execMode && normTier == string(config.ApprovalPolicyFullAuto) {
 		return execModeBadgeVisualSpec{
 			label:  v078For(lang).ModeBadgeFullAuto,
-			bg:     s.LightDark(s.Hex("#F5F3FF"), s.RGBA(124, 58, 237, 0.26)),
-			fg:     s.LightDark(s.Hex("#7C3AED"), s.Hex("#F5D0FE")),
-			border: s.LightDark(s.Hex("#F43F5E"), s.RGBA(244, 63, 94, 0.62)),
+			bg:     tokStatusDangerBg,
+			fg:     tokStatusDangerFg,
+			border: s.LightDark(s.Hex("#FCA5A5"), s.RGBA(255, 138, 128, 0.48)),
 		}
 	}
 	if execMode && normTier != "standard" && normTier != "strict" {
 		return execModeBadgeVisualSpec{
 			label:  v.ModeBadgeAuto,
-			bg:     s.LightDark(s.Hex("#EEF2FF"), s.RGBA(99, 102, 241, 0.22)),
-			fg:     s.LightDark(s.Hex("#3730A3"), s.Hex("#A5B4FC")),
-			border: s.LightDark(s.Hex("#C7D2FE"), s.RGBA(129, 140, 248, 0.38)),
+			bg:     tokAccentSoft,
+			fg:     tokAccentInk,
+			border: s.LightDark(s.Hex("#93B4FF"), s.RGBA(96, 165, 250, 0.45)),
 		}
 	}
 	if execMode {
@@ -565,7 +567,7 @@ func execModeBadgeVisual(lang Language, execMode bool, tier string) execModeBadg
 		label:  v.ModeBadgeReadOnly,
 		bg:     tokStatusOKBg,
 		fg:     tokStatusOKFg,
-		border: s.LightDark(s.Hex("#A7F3D0"), s.RGBA(16, 185, 129, 0.38)),
+		border: s.LightDark(s.Hex("#A7F3D0"), s.RGBA(91, 214, 154, 0.38)),
 	}
 }
 
@@ -689,7 +691,7 @@ func renderExecPermButtons(lang Language, target string, rad RadiusSpec, compact
 				onOpen("accessibility")
 			}
 		}).Children(func() {
-			ui.Text(v.OpenAccessibilityBtn).Style(s.FontSize(fontSize), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+			ui.Text(v.OpenAccessibilityBtn).Style(s.FontSize(fontSize), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 		})
 	}
 	if target == "input_monitoring" || target == "both" {
@@ -698,7 +700,7 @@ func renderExecPermButtons(lang Language, target string, rad RadiusSpec, compact
 				onOpen("input_monitoring")
 			}
 		}).Children(func() {
-			ui.Text(v.OpenInputMonBtn).Style(s.FontSize(fontSize), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+			ui.Text(v.OpenInputMonBtn).Style(s.FontSize(fontSize), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 		})
 	}
 	ui.Row().Style(styleGhostPillBtn, s.Padding(pad), s.Radius(rad.Button), s.NoShrink(true)).Label(v.RetryExecBtn).OnClick(func() {
@@ -1226,6 +1228,20 @@ func RenderLiveBar(state *LiveBarState) {
 				promptLbl := func() string {
 					return v071Label(state.Lang.Get(), "ask_placeholder")
 				}
+				// Only subscribe the outer Dynamic to ExecTaskActive (NEVER Listening!) so pressing
+				// the Mic button never tears down actionEl mid-press during hold-to-talk or tap-latch.
+				execBandActive := state.ExecTaskActive != nil && state.ExecTaskActive.Get()
+				execBandFn := func() bool {
+					return state.ExecTaskActive != nil && state.ExecTaskActive.Get()
+				}
+				stepNumFn := func() int {
+					if state.ExecStepNumber != nil {
+						if n := state.ExecStepNumber.Get(); n > 0 {
+							return n
+						}
+					}
+					return 1
+				}
 				promptTextFn := func() string {
 					lang := state.Lang.Get()
 					if voiceConnectingFn() {
@@ -1256,15 +1272,13 @@ func RenderLiveBar(state *LiveBarState) {
 								return stage
 							}
 						}
+						return v090Label(lang, "tp_working")
 					}
 					phase := state.Phase.Get()
 					if phase == control.SessionPhasePaused || phase == control.SessionPhaseStopped || phase == control.SessionPhaseStoppedForSafety {
 						return state.StatusText.Get()
 					}
-					if state.ExecMode != nil && state.ExecMode.Get() {
-						return state.StatusText.Get()
-					}
-					return promptLbl()
+					return v090Label(lang, "island_idle_prompt")
 				}
 				gearLbl := func() string {
 					return v071Label(state.Lang.Get(), "quick_settings_btn")
@@ -1282,6 +1296,125 @@ func RenderLiveBar(state *LiveBarState) {
 				if singleWinOn {
 					compactW += liveBarSingleWinExtraW
 				}
+				// Nordic Sculpted Ceramic Executing Capsule: pearl/obsidian ceramic shell framed by a luminous
+				// 2px Klein Cobalt border + subtle outer cobalt halo, step numeral pill, and tactile Stop key.
+				if execBandActive {
+					ui.Row().DragWindow().Style(
+						s.Width(compactW),
+						s.Height(liveBarCompactHeight),
+						s.Padding(s.Pad(0, 6, 0, 6)),
+						s.Gap(6),
+						s.Align(s.Center),
+						s.Radius(barRadius),
+						s.Background(tokSurface),
+						s.BorderWidth(2),
+						s.BorderColor(tokSignal),
+						s.Shadow(shadowCobaltGlow, shadowCeramicRim),
+						motionState,
+					).OnHover(func(in bool) {
+						if state.Hovered != nil {
+							state.Hovered.Set(in)
+						}
+					}).Children(func() {
+						ui.Box().Style(
+							s.Width(12), s.Height(28), s.NoShrink(true),
+							s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorGrab),
+						).Label(dragLbl).DragWindow().Draw(func(p *ui.Painter, r ui.Rect) {
+							if p == nil || r.Empty() {
+								return
+							}
+							dotColor := s.LightDark(s.RGBA(20, 24, 33, 0.28), s.RGBA(242, 244, 248, 0.30))
+							cx, cy := r.X+r.W*0.5, r.Y+r.H*0.5
+							for _, ox := range []float32{-3, 1} {
+								for _, oy := range []float32{-6, -1, 4} {
+									p.Fill(ui.Rect{X: cx + ox, Y: cy + oy, W: 2, H: 2}, dotColor, 1)
+								}
+							}
+						})
+
+						ui.Box().Style(
+							s.Width(30), s.Height(30), s.Radius(999), s.NoShrink(true),
+							s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+						).Label(collapseLbl).OnClick(func() {
+							if state.CollapsedMini != nil {
+								state.CollapsedMini.Set(true)
+							}
+						}).Children(func() {
+							RenderGlacierOrb(26, state.currentOrbState, reduceFn)
+						})
+
+						ui.Row().Style(
+							s.Grow(1), s.MinWidth(0), s.Height(32), s.Gap(6),
+							s.Align(s.Center), s.Overflow(s.Clip), s.Cursor(s.CursorPointer),
+						).Label(promptLbl).OnPointer(func(ev ui.PointerEvent) {
+							state.ensureDragSession().HandlePointer(ev, func() {
+								openSheet(IslandModePrompt)
+							})
+						}).Children(func() {
+							ui.Text(promptTextFn).Style(
+								s.FontSize(CaptionFontSize),
+								s.FontWeight(s.Semibold),
+								s.TextColor(tokInkPrimary),
+								s.NoWrap(true),
+								s.MaxLines(1),
+								s.Ellipsis("…"),
+							)
+							ui.Spacer()
+						})
+
+						ui.Row().Style(
+							s.Padding(s.Pad(3, 8)),
+							s.Radius(999),
+							s.NoShrink(true),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Background(tokSignal),
+						).Children(func() {
+							ui.Text(func() string {
+								return fmt.Sprintf(v090Label(state.Lang.Get(), "island_step_fmt"), stepNumFn())
+							}).Style(
+								s.FontSize(11.5),
+								s.FontWeight(s.Bold),
+								s.TextColor(tokSignalInk),
+								s.NoWrap(true),
+							)
+						})
+
+						ui.Box().Style(
+							s.Width(30), s.Height(30), s.Radius(999), s.NoShrink(true),
+							s.Align(s.Center), s.Justify(s.Center),
+							s.Background(tokSurfaceSubtle),
+							s.BorderWidth(1),
+							s.BorderColor(tokBorder),
+							s.Shadow(shadowCeramicRim),
+							s.Cursor(s.CursorPointer),
+							s.Hover(s.Background(tokSurfaceHover)),
+							s.Pressed(s.Scale(0.95)),
+						).Label(func() string { return copyFor(state.Lang.Get()).Stop }).OnClick(func() {
+							if state.MenuOpen != nil {
+								state.MenuOpen.Set(false)
+							}
+							if state.OnCancelExecTask != nil {
+								state.OnCancelExecTask()
+								return
+							}
+							if state.OnInterrupt != nil {
+								state.OnInterrupt()
+								return
+							}
+							if state.OnStop != nil {
+								state.OnStop()
+							}
+						}).Children(func() {
+							ui.Icon(iconStop).Style(s.Width(10), s.Height(10), s.TextColor(tokInkPrimary))
+						})
+					})
+					return
+				}
+
+				capsuleBgFn := func() s.Color { return tokSkySurface }
+				capsuleBorderFn := func() s.Color { return tokSkyRim }
+				capsuleInkFn := func() s.Color { return tokSkyInk }
 				capsule := ui.Row().DragWindow().Style(
 					s.Width(compactW),
 					s.Height(liveBarCompactHeight),
@@ -1289,10 +1422,11 @@ func RenderLiveBar(state *LiveBarState) {
 					s.Gap(5),
 					s.Align(s.Center),
 					s.Radius(barRadius),
-					s.Background(tokSkySurface),
+					s.Background(capsuleBgFn),
 					s.BorderWidth(1),
-					s.BorderColor(tokSkyRim),
+					s.BorderColor(capsuleBorderFn),
 					s.Shadow(shadowFloating),
+					motionState,
 				).Material(skylightIslandMaterial()).OnHover(func(in bool) {
 					if state.Hovered != nil {
 						state.Hovered.Set(in)
@@ -1311,7 +1445,10 @@ func RenderLiveBar(state *LiveBarState) {
 						if p == nil || r.Empty() {
 							return
 						}
-						dotColor := s.RGBA(203, 232, 242, 0.45)
+						dotColor := s.LightDark(s.RGBA(20, 20, 20, 0.30), s.RGBA(242, 242, 238, 0.32))
+						if !voiceActiveFn() && state.ExecTaskActive != nil && state.ExecTaskActive.Peek() {
+							dotColor = s.RGBA(20, 20, 20, 0.45)
+						}
 						cx := r.X + r.W*0.5
 						cy := r.Y + r.H*0.5
 						for _, ox := range []float32{-3, 1} {
@@ -1338,16 +1475,17 @@ func RenderLiveBar(state *LiveBarState) {
 						RenderGlacierOrb(26, state.currentOrbState, reduceFn)
 					})
 
-					if showBadge {
+					// Hide mode badge during active yellow execution sign band so the step numeral & status stay dominant.
+					ui.Show(func() bool { return showBadge && !execBandFn() }, func() {
 						renderExecModePillBadge(state.Lang, state.ExecMode, state.ApprovalTier, state.OnQuickToggleExec)
-					}
+					})
 					if singleWinOn {
 						renderWindowLockPillBadge(state.Lang, state.LockedAppLabel, func() {
 							openSheet(IslandModeSettings)
 						})
 					}
 
-					// Center prompt trigger (thresholded manual drag >= 4 DIP; short tap opens IslandSheet).
+					// Center prompt trigger (thresholded manual drag >= 4 DIP; short tap opens IslandSheet / Task Panel).
 					ui.Row().Style(
 						s.Grow(1),
 						s.MinWidth(0),
@@ -1362,12 +1500,39 @@ func RenderLiveBar(state *LiveBarState) {
 					}).Children(func() {
 						ui.Text(promptTextFn).Style(
 							s.FontSize(CaptionFontSize),
-							s.FontWeight(s.Medium),
-							s.TextColor(tokSkyInk),
+							s.FontWeight(func() s.Weight {
+								if execBandFn() {
+									return s.Semibold
+								}
+								return s.Medium
+							}),
+							s.TextColor(capsuleInkFn),
 							s.NoWrap(true),
 							s.MaxLines(1),
+							s.Ellipsis("…"),
 						)
 						ui.Spacer()
+					})
+
+					// Live Step Numeral pill ("第 N 步") on the yellow executing wayfinding sign band.
+					ui.Show(execBandFn, func() {
+						ui.Row().Style(
+							s.Padding(s.Pad(3, 8)),
+							s.Radius(6),
+							s.NoShrink(true),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Background(tokSignalInk),
+						).Children(func() {
+							ui.Text(func() string {
+								return fmt.Sprintf(v090Label(state.Lang.Get(), "island_step_fmt"), stepNumFn())
+							}).Style(
+								s.FontSize(11.5),
+								s.FontWeight(s.Bold),
+								s.TextColor(tokSignal),
+								s.NoWrap(true),
+							)
+						})
 					})
 
 					// Subtle gear button (visible on hover or keyboard Tab focus; always keyboard-accessible).
@@ -1379,13 +1544,16 @@ func RenderLiveBar(state *LiveBarState) {
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.Opacity(func() float32 {
+							if execBandFn() {
+								return 0
+							}
 							if (state.Hovered != nil && state.Hovered.Get()) || gearFocused.Get() {
 								return 1
 							}
 							return 0
 						}),
 						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(s.RGBA(255, 255, 255, 0.14))),
+						s.Hover(s.Background(tokSurfaceHover)),
 					).Label(gearLbl).OnFocus(func(focused bool) {
 						gearFocused.Set(focused)
 					}).OnClick(func() {
@@ -1394,9 +1562,9 @@ func RenderLiveBar(state *LiveBarState) {
 						ui.Icon(qsGearIconSVG).Style(s.Width(14), s.Height(14), s.TextColor(tokSkyMuted))
 					})
 
-					// Fixed right-hand 32×32 circular action slot with 3 distinct states:
-					// Idle -> Blue Mic; Voice Active (connecting/listening) -> Teal tap-to-send;
-					// Busy (transcribing/thinking/speaking/exec task) -> White Stop ■.
+					// Fixed right-hand 32×32 action slot with 3 Terminal Wayfinding states:
+					// Idle -> Neutral monochrome Mic circle; Voice Active -> Signal Yellow send circle;
+					// Executing / Busy -> Black rounded-square Stop button.
 					var pressAt time.Time
 					startedThisPress := false
 					voiceStopPressed := false
@@ -1405,6 +1573,8 @@ func RenderLiveBar(state *LiveBarState) {
 						switch {
 						case voiceActiveFn():
 							return 2
+						case execBandFn():
+							return 3
 						case compactBusyFn():
 							return 1
 						default:
@@ -1426,7 +1596,12 @@ func RenderLiveBar(state *LiveBarState) {
 					actionEl = ui.Box().Style(
 						s.Width(32),
 						s.Height(32),
-						s.Radius(999),
+						s.Radius(func() float32 {
+							if execBandFn() || compactBusyFn() {
+								return 8
+							}
+							return 999
+						}),
 						s.NoShrink(true),
 						s.Align(s.Center),
 						s.Justify(s.Center),
@@ -1439,15 +1614,15 @@ func RenderLiveBar(state *LiveBarState) {
 						}
 						radC := r.H * 0.5
 						if voiceActiveFn() {
-							p.Fill(r, tokSkyFoam, radC)
+							p.Fill(r, tokSignal, radC)
 							return
 						}
-						if compactBusyFn() {
-							p.Fill(r, s.Hex("#FFFFFF"), radC)
-							p.Border(r, s.RGBA(14, 26, 51, 0.14), 1, radC)
+						if execBandFn() || compactBusyFn() {
+							p.Fill(r, tokSurfaceSubtle, radC)
+							p.Border(r, tokBorder, 1, radC)
 							return
 						}
-						p.Fill(r, s.Hex("#F5FCFF"), radC)
+						p.Fill(r, tokAccent, radC)
 					}).Label(actionLblFn).OnPointer(func(ev ui.PointerEvent) {
 						switch ev.Kind {
 						case ui.PointerPress:
@@ -1533,17 +1708,17 @@ func RenderLiveBar(state *LiveBarState) {
 						ui.Dynamic(func() {
 							if voiceActiveFn() {
 								if voiceConnectingFn() {
-									ui.Icon(iconStop).Style(s.Width(10), s.Height(10), s.TextColor(tokSkyDeep))
+									ui.Icon(iconStop).Style(s.Width(10), s.Height(10), s.TextColor(tokSignalInk))
 									return
 								}
-								ui.Icon(iconIslandArrowUp).Style(s.Width(14), s.Height(14), s.TextColor(tokSkyDeep))
+								ui.Icon(iconIslandArrowUp).Style(s.Width(14), s.Height(14), s.TextColor(tokSignalInk))
 								return
 							}
-							if compactBusyFn() {
-								ui.Icon(iconStop).Style(s.Width(11), s.Height(11), s.TextColor(s.Hex("#0E1A33")))
+							if execBandFn() || compactBusyFn() {
+								ui.Icon(iconStop).Style(s.Width(11), s.Height(11), s.TextColor(tokInkPrimary))
 								return
 							}
-							ui.Icon(iconMic).Style(s.Width(14), s.Height(14), s.TextColor(tokSkyDeep))
+							ui.Icon(iconMic).Style(s.Width(14), s.Height(14), s.TextColor(tokOnPrimary))
 						})
 					})
 					ui.Watch(actionStateFn, func(_, _ uint8) {
@@ -1588,9 +1763,9 @@ func RenderLiveBar(state *LiveBarState) {
 								state.OnStartLive()
 							}
 						}).Children(func() {
-							ui.Icon(iconPlay).Style(s.Width(14), s.Height(14), s.TextColor(s.Hex("#FFFFFF")))
+							ui.Icon(iconPlay).Style(s.Width(14), s.Height(14), s.TextColor(tokOnPrimary))
 							ui.Text(func() string { return copyFor(state.Lang.Get()).StartLive }).Style(
-								s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true),
+								s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true),
 							)
 						})
 						return
@@ -1772,7 +1947,7 @@ func RenderLiveBar(state *LiveBarState) {
 						state.OnSkillNextStep()
 					}
 				}).Children(func() {
-					ui.Text(nextLbl).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+					ui.Text(nextLbl).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 				})
 				ui.Row().Style(styleDangerPillBtn, s.Padding(s.Pad(5, 10)), s.NoShrink(true)).Label(stopAriaLbl).OnClick(func() {
 					if state.OnSkillStop != nil {
@@ -1857,7 +2032,7 @@ func RenderLiveBar(state *LiveBarState) {
 							state.OnAgreeAIConsent(tokens)
 						}
 					}).Children(func() {
-						ui.Text(storeLabel(lang, "ai_consent_agree")).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))
+						ui.Text(storeLabel(lang, "ai_consent_agree")).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary))
 					})
 				})
 			})
@@ -1889,7 +2064,7 @@ func RenderLiveBar(state *LiveBarState) {
 									state.OnConfirmEnableExec()
 								}
 							}).Children(func() {
-								ui.Text(c.ExecConsentConfirm).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))
+								ui.Text(c.ExecConsentConfirm).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary))
 							})
 						}
 					})
@@ -2000,7 +2175,7 @@ func RenderLiveBar(state *LiveBarState) {
 									state.OnIssueAction(a.Kind)
 								}
 							}).Children(func() {
-								ui.Text(lbl).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))
+								ui.Text(lbl).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary))
 							})
 						} else {
 							ui.Row().Style(styleGhostPillBtn).Label(lbl).OnClick(func() {

@@ -1632,7 +1632,7 @@ func renderMasterRail(ctx *ui.Context, state *SettingsState, lang Language, c Co
 			}
 		}).Children(func() {
 			// State reads as a quiet dot plus words beside it, never as colour alone.
-			dot := s.LightDark(s.Hex("#C3D2E5"), s.Hex("#34486B"))
+			dot := tokBorder
 			switch it.badgeTone {
 			case "ok", "accent":
 				dot = tokStatusOKFg
@@ -1996,7 +1996,7 @@ func renderPrimaryDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 				ui.Text(text).Style(s.FontSize(12), s.FontWeight(wt), s.TextColor(fg), s.NoWrap(true))
 				if selected {
 					ui.Box().Style(s.Width(14), s.Height(14), s.Radius(7), s.Background(tokAccent), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Label("selected-check").AccessHidden(true).Children(func() {
-						ui.Icon(iconCheck).Style(s.Width(9), s.Height(9), s.TextColor(s.Hex("#FFFFFF")))
+						ui.Icon(iconCheck).Style(s.Width(9), s.Height(9), s.TextColor(tokOnPrimary))
 					})
 				}
 			})
@@ -2183,7 +2183,7 @@ func renderPrimaryDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 				ui.Row().Style(stylePrimaryPillBtn, s.NoShrink(true)).Label(v050Label(lang, "beginner_try_free_cloud")).OnClick(func() {
 					state.ApplyProfilePreset(config.ProfileFreeCloud)
 				}).Children(func() {
-					ui.Text(v050Label(lang, "beginner_try_free_cloud")).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+					ui.Text(v050Label(lang, "beginner_try_free_cloud")).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 				})
 				ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(v050Label(lang, "beginner_try_local")).OnClick(func() {
 					if state.ModelsSub != nil {
@@ -2509,7 +2509,7 @@ func renderStrategyExplainCard(title, tag, desc string, selected bool, tagTone s
 	bw := float32(1)
 	prefix := "○ "
 	if selected {
-		bg = s.LightDark(s.Hex("#F5F9FF"), s.RGBA(37, 99, 235, 0.14))
+		bg = tokAccentSoft
 		bd = tokAccent
 		bw = 1.5
 		prefix = "● "
@@ -3469,7 +3469,7 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 					_, m, _ := sec.ResolvedEndpointAndModel(config.LocalRuntimeOllama)
 					state.setFeedback("Ollama: "+defaultIfEmpty(m, config.DefaultOllamaVisionModel), false)
 				}).Children(func() {
-					ui.Text(v050Label(lang, "local_use_primary")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+					ui.Text(v050Label(lang, "local_use_primary")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 				})
 			})
 			if snap.OllamaReachable && len(snap.OllamaModels) > 0 {
@@ -3519,7 +3519,7 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 					_, m, _ := sec.ResolvedEndpointAndModel(config.LocalRuntimeLMStudio)
 					state.setFeedback("LM Studio: "+defaultIfEmpty(m, config.DefaultOllamaVisionModel), false)
 				}).Children(func() {
-					ui.Text(v050Label(lang, "local_use_primary")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+					ui.Text(v050Label(lang, "local_use_primary")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 				})
 			})
 			if snap.LMStudioReachable && len(snap.LMStudioModels) > 0 {
@@ -3572,7 +3572,7 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 					_, m, _ := sec.ResolvedEndpointAndModel(config.LocalRuntimeLemonade)
 					state.setFeedback("Lemonade: "+defaultIfEmpty(m, config.DefaultOllamaVisionModel), false)
 				}).Children(func() {
-					ui.Text(v050Label(lang, "local_use_primary")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+					ui.Text(v050Label(lang, "local_use_primary")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 				})
 			})
 			if snap.LemonadeReachable && len(snap.LemonadeModels) > 0 {
@@ -3627,7 +3627,7 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 					_, m, _ := sec.ResolvedEndpointAndModel(config.LocalRuntimeOMLX)
 					state.setFeedback("oMLX: "+defaultIfEmpty(m, config.DefaultOllamaVisionModel), false)
 				}).Children(func() {
-					ui.Text(v050Label(lang, "local_use_primary")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+					ui.Text(v050Label(lang, "local_use_primary")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 				})
 			})
 			if sec.OMLXBaseURL != nil {
@@ -3738,7 +3738,7 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 							})
 						}()
 					}).Children(func() {
-						ui.Text(v050Label(lang, "local_start_btn")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+						ui.Text(v050Label(lang, "local_start_btn")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 					})
 				}
 				ui.Row().Style(stylePrimaryPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_use_primary")).OnClick(func() {
@@ -3750,7 +3750,7 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 						state.setFeedback(v050Label(lang, "local_start_first_hint"), false)
 					}
 				}).Children(func() {
-					ui.Text(v050Label(lang, "local_use_primary")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+					ui.Text(v050Label(lang, "local_use_primary")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 				})
 			})
 
@@ -3804,7 +3804,7 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 				bg := tokSurface
 				bd := tokBorder
 				if isSel {
-					bg = s.LightDark(s.Hex("#F5F9FF"), s.RGBA(37, 99, 235, 0.14))
+					bg = tokAccentSoft
 					bd = tokAccent
 				}
 				summaryKey := "local_model_summary_" + sp.ID
@@ -4014,7 +4014,7 @@ func renderVendorKeyVaultSubTab(state *SettingsState, c Copy) {
 							ui.Row().Style(stylePrimaryPillBtn, s.NoShrink(true)).Label(v050Label(lang, "save_key_now") + " " + vendorName).OnClick(func() {
 								_ = state.SaveSlotKeyFromDraft(e.Key)
 							}).Children(func() {
-								ui.Text(v050Label(lang, "save_key_now")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+								ui.Text(v050Label(lang, "save_key_now")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 							})
 						}
 						if saved || hasDraft {
@@ -4082,7 +4082,7 @@ func renderOptionalLocalTokenRow(state *SettingsState, lang Language, c Copy, la
 				ui.Row().Style(stylePrimaryPillBtn, s.NoShrink(true)).Label(labelPrefix + " · " + saveLbl).OnClick(func() {
 					_ = state.SaveSlotKeyFromDraft(slot)
 				}).Children(func() {
-					ui.Text(saveLbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+					ui.Text(saveLbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 				})
 			})
 			if saved {
@@ -4194,7 +4194,7 @@ func renderRoleKeyBlock(ctx *ui.Context, state *SettingsState, lang Language, c 
 				ui.Row().Style(stylePrimaryPillBtn, s.NoShrink(true)).Label(saveLbl).OnClick(func() {
 					_ = state.SaveSlotKeyFromDraft(opt.slot)
 				}).Children(func() {
-					ui.Text(saveLbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+					ui.Text(saveLbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 				})
 			})
 			if opt.showClearKey && opt.slot != "" && opt.status.Kind == credDedicated {
@@ -4267,7 +4267,7 @@ func renderSelectorChip(label string, selected bool, onClick func()) {
 		ui.Text(label).Style(s.FontSize(12), s.FontWeight(wt), s.TextColor(fg), s.NoWrap(true))
 		if selected {
 			ui.Box().Style(s.Width(14), s.Height(14), s.Radius(7), s.Background(tokAccent), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Label("selected-check").AccessHidden(true).Children(func() {
-				ui.Icon(iconCheck).Style(s.Width(9), s.Height(9), s.TextColor(s.Hex("#FFFFFF")))
+				ui.Icon(iconCheck).Style(s.Width(9), s.Height(9), s.TextColor(tokOnPrimary))
 			})
 		}
 	})

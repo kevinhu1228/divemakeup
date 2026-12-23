@@ -149,6 +149,7 @@ func TestNoCJKLeakInNonZHLocales(t *testing.T) {
 	}
 	for _, sub := range modelsSubs {
 		st.ActiveTab.Set(TabModels)
+		st.AdvancedAIExpanded.Set(true)
 		st.ModelsSub.Set(sub)
 		tt.Frame()
 		for _, txt := range tt.Texts() {
@@ -191,6 +192,7 @@ func TestV050MasterDetailRequiredAndOptionalBadges(t *testing.T) {
 	tt := mygoui.NewTester(func() { RenderSettings(st) }, 960, 660)
 	defer tt.Close()
 	st.ActiveTab.Set(TabModels)
+	st.AdvancedAIExpanded.Set(true)
 	tt.Frame()
 
 	// Check Chinese Required & Optional rail markers.
@@ -324,6 +326,7 @@ func TestV050PerSlotSaveKeyAndUnsavedDraftPreservation(t *testing.T) {
 	tt := mygoui.NewTester(func() { RenderSettings(st) }, 960, 660)
 	defer tt.Close()
 	st.ActiveTab.Set(TabModels)
+	st.AdvancedAIExpanded.Set(true)
 	tt.Frame()
 
 	// Type a DeepSeek key draft and verify unsaved-draft alert appears in footer.
@@ -508,6 +511,7 @@ func TestV050ThreeWayReviewRegressions(t *testing.T) {
 	tt := mygoui.NewTester(func() { RenderSettings(st) }, 960, 660)
 	defer tt.Close()
 	st.ActiveTab.Set(TabModels)
+	st.AdvancedAIExpanded.Set(true)
 	tt.Frame()
 	if err := tt.Click(copyFor(LangZH).SettingsSaveBtn); err != nil {
 		t.Fatalf("click Save Changes: %v", err)
@@ -588,6 +592,7 @@ func TestV050BeginnerWalkthroughEndToEnd(t *testing.T) {
 	ttSet := mygoui.NewTester(func() { RenderSettings(st) }, 960, 660)
 	defer ttSet.Close()
 	st.ActiveTab.Set(TabModels)
+	st.AdvancedAIExpanded.Set(true)
 	ttSet.Frame()
 	if !ttSet.HasText(v050Label(LangZH, "beginner_try_free_cloud")) || !ttSet.HasText(v050Label(LangZH, "beginner_try_local")) {
 		t.Fatal("Default Mock Primary card must display beginner 1-click Free Cloud and Built-in Local Engine buttons")

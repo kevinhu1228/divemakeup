@@ -144,6 +144,7 @@ func TestV026ProbeInvalidationOnSwitchAndClearDraft(t *testing.T) {
 	cfg.Provider.CustomModel = "model-a"
 
 	st := NewSettingsState(langSig, cfg, true, nil)
+	st.AdvancedAIExpanded.Set(true)
 	probeStarted := make(chan struct{}, 1)
 	releaseProbe := make(chan struct{})
 	st.OnTestConnection = func(_ config.Config, _ []byte) (time.Duration, error) {
@@ -229,6 +230,7 @@ func TestV026ClearSavedKeyInvalidatesProbeAndSignaturesExcludeSecret(t *testing.
 	cfg.Provider.Active = config.ProviderOpenAI
 
 	st := NewSettingsState(langSig, cfg, true, nil)
+	st.AdvancedAIExpanded.Set(true)
 	const secretCanary = "sk-never-in-signature-778899"
 	st.KeyDraft.Set(secretCanary)
 	if strings.Contains(st.providerProbeSignature(), secretCanary) {

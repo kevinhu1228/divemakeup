@@ -9,22 +9,23 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Skylight tokens: the floating island is deep sea water with near-white ink in both themes.
-// Sea layers stay dark enough that tokSkyInk keeps WCAG AA contrast while a wave passes behind it.
+// Nordic Sculpted Ceramic island tokens: matte pearl-white / obsidian ceramic shell with crisp
+// brushed-silver rim and Klein Cobalt (#1B5CFF) acoustic feedback.
 var (
-	tokSkySurface = s.LightDark(s.RGBA(4, 70, 102, 0.97), s.RGBA(9, 34, 54, 0.95))
-	tokSkyRim     = s.LightDark(s.RGBA(143, 233, 255, 0.30), s.RGBA(124, 203, 240, 0.26))
-	tokSkyInk     = s.LightDark(s.Hex("#F5FCFF"), s.Hex("#EAF4FA"))
-	tokSkyMuted   = s.LightDark(s.Hex("#BEDCE6"), s.Hex("#A3BCCB"))
-	tokSkyDeep    = s.Hex("#063A52")
-	tokSkyFoam    = s.Hex("#8FE9FF")
+	tokSkySurface = s.LightDark(s.RGBA(248, 247, 244, 0.97), s.RGBA(27, 32, 43, 0.96))
+	tokSkyRim     = s.LightDark(s.RGBA(20, 24, 33, 0.14), s.RGBA(255, 255, 255, 0.14))
+	tokSkyInk     = tokInkPrimary
+	tokSkyMuted   = tokInkMuted
+	tokSkyDeep    = tokSignalInk
+	tokSkyFoam    = s.Hex("#1B5CFF")
 )
 
 type seaLayer struct {
 	fill       s.Color
-	base       float32 // resting depth of the water line, as a fraction of height from the bottom
-	swell      float32 // extra depth at full volume
-	amp        float32 // wave height at full volume, as a fraction of height
+	fillAlpha  float32
+	base       float32 // resting depth of the wave ribbon from bottom
+	swell      float32 // extra height at full volume
+	amp        float32 // wave amplitude at full volume
 	waveLen    float64 // DIP per wave
 	speed      float64 // radians per second
 	phase      float64
@@ -32,9 +33,9 @@ type seaLayer struct {
 }
 
 var seaLayers = [3]seaLayer{
-	{fill: s.Hex("#127090"), base: 0.26, swell: 0.26, amp: 0.20, waveLen: 118, speed: 2.1, phase: 0.0, crestAlpha: 0.24},
-	{fill: s.Hex("#0F617F"), base: 0.19, swell: 0.20, amp: 0.17, waveLen: 92, speed: -2.7, phase: 1.9, crestAlpha: 0.18},
-	{fill: s.Hex("#0C526E"), base: 0.12, swell: 0.13, amp: 0.13, waveLen: 74, speed: 3.4, phase: 4.1, crestAlpha: 0.62},
+	{fill: s.Hex("#1B5CFF"), fillAlpha: 0.12, base: 0.24, swell: 0.26, amp: 0.18, waveLen: 118, speed: 2.2, phase: 0.0, crestAlpha: 0.42},
+	{fill: s.Hex("#2563EB"), fillAlpha: 0.16, base: 0.17, swell: 0.20, amp: 0.15, waveLen: 88, speed: -2.8, phase: 1.8, crestAlpha: 0.62},
+	{fill: s.Hex("#3B82F6"), fillAlpha: 0.22, base: 0.11, swell: 0.16, amp: 0.12, waveLen: 68, speed: 3.5, phase: 3.9, crestAlpha: 0.95},
 }
 
 const (
@@ -151,15 +152,36 @@ func (v *voiceSea) paintGlow(p *ui.Painter, r ui.Rect, t float64) {
 func (v *voiceSea) paint(p *ui.Painter, r ui.Rect, radius float32, t float64, reduce bool) {
 	level := max(v.level, seaQuietLevel)
 	p.Clip(r, radius, func() {
-		if v.glow > 0 && !reduce {
-			v.paintGlow(p, r, t)
+		// Thinking mode: sleek bottom-edge Klein Cobalt scan bar.
+		if v.glow > 0.5 {
+			barH := float32(3)
+			barRect := ui.Rect{X: r.X, Y: r.Y + r.H - barH, W: r.W, H: barH}
+			p.Fill(barRect, tokSkyFoam.Alpha(0.28*v.presence), 0)
+			if !reduce {
+				half := r.W * 0.26
+				pos := float32(math.Mod(t, seaGlowPeriod) / seaGlowPeriod)
+				mid := r.X - half + (r.W+2*half)*pos
+				peak := tokSkyFoam.Alpha(0.95 * v.glow * v.presence)
+				none := tokSkyFoam.Alpha(0)
+				p.FillGradient(ui.Rect{X: mid - half, Y: r.Y + r.H - barH, W: half, H: barH}, ui.LinearGradient{From: none, To: peak, Angle: 90}, 0)
+				p.FillGradient(ui.Rect{X: mid, Y: r.Y + r.H - barH, W: half, H: barH}, ui.LinearGradient{From: peak, To: none, Angle: 90}, 0)
+			} else {
+				p.Fill(barRect, tokSkyFoam.Alpha(0.85*v.presence), 0)
+			}
+			return
 		}
-		for _, l := range seaLayers {
+		if reduce {
+			// Reduced-motion listening: calm static Klein Cobalt level bar (zero wave motion, still tracks real MicRMS).
+			barH := 3 + 12*level
+			p.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - barH, W: r.W, H: barH}, tokSkyFoam.Alpha(0.20*v.presence), 0)
+			p.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - barH, W: r.W, H: 2.5}, tokSkyFoam.Alpha(0.92*v.presence), 0)
+			return
+		}
+		for i, l := range seaLayers {
 			bottom, right := r.Y+r.H, r.X+r.W
 			px, py := float32(0), l.surfaceY(r, 0, level, v.presence, t)
 			v.fill.Reset().MoveTo(r.X, bottom).LineTo(r.X, py)
 			v.crest.Reset().MoveTo(r.X, py)
-			// Quadratic segments through the midpoints keep the crest smooth at a coarse step.
 			for px < r.W {
 				x := min(px+seaStepDIP, r.W)
 				y := l.surfaceY(r, x, level, v.presence, t)
@@ -170,8 +192,14 @@ func (v *voiceSea) paint(p *ui.Painter, r ui.Rect, radius float32, t float64, re
 			}
 			v.crest.LineTo(right, py)
 			v.fill.LineTo(right, py).LineTo(right, bottom).Close()
-			p.FillPath(&v.fill, l.fill.Alpha(v.presence))
-			p.StrokePath(&v.crest, 1.25, tokSkyFoam.Alpha(l.crestAlpha*v.presence))
+			p.FillPath(&v.fill, l.fill.Alpha(l.fillAlpha*v.presence))
+			strokeW := float32(1.4)
+			crestCol := s.Hex("#3B82F6")
+			if i == len(seaLayers)-1 {
+				strokeW = 2.0
+				crestCol = s.Hex("#1B5CFF")
+			}
+			p.StrokePath(&v.crest, strokeW, crestCol.Alpha(l.crestAlpha*v.presence))
 		}
 	})
 }

@@ -128,22 +128,39 @@ func TestVoiceSeaKeepsIslandSizeAndHoldToTalkCommits(t *testing.T) {
 }
 
 func TestVoiceSeaInkContrast(t *testing.T) {
-	light, dark, ok := tokSkyInk.Pair()
+	lightInk, darkInk, ok := tokSkyInk.Pair()
 	if !ok {
 		t.Fatal("island ink must define light and dark colors")
 	}
 	surface, night, _ := tokSkySurface.Pair()
 	glow := tokSkyFoam.Alpha(seaGlowAlpha)
-	backs := []s.Color{glow.Over(surface.Alpha(1)), glow.Over(night.Alpha(1))}
+
+	lightBacks := []s.Color{surface.Alpha(1), glow.Over(surface.Alpha(1))}
+	darkBacks := []s.Color{night.Alpha(1), glow.Over(night.Alpha(1))}
 	for _, l := range seaLayers {
-		backs = append(backs, l.fill)
+		layerCol := l.fill.Alpha(l.fillAlpha)
+		lightBacks = append(lightBacks, layerCol.Over(surface.Alpha(1)))
+		darkBacks = append(darkBacks, layerCol.Over(night.Alpha(1)))
 	}
-	for i, back := range backs {
-		for _, ink := range []s.Color{light, dark} {
-			if ratio := wcagContrastRatio(ink, back); ratio < 4.5 {
-				t.Errorf("background %d: text contrast %.2f, want >= 4.5", i, ratio)
-			}
+	for i, back := range lightBacks {
+		if ratio := wcagContrastRatio(lightInk, back); ratio < 4.5 {
+			t.Errorf("light background %d: text contrast %.2f, want >= 4.5", i, ratio)
 		}
+	}
+	for i, back := range darkBacks {
+		if ratio := wcagContrastRatio(darkInk, back); ratio < 4.5 {
+			t.Errorf("dark background %d: text contrast %.2f, want >= 4.5", i, ratio)
+		}
+	}
+	sigLight, sigDark, sigHasPair := tokSignal.Pair()
+	if !sigHasPair {
+		sigLight, sigDark = tokSignal, tokSignal
+	}
+	if ratio := wcagContrastRatio(tokSignalInk, sigLight); ratio < 4.5 {
+		t.Errorf("light signal contrast %.2f, want >= 4.5", ratio)
+	}
+	if ratio := wcagContrastRatio(tokSignalInk, sigDark); ratio < 4.5 {
+		t.Errorf("dark signal contrast %.2f, want >= 4.5", ratio)
 	}
 }
 

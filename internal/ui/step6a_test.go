@@ -741,9 +741,9 @@ func TestHeadlessSettingsOnboardingLiveBarAndTrayIcon(t *testing.T) {
 	defer settingsTester.Close()
 	settingsTester.Frame()
 
-	// Switch to Screen & Permissions tab and click display card to verify ShareConfig updates!
-	if err := settingsTester.Click("屏幕与权限"); err != nil {
-		t.Fatalf("switch to Screen & Permissions tab: %v", err)
+	// Switch to Safety & Permissions tab and click display card to verify ShareConfig updates!
+	if err := settingsTester.Click(v090Label(LangZH, "cc_tab_safety_perms")); err != nil {
+		t.Fatalf("switch to Safety & Permissions tab: %v", err)
 	}
 	settingsTester.Frame()
 	if err := settingsTester.Click("Main Display"); err != nil {

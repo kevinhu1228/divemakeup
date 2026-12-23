@@ -700,12 +700,12 @@ func TestVisualDomainD_Settings(t *testing.T) {
 	t0 = time.Now()
 	lang.Set(LangEN)
 	imgD03 := rasterizeFrame(t, tt, 920, 640)
-	if err := tt.Click(copyFor(LangEN).NavGeneral); err != nil {
+	if err := tt.Click(v090Label(LangEN, "cc_tab_general")); err != nil {
 		t.Fatalf("TC-D03 click General tab: %v", err)
 	}
 	imgD03General := rasterizeFrame(t, tt, 920, 640)
-	if err := tt.Click(copyFor(LangEN).NavModels); err != nil {
-		t.Fatalf("TC-D03 return Models tab: %v", err)
+	if err := tt.Click(v090Label(LangEN, "cc_tab_ai_voice")); err != nil {
+		t.Fatalf("TC-D03 return AI & Voice tab: %v", err)
 	}
 	tt.Frame()
 	diff := pixelDiffRatio(imgD02a, imgD03, image.Rectangle{}, 8)
@@ -778,8 +778,8 @@ func TestVisualDomainD_Settings(t *testing.T) {
 	st.ScreenPermStatus.Set("denied")
 	st.MicPermStatus.Set("granted")
 	st.ShowRestartButton.Set(true)
-	if err := tt.Click(copyFor(LangZH).NavScreenPerms); err != nil {
-		t.Fatalf("TC-D06 click Screen & Permissions tab: %v", err)
+	if err := tt.Click(v090Label(LangZH, "cc_tab_safety_perms")); err != nil {
+		t.Fatalf("TC-D06 click Safety & Permissions tab: %v", err)
 	}
 	sc := config.ShareConfig{
 		DefaultShareMode:     domain.SharePinnedDisplay,
@@ -803,8 +803,8 @@ func TestVisualDomainD_Settings(t *testing.T) {
 
 	// TC-D07: Voice / General / Privacy switches + Save
 	t0 = time.Now()
-	if err := tt.Click(copyFor(LangZH).NavVoice); err != nil {
-		t.Fatalf("TC-D07 click Voice tab: %v", err)
+	if err := tt.Click(v090Label(LangZH, "cc_tab_ai_voice")); err != nil {
+		t.Fatalf("TC-D07 click AI & Voice tab: %v", err)
 	}
 	st.MicEnabled.Set(true)
 	st.HandsFree.Set(true)
@@ -848,8 +848,8 @@ func TestVisualDomainD_Settings(t *testing.T) {
 
 	// TC-D08: Privacy & Budget tab + Invalid WorkspaceID & HardCost validation interception
 	t0 = time.Now()
-	if err := tt.Click(copyFor(LangZH).NavPrivacyBudget); err != nil {
-		t.Fatalf("TC-D08 click Privacy & Budget tab: %v", err)
+	if err := tt.Click(v090Label(LangZH, "cc_tab_safety_perms")); err != nil {
+		t.Fatalf("TC-D08 click Safety & Permissions tab: %v", err)
 	}
 	for _, bad := range []struct {
 		name string

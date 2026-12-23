@@ -419,7 +419,7 @@ func (st *ReplayUIState) renderStepNav() {
 			state.Store.Next()
 			state.RefreshFromStore()
 		}).Children(func() {
-			ui.Text(func() string { return copyFor(state.Lang.Get()).ReplayNext }).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+			ui.Text(func() string { return copyFor(state.Lang.Get()).ReplayNext }).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 		})
 		ui.Row().Style(styleGhostPillBtn).Label(func() string { return copyFor(state.Lang.Get()).ReplayReset }).OnClick(func() {
 			state.Store.Reset()

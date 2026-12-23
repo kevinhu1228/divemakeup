@@ -318,7 +318,7 @@ func renderSenseVoiceSTTCard(ctx *ui.Context, state *SettingsState, lang Languag
 								}
 							}()
 						}).Children(func() {
-							ui.Text(dlLbl).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+							ui.Text(dlLbl).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 						})
 					} else if !running {
 						startLbl := v0710Label(curLang, "local_stt_start_btn")
@@ -341,7 +341,7 @@ func renderSenseVoiceSTTCard(ctx *ui.Context, state *SettingsState, lang Languag
 								}
 							}()
 						}).Children(func() {
-							ui.Text(startLbl).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+							ui.Text(startLbl).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 						})
 					} else {
 						stopLbl := v0710Label(curLang, "local_stt_stop_btn")

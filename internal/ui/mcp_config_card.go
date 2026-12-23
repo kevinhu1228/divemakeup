@@ -163,7 +163,7 @@ func renderMCPHostQuickCopyCard(ctx *ui.Context, state *SettingsState, lang Lang
 						state.MCPCopyStatus.Set(v0710Label(state.Lang.Get(), "mcp_copied_toast"))
 					})
 				}).Children(func() {
-					ui.Text(copyLbl).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+					ui.Text(copyLbl).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 				})
 
 				if status := strings.TrimSpace(state.MCPCopyStatus.Get()); status != "" {

@@ -612,13 +612,10 @@ func TestGlacierControlCenterTabsThemeAndPersistence(t *testing.T) {
 
 	c := copyFor(LangZH)
 	for _, navLabel := range []string{
-		c.NavGeneral,
-		c.NavModels,
-		c.NavScreenPerms,
-		c.NavVoice,
-		c.NavPrivacyBudget,
-		c.NavPracticeReplay,
-		c.NavGeneral,
+		v090Label(LangZH, "cc_tab_general"),
+		v090Label(LangZH, "cc_tab_ai_voice"),
+		v090Label(LangZH, "cc_tab_safety_perms"),
+		v090Label(LangZH, "cc_tab_general"),
 	} {
 		if err := tt.Click(navLabel); err != nil {
 			t.Fatalf("click Control Center tab %q: %v", navLabel, err)

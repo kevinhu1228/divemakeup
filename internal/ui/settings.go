@@ -125,6 +125,7 @@ type SettingsState struct {
 	Theme                         *ui.Signal[ThemeMode]
 	ActiveTab                     *ui.Signal[SettingsTab]
 	ModelsSub                     *ui.Signal[ModelsSubTab]
+	AdvancedAIExpanded            *ui.Signal[bool]
 	ReduceMotion                  *ui.Signal[bool]
 	ActionFeedbackMotion          *ui.Signal[config.ActionMotionMode]
 	ExperimentalSystemFluidCursor *ui.Signal[bool]
@@ -397,6 +398,7 @@ func NewSettingsState(langSig *ui.Signal[Language], initialCfg config.Config, ke
 		Theme:                   ui.NewSignal(NormalizeThemeMode(cfg.UI.Theme)),
 		ActiveTab:               ui.NewSignal(TabModels),
 		ModelsSub:               ui.NewSignal(ModelsSubRealtime),
+		AdvancedAIExpanded:      ui.NewSignal(false),
 		Provider:                ui.NewSignal(string(cfg.Provider.Active)),
 		QwenRegion:              ui.NewSignal(string(cfg.Provider.QwenRegion)),
 		QwenModel:               ui.NewSignal(qwenModel),
@@ -1751,8 +1753,8 @@ var (
 	)
 	ccContentInner = s.Of(
 		s.Width(s.Fill),
-		s.Padding(s.Pad(16, 22, 16, 22)),
-		s.Gap(12),
+		s.Padding(s.Pad(12, 22, 14, 22)),
+		s.Gap(10),
 	)
 	ccFooter = s.Of(
 		s.Width(s.Fill),
@@ -1767,8 +1769,10 @@ var (
 		s.Padding(3),
 		s.Gap(2),
 		s.Align(s.Center),
-		s.Radius(12),
-		s.Background(s.LightDark(s.Hex("#E9EFF7"), s.Hex("#1A263E"))),
+		s.Radius(10),
+		s.Background(tokSurfaceSubtle),
+		s.BorderWidth(1),
+		s.BorderColor(tokBorderDivider),
 	)
 	ccInputStyle = s.Of(
 		s.MinWidth(0),
@@ -1777,7 +1781,7 @@ var (
 		s.FontSize(13),
 		s.Background(tokSurface),
 		s.BorderWidth(1),
-		s.BorderColor(s.LightDark(s.Hex("#D5DFEC"), s.Hex("#2A3B5A"))),
+		s.BorderColor(tokBorder),
 		s.TextColor(tokInkPrimary),
 		s.PlaceholderColor(tokInkMuted),
 	)
@@ -2145,49 +2149,58 @@ func RenderSettings(state *SettingsState) {
 				)
 			})
 
-			// 7 Clean Navigation Pills
+			// 3 Consolidated Terminal Wayfinding Navigation Pills
 			ui.Dynamic(func() {
-				c := copyFor(state.Lang.Get())
+				lang := state.Lang.Get()
 				active := TabModels
 				if state.ActiveTab != nil {
 					active = state.ActiveTab.Get()
 				}
+				activeGroup := canonicalSettingsGroup(active)
 				navItems := []struct {
 					Tab   SettingsTab
 					Icon  string
 					Label string
 				}{
-					{TabGeneral, icoNavGeneral, c.NavGeneral},
-					{TabModels, icoNavModels, c.NavModels},
-					{TabScreenPerms, icoNavScreen, c.NavScreenPerms},
-					{TabVoice, icoNavVoice, c.NavVoice},
-					{TabPrivacyBudget, icoNavPrivacy, c.NavPrivacyBudget},
-					{TabPracticeReplay, icoNavPractice, c.NavPracticeReplay},
-					{TabAbout, icoNavAbout, c.NavAbout},
+					{TabModels, icoNavModels, v090Label(lang, "cc_tab_ai_voice")},
+					{TabScreenPerms, icoNavPrivacy, v090Label(lang, "cc_tab_safety_perms")},
+					{TabGeneral, icoNavGeneral, v090Label(lang, "cc_tab_general")},
 				}
 				for _, item := range navItems {
 					it := item
-					isActive := it.Tab == active
+					isActive := it.Tab == activeGroup
 					rowStyle := ccNavItemBase
 					txtCol := tokInkSecondary
 					txtWt := s.Medium
+					tileBg := tokSurfaceSubtle
+					tileFg := tokInkPrimary
 					if isActive {
 						rowStyle = s.Of(
 							ccNavItemBase,
 							s.Background(tokSurface),
-							s.Shadow(shadowCard),
+							s.BorderWidth(1),
+							s.BorderColor(tokBorder),
+							s.Shadow(shadowCard, shadowCeramicRim),
 						)
 						txtCol = tokInkPrimary
 						txtWt = s.Semibold
+						tileBg = tokSignal
+						tileFg = tokSignalInk
 					} else {
-						rowStyle = s.Of(ccNavItemBase, s.Background(s.Transparent), s.Hover(s.Background(s.LightDark(s.RGBA(255, 255, 255, 0.55), s.RGBA(255, 255, 255, 0.05)))))
+						rowStyle = s.Of(ccNavItemBase, s.Background(s.Transparent), s.Hover(s.Background(tokSurfaceHover)))
 					}
 					ui.Row().Style(rowStyle).Label(it.Label).OnClick(func() {
 						if state.ActiveTab != nil {
 							state.ActiveTab.Set(it.Tab)
 						}
 					}).Children(func() {
-						renderNavIcon(it.Icon, 22)
+						ui.Box().Style(
+							s.Width(28), s.Height(28), s.Radius(7), s.NoShrink(true),
+							s.Align(s.Center), s.Justify(s.Center),
+							s.Background(tileBg),
+						).Children(func() {
+							renderNavIconTinted(it.Icon, 16, tileFg)
+						})
 						ui.Text(it.Label).Style(s.FontSize(14), s.FontWeight(txtWt), s.TextColor(txtCol), s.NoWrap(true))
 					})
 				}
@@ -2310,10 +2323,16 @@ func RenderSettings(state *SettingsState) {
 								switch tab {
 								case TabGeneral:
 									renderGeneralTab(ctx, state, c)
+									renderGlacierDivider()
+									renderPracticeReplayTab(state, lang, c)
+									renderGlacierDivider()
+									renderAboutTab(ctx, state, c, reduceFn, openURL)
 								case TabModels:
-									renderModelsTab(ctx, state, c, openURL)
+									renderAIVoiceConsolidatedTab(ctx, state, lang, c, openURL)
 								case TabScreenPerms:
 									renderScreenPermsTab(ctx, state, lang, c)
+									renderGlacierDivider()
+									renderPrivacyBudgetTab(state, c, openURL)
 								case TabVoice:
 									renderVoiceTab(state, c)
 								case TabPrivacyBudget:
@@ -2534,7 +2553,7 @@ func RenderSettings(state *SettingsState) {
 					}
 				}).Children(func() {
 					ui.Text(func() string { return copyFor(state.Lang.Get()).SettingsSaveBtn }).Style(
-						s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true),
+						s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true),
 					)
 				})
 			})
@@ -2726,6 +2745,200 @@ func renderShortcutRow(label string, keys []string) {
 	})
 }
 
+// canonicalSettingsGroup maps any SettingsTab (including legacy deep-links) onto the 3 visible
+// Terminal Wayfinding sidebar groups: AI & Voice, Safety & Permissions, and General.
+func canonicalSettingsGroup(tab SettingsTab) SettingsTab {
+	switch tab {
+	case TabModels, TabVoice:
+		return TabModels
+	case TabScreenPerms, TabPrivacyBudget:
+		return TabScreenPerms
+	default:
+		return TabGeneral
+	}
+}
+
+func activeAIPlatformDisplay(state *SettingsState, lang Language, c Copy) (title string, connected bool) {
+	if state == nil {
+		return c.ProviderMockName, false
+	}
+	if state.PrimaryLocalMode != nil && state.PrimaryLocalMode.Get() {
+		model := strings.TrimSpace(state.CustomModel.Get())
+		if model == "" {
+			model = config.DefaultOllamaVisionModel
+		}
+		return v090Label(lang, "cc_local_engine") + " · " + model, true
+	}
+	prov := strings.ToLower(strings.TrimSpace(state.Provider.Get()))
+	configured := state.KeyConfigured != nil && state.KeyConfigured.Get()
+	switch prov {
+	case string(config.ProviderQwen):
+		return c.ProviderQwenName + " · " + strings.TrimSpace(state.QwenModel.Get()), configured
+	case string(config.ProviderGemini):
+		return c.ProviderGeminiName + " · " + strings.TrimSpace(state.GeminiModel.Get()), configured
+	case string(config.ProviderOpenAI):
+		return c.ProviderOpenAIName + " · " + strings.TrimSpace(state.OpenAIModel.Get()), configured
+	case string(config.ProviderDoubao):
+		return v070PlatformLabel(config.PlatformDoubao, lang) + " · " + strings.TrimSpace(state.DoubaoModel.Get()), configured
+	case string(config.ProviderCustom):
+		model := strings.TrimSpace(state.CustomModel.Get())
+		base := strings.TrimSpace(state.CustomBaseURL.Get())
+		if model == "" {
+			model = c.ProviderCustomName
+		}
+		if base != "" {
+			return c.ProviderCustomName + " · " + model, configured || config.IsLoopbackEndpoint(base)
+		}
+		return c.ProviderCustomName + " · " + model, configured
+	default:
+		return c.ProviderMockName, false
+	}
+}
+
+// renderAIVoiceConsolidatedTab renders the clean Terminal Wayfinding "AI & Voice" tab:
+// 1 prominent active AI platform card + 1 simple voice toggle + 1 collapsible advanced disclosure
+// holding the full multi-role model routing, local engine, CLI bridge, key vault, and voice setup.
+func renderAIVoiceConsolidatedTab(ctx *ui.Context, state *SettingsState, lang Language, c Copy, openURL func(string)) {
+	advOpen := state.AdvancedAIExpanded != nil && state.AdvancedAIExpanded.Get()
+	if state.ModelsSub != nil && state.ModelsSub.Get() != ModelsSubRealtime {
+		advOpen = true
+	}
+
+	// When expanded (user clicked "Change" or "Expand advanced settings"), give the full multi-role
+	// model configuration the entire top-of-fold viewport with a slim 1-row Wayfinding collapse strip.
+	if advOpen {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			hideLbl := v090Label(lang, "cc_adv_ai_hide")
+			advTitle := v090Label(lang, "cc_adv_ai_title")
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(s.Pad(2, 6)),
+				s.Gap(8),
+				s.Align(s.Center),
+			).Children(func() {
+				ui.Text(advTitle).Style(
+					s.FontSize(12),
+					s.FontWeight(s.Medium),
+					s.TextColor(tokInkMuted),
+					s.Grow(1),
+					s.MinWidth(0),
+					s.SingleLine(true),
+					s.Ellipsis("…"),
+				)
+				ui.Row().Style(
+					styleTextLinkBtn,
+					s.Padding(s.Pad(2, 8)),
+					s.NoShrink(true),
+				).Label(hideLbl).OnClick(func() {
+					if state.ModelsSub != nil {
+						state.ModelsSub.Set(ModelsSubRealtime)
+					}
+					if state.AdvancedAIExpanded != nil {
+						state.AdvancedAIExpanded.Set(false)
+					}
+				}).Children(func() {
+					ui.Text(hideLbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary), s.NoWrap(true))
+				})
+			})
+			renderModelsTab(ctx, state, c, openURL)
+			renderGlacierDivider()
+			renderVoiceTab(state, c)
+		})
+		return
+	}
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
+		ui.Text(v090Label(lang, "cc_tab_ai_voice")).Style(stylePageTitle)
+
+		platformTitle, connected := activeAIPlatformDisplay(state, lang, c)
+		statusText := v090Label(lang, "cc_active_unconfigured")
+		statusT := toneWarn
+		if connected {
+			statusText = v090Label(lang, "cc_active_connected")
+			statusT = toneOK
+		}
+
+		// 1. Prominent Active AI Platform Card
+		ui.Column().Style(styleCard, s.Padding(s.Pad(16, 18)), s.Gap(12)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
+				renderFluentTile(icoNavModels)
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Text(v090Label(lang, "cc_active_using")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokInkMuted))
+						renderStatusPill(func() string { return statusText }, func() statusTone { return statusT })
+					})
+					ui.Text(platformTitle).Style(
+						s.FontSize(16),
+						s.FontWeight(s.Semibold),
+						s.TextColor(tokInkPrimary),
+						s.SingleLine(true),
+						s.Ellipsis("…"),
+					)
+				})
+				changeLbl := v090Label(lang, "cc_active_change")
+				ui.Row().Style(stylePrimaryPillBtn, s.Padding(s.Pad(7, 16)), s.NoShrink(true)).Label(changeLbl).OnClick(func() {
+					if state.ModelsSub != nil {
+						state.ModelsSub.Set(ModelsSubRealtime)
+					}
+					if state.AdvancedAIExpanded != nil {
+						state.AdvancedAIExpanded.Set(true)
+					}
+				}).Children(func() {
+					ui.Text(changeLbl).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
+				})
+			})
+		})
+
+		// 2. Simple Voice Input & Playback Card
+		ui.Column().Style(styleCard, s.Padding(s.Pad(14, 18)), s.Gap(10)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
+				renderFluentTile(icoNavVoice)
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Text(v090Label(lang, "cc_voice_simple_title")).Style(styleBodyLabel)
+					ui.Text(v090Label(lang, "cc_voice_simple_sub")).Style(styleMutedCaption)
+				})
+				if state.MicEnabled != nil {
+					ui.Switch(state.MicEnabled, "").Label(v090Label(lang, "cc_voice_simple_title"))
+				}
+			})
+		})
+
+		// 3. Collapsible Advanced AI & Voice Settings Disclosure
+		advTitle := v090Label(lang, "cc_adv_ai_title")
+		toggleLbl := v090Label(lang, "cc_adv_ai_show")
+		ui.Column().Style(styleCard, s.Padding(s.Pad(14, 18)), s.Gap(14)).Children(func() {
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Gap(10),
+				s.Align(s.Center),
+				s.Cursor(s.CursorPointer),
+			).Label(advTitle).OnClick(func() {
+				if state.AdvancedAIExpanded != nil {
+					state.AdvancedAIExpanded.Set(true)
+				}
+			}).Children(func() {
+				ui.Text(advTitle).Style(
+					s.FontSize(14),
+					s.FontWeight(s.Semibold),
+					s.TextColor(tokInkPrimary),
+					s.Grow(1),
+					s.MinWidth(0),
+				)
+				ui.Row().Style(
+					s.Padding(s.Pad(4, 10)),
+					s.Radius(999),
+					s.Background(tokSurfaceSubtle),
+					s.BorderWidth(1),
+					s.BorderColor(tokBorder),
+					s.NoShrink(true),
+				).Children(func() {
+					ui.Text(toggleLbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkSecondary), s.NoWrap(true))
+				})
+			})
+		})
+	})
+}
+
 func renderModelsTab(ctx *ui.Context, state *SettingsState, c Copy, openURL func(string)) {
 	renderModelsTabV042(ctx, state, c, openURL)
 }
@@ -2775,8 +2988,8 @@ func renderAboutTab(ctx *ui.Context, state *SettingsState, c Copy, reduceFn func
 			ui.Row().Style(stylePrimaryPillBtn, s.NoShrink(true)).Label(c.AboutVisitWebsiteBtn).OnClick(func() {
 				openURL(OfficialWebsiteURL)
 			}).Children(func() {
-				ui.Icon(iconExternalLink).Style(s.Width(13), s.Height(13), s.TextColor(s.Hex("#FFFFFF")))
-				ui.Text(c.AboutVisitWebsiteBtn).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+				ui.Icon(iconExternalLink).Style(s.Width(13), s.Height(13), s.TextColor(tokOnPrimary))
+				ui.Text(c.AboutVisitWebsiteBtn).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 			})
 		})
 
@@ -2903,7 +3116,7 @@ func renderAboutSupportReportCard(ctx *ui.Context, state *SettingsState) {
 					})
 				}()
 			}).Children(func() {
-				ui.Text(exportLabel).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+				ui.Text(exportLabel).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 			})
 		})
 		ui.Dynamic(func() {
@@ -2945,7 +3158,7 @@ func renderAboutSupportReportCard(ctx *ui.Context, state *SettingsState) {
 func renderScreenPermsTab(ctx *ui.Context, state *SettingsState, lang Language, c Copy) {
 	// Header Row + Right Recheck Ghost Button
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-		ui.Text(c.NavScreenPerms).Style(stylePageTitle)
+		ui.Text(v090Label(lang, "cc_tab_safety_perms")).Style(stylePageTitle)
 		ui.Spacer()
 		ui.Row().Style(styleGhostPillBtn).Label(c.OnbRecheckBtn).OnClick(func() {
 			if state.OnRecheckPerms != nil {
@@ -2997,7 +3210,7 @@ func renderScreenPermsTab(ctx *ui.Context, state *SettingsState, lang Language, 
 						state.OnRestartAfterTCC()
 					}
 				}).Children(func() {
-					ui.Text(restartLbl).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+					ui.Text(restartLbl).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 				})
 			}
 			if !srNotRequired {
@@ -3139,14 +3352,14 @@ func renderScreenPermsTab(ctx *ui.Context, state *SettingsState, lang Language, 
 				state.ToggleDisplay(choice.ID, !selected)
 			}).Children(func() {
 				// Recessed soft stage framing a properly proportioned 16:10 monitor silhouette + stand.
-				stageBg := s.LightDark(s.Hex("#F4F7FB"), s.Hex("#0F1829"))
-				bezelCol := s.LightDark(s.Hex("#CBD5E1"), s.Hex("#334155"))
-				standCol := s.LightDark(s.Hex("#CBD5E1"), s.Hex("#334155"))
+				stageBg := tokSurfaceSubtle
+				bezelCol := tokBorder
+				standCol := tokBorder
 				screenGrad := gradMonitorNeutral
 				if selected {
-					stageBg = s.LightDark(s.Hex("#EEF5FF"), s.RGBA(37, 99, 235, 0.12))
-					bezelCol = tokAccent
-					standCol = s.LightDark(s.Hex("#93C5FD"), s.Hex("#3B82F6"))
+					stageBg = tokAccentSoft
+					bezelCol = tokSignal
+					standCol = tokInkPrimary
 					screenGrad = gradMonitorSelected
 				}
 
@@ -3189,7 +3402,7 @@ func renderScreenPermsTab(ctx *ui.Context, state *SettingsState, lang Language, 
 									s.Align(s.Center), s.Justify(s.Center),
 									s.Background(tokAccent),
 								).Children(func() {
-									ui.Icon(iconCheck).Style(s.Width(9), s.Height(9), s.TextColor(s.Hex("#FFFFFF")))
+									ui.Icon(iconCheck).Style(s.Width(9), s.Height(9), s.TextColor(tokOnPrimary))
 								})
 							} else {
 								ui.Box().Style(
@@ -3687,8 +3900,8 @@ func renderExecutionSafetyCard(state *SettingsState) {
 									state.OnRetryEnableExec()
 								}
 							}).Children(func() {
-								ui.Icon(iconRefresh).Style(s.Width(12), s.Height(12), s.TextColor(s.Hex("#FFFFFF")))
-								ui.Text(v76.RetryExecBtn).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+								ui.Icon(iconRefresh).Style(s.Width(12), s.Height(12), s.TextColor(tokOnPrimary))
+								ui.Text(v76.RetryExecBtn).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(tokOnPrimary), s.NoWrap(true))
 							})
 						})
 					})
@@ -3869,7 +4082,7 @@ func renderPracticeReplayTab(state *SettingsState, lang Language, c Copy) {
 						state.OnRunSandbox(spec.ID)
 					}
 				}).Children(func() {
-					ui.Text(c.OnbRunSandboxBtn).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+					ui.Text(c.OnbRunSandboxBtn).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
 				})
 			})
 		}
