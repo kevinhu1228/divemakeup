@@ -2161,21 +2161,22 @@ func renderPrimaryDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 					})
 				}
 			})
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-					ui.Text(c.SettingsCustomBaseURL).Style(styleMutedCaption)
-					ui.TextInput(state.CustomBaseURL).Placeholder(config.DefaultCustomBaseURL).Style(ccInputStyle, s.Width(s.Fill)).Label(c.SettingsCustomBaseURL)
-				})
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-						ui.Text(c.SettingsModelVersion).Style(styleMutedCaption)
-						ui.Spacer()
-						renderCloudModelDiscoverInlineBtn(state, lang, "custom_primary", state.CustomProtocol, state.CustomBaseURL, config.SecretKeyCustomAPIKey)
+			ui.Column().Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+						ui.Text(c.SettingsCustomBaseURL).Style(styleMutedCaption, s.SingleLine(true), s.Ellipsis("…"))
+						ui.TextInput(state.CustomBaseURL).Placeholder(config.DefaultCustomBaseURL).Style(ccInputStyle, s.Width(s.Fill)).Label(c.SettingsCustomBaseURL)
 					})
-					ui.TextInput(state.CustomModel).Placeholder(config.DefaultCustomModel).Style(ccInputStyle, s.Width(s.Fill)).Label(c.SettingsModelVersion)
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
+							ui.Text(c.SettingsModelVersion).Style(styleMutedCaption, s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+							renderCloudModelDiscoverInlineBtn(state, lang, "custom_primary", state.CustomProtocol, state.CustomBaseURL, config.SecretKeyCustomAPIKey)
+						})
+						ui.TextInput(state.CustomModel).Placeholder(config.DefaultCustomModel).Style(ccInputStyle, s.Width(s.Fill)).Label(c.SettingsModelVersion)
+					})
 				})
+				renderCloudModelDiscoverResults(state, lang, "custom_primary", state.CustomBaseURL, state.CustomModel)
 			})
-			renderCloudModelDiscoverResults(state, lang, "custom_primary", state.CustomBaseURL, state.CustomModel)
 		case activeProv == config.ProviderMock:
 			ui.Text(c.ProviderOfflineNote).Style(styleBodySub)
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8), s.Padding(s.Pad(4, 0, 0, 0))).Children(func() {
@@ -2620,25 +2621,26 @@ func renderPlannerDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 			})
 		}
 
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-				ui.Text(c.SettingsCustomBaseURL).Style(styleMutedCaption)
-				ui.TextInput(state.PlannerBaseURL).Placeholder(config.DefaultPlannerBaseURL).Style(ccInputStyle, s.Width(s.Fill)).Label(plannerRole + " · " + c.SettingsCustomBaseURL)
-			})
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-					ui.Text(c.SettingsModelVersion).Style(styleMutedCaption)
-					ui.Spacer()
-					if !isLocalPlanner {
-						renderCloudModelDiscoverInlineBtn(state, lang, "planner", state.PlannerProtocol, state.PlannerBaseURL, config.SecretKeyPlannerAPIKey)
-					}
+		ui.Column().Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+					ui.Text(c.SettingsCustomBaseURL).Style(styleMutedCaption, s.SingleLine(true), s.Ellipsis("…"))
+					ui.TextInput(state.PlannerBaseURL).Placeholder(config.DefaultPlannerBaseURL).Style(ccInputStyle, s.Width(s.Fill)).Label(plannerRole + " · " + c.SettingsCustomBaseURL)
 				})
-				ui.TextInput(state.PlannerModel).Placeholder(config.DefaultPlannerModel).Style(ccInputStyle, s.Width(s.Fill)).Label(plannerRole + " · " + c.SettingsModelVersion)
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
+						ui.Text(c.SettingsModelVersion).Style(styleMutedCaption, s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+						if !isLocalPlanner {
+							renderCloudModelDiscoverInlineBtn(state, lang, "planner", state.PlannerProtocol, state.PlannerBaseURL, config.SecretKeyPlannerAPIKey)
+						}
+					})
+					ui.TextInput(state.PlannerModel).Placeholder(config.DefaultPlannerModel).Style(ccInputStyle, s.Width(s.Fill)).Label(plannerRole + " · " + c.SettingsModelVersion)
+				})
 			})
+			if !isLocalPlanner {
+				renderCloudModelDiscoverResults(state, lang, "planner", state.PlannerBaseURL, state.PlannerModel)
+			}
 		})
-		if !isLocalPlanner {
-			renderCloudModelDiscoverResults(state, lang, "planner", state.PlannerBaseURL, state.PlannerModel)
-		}
 
 		renderGlacierDivider()
 
@@ -2737,25 +2739,26 @@ func renderGroundingDetailPane(ctx *ui.Context, state *SettingsState, lang Langu
 			})
 		}
 
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-				ui.Text(modelsV042Label(lang, "field_base_url")).Style(styleMutedCaption)
-				ui.TextInput(state.V030.GroundingBaseURL).Placeholder(config.DefaultGroundingBaseURL).Style(ccInputStyle, s.Width(s.Fill)).Label(grdRole + " · " + modelsV042Label(lang, "field_base_url"))
-			})
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-					ui.Text(modelsV042Label(lang, "field_vision_model")).Style(styleMutedCaption)
-					ui.Spacer()
-					if !isLocalGrd {
-						renderCloudModelDiscoverInlineBtn(state, lang, "grounding", nil, state.V030.GroundingBaseURL, config.SecretKeyGroundingAPIKey)
-					}
+		ui.Column().Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+					ui.Text(modelsV042Label(lang, "field_base_url")).Style(styleMutedCaption, s.SingleLine(true), s.Ellipsis("…"))
+					ui.TextInput(state.V030.GroundingBaseURL).Placeholder(config.DefaultGroundingBaseURL).Style(ccInputStyle, s.Width(s.Fill)).Label(grdRole + " · " + modelsV042Label(lang, "field_base_url"))
 				})
-				ui.TextInput(state.V030.GroundingModel).Placeholder(config.DefaultGroundingModel).Style(ccInputStyle, s.Width(s.Fill)).Label(modelsV042Label(lang, "field_vision_model"))
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
+						ui.Text(modelsV042Label(lang, "field_vision_model")).Style(styleMutedCaption, s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+						if !isLocalGrd {
+							renderCloudModelDiscoverInlineBtn(state, lang, "grounding", nil, state.V030.GroundingBaseURL, config.SecretKeyGroundingAPIKey)
+						}
+					})
+					ui.TextInput(state.V030.GroundingModel).Placeholder(config.DefaultGroundingModel).Style(ccInputStyle, s.Width(s.Fill)).Label(modelsV042Label(lang, "field_vision_model"))
+				})
 			})
+			if !isLocalGrd {
+				renderCloudModelDiscoverResults(state, lang, "grounding", state.V030.GroundingBaseURL, state.V030.GroundingModel)
+			}
 		})
-		if !isLocalGrd {
-			renderCloudModelDiscoverResults(state, lang, "grounding", state.V030.GroundingBaseURL, state.V030.GroundingModel)
-		}
 
 		renderGlacierDivider()
 		rawGrdURL := signalStr(state.V030.GroundingBaseURL)

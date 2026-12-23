@@ -97,8 +97,8 @@ func renderCloudModelDiscoverInlineBtn(
 			btnLbl = v0716Label(lang, "fetch_models_busy")
 		}
 		ui.Row().Style(
-			s.Padding(s.Pad(0, 6)), s.Radius(999), s.NoShrink(true),
-			s.Background(tokSurfaceSubtle), s.BorderWidth(1), s.BorderColor(tokBorder),
+			s.Padding(s.Pad(0, 5)), s.Radius(999), s.NoShrink(true),
+			s.Background(tokAccentSoft),
 			s.Cursor(s.CursorPointer), motionState,
 		).Label(localizedDiscoveryRoleLabel(lang, role) + " · " + v0716Label(lang, "fetch_models_btn")).OnClick(func() {
 			if busy || v30.OnDiscoverCloudModels == nil {
@@ -136,7 +136,7 @@ func renderCloudModelDiscoverInlineBtn(
 			}
 			v30.OnDiscoverCloudModels(role, proto, cleanURL, keySlot, draftKey, excludeDedicated)
 		}).Children(func() {
-			ui.Text(btnLbl).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(tokAccentInk), s.NoWrap(true))
+			ui.Text(btnLbl).Style(s.FontSize(10), s.FontWeight(s.Medium), s.TextColor(tokAccentInk), s.NoWrap(true))
 		})
 	})
 }
@@ -181,7 +181,7 @@ func renderCloudModelDiscoverResults(
 			return
 		}
 		curModel := strings.TrimSpace(targetModelSig.Get())
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(s.Pad(6, 0, 0, 0)), s.Gap(4)).Children(func() {
 			if status != "" {
 				fg := tokInkSecondary
 				if v30.CloudDiscoverError != nil && v30.CloudDiscoverError.Get() {
