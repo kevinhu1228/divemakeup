@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -484,7 +485,12 @@ func TestV0715PasswordFieldAndUnderCursorLabelGuards(t *testing.T) {
 }
 
 func TestV0715DaemonUndoLastActionIPC(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "b.sock")
+	sockDir, err := os.MkdirTemp("", "dv-bu715-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sock := filepath.Join(sockDir, "b.sock")
 	exec := &fakeExecutor{}
 	d, err := NewDaemon(DaemonConfig{
 		SocketPath: sock,

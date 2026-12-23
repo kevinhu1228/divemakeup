@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -64,7 +65,12 @@ func TestV0715RealtimeModelRemapForHTTPPlanner(t *testing.T) {
 }
 
 func TestV0715IPCActionProposerReconcilesMissingLocalAppAndRecovers(t *testing.T) {
-	sockPath := filepath.Join(t.TempDir(), "b.sock")
+	sockDir, err := os.MkdirTemp("", "dv-rt715-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "b.sock")
 	rtSecret := []byte("0123456789abcdef0123456789abcdef")
 
 	auth := ipc.NewAuthenticator(30 * time.Second)

@@ -3044,32 +3044,35 @@ func renderScreenPermsTab(ctx *ui.Context, state *SettingsState, lang Language, 
 				ui.Text(msg).Style(s.FontSize(12), s.TextColor(tokAccentInk))
 			}
 		}
+	})
 
-		if state.ShowMacOSTCCReset || runtime.GOOS == "darwin" {
-			renderGlacierDivider()
-			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-				ui.Text(v0715Label(lang, "macos_tcc_reset_hint")).Style(styleMutedCaption)
-				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true)).Children(func() {
-					srResetLbl := v0715Label(lang, "macos_tcc_reset_screen_btn")
-					ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(4, 10)), s.NoShrink(true)).Label(srResetLbl).OnClick(func() {
-						if state.OnResetMacOSTCC != nil {
-							state.OnResetMacOSTCC("screen_recording")
-						}
-					}).Children(func() {
-						ui.Text(srResetLbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
-					})
-					axResetLbl := v0715Label(lang, "macos_tcc_reset_ax_btn")
-					ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(4, 10)), s.NoShrink(true)).Label(axResetLbl).OnClick(func() {
-						if state.OnResetMacOSTCC != nil {
-							state.OnResetMacOSTCC("accessibility")
-						}
-					}).Children(func() {
-						ui.Text(axResetLbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
-					})
+	renderMacOSTCCResetCard := func() {
+		if !state.ShowMacOSTCCReset && runtime.GOOS != "darwin" {
+			return
+		}
+		curLang := state.Lang.Get()
+		ui.Column().Style(styleCard, s.Gap(8)).Children(func() {
+			ui.Text(v0715Label(curLang, "macos_tcc_reset_hint")).Style(styleMutedCaption)
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true)).Children(func() {
+				srResetLbl := v0715Label(curLang, "macos_tcc_reset_screen_btn")
+				ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(4, 10)), s.NoShrink(true)).Label(srResetLbl).OnClick(func() {
+					if state.OnResetMacOSTCC != nil {
+						state.OnResetMacOSTCC("screen_recording")
+					}
+				}).Children(func() {
+					ui.Text(srResetLbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+				})
+				axResetLbl := v0715Label(curLang, "macos_tcc_reset_ax_btn")
+				ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(4, 10)), s.NoShrink(true)).Label(axResetLbl).OnClick(func() {
+					if state.OnResetMacOSTCC != nil {
+						state.OnResetMacOSTCC("accessibility")
+					}
+				}).Children(func() {
+					ui.Text(axResetLbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
 				})
 			})
-		}
-	})
+		})
+	}
 
 	// 4-in-1 Read-Only Computer Self-Check ("Check my computer" + opt-in Vision / Copy Summary / Practice Approval)
 	renderSelfCheckCardWithActions(ctx, lang, state.SelfCheckReport, state.SelfCheckRunning, ActiveRadiusSpec(), false, state.OnRunSelfCheck, state.SelfCheckExtra)
@@ -3089,6 +3092,7 @@ func renderScreenPermsTab(ctx *ui.Context, state *SettingsState, lang Language, 
 			renderIconTile(iconMonitor, tokSurfaceSubtle, tokInkMuted)
 			ui.Text(c.SettingsNoDisplays).Style(styleBodySub)
 		})
+		renderMacOSTCCResetCard()
 		return
 	}
 	if needsStaleDisplaySync(share) {
@@ -3226,6 +3230,7 @@ func renderScreenPermsTab(ctx *ui.Context, state *SettingsState, lang Language, 
 			})
 		}
 	})
+	renderMacOSTCCResetCard()
 }
 
 func renderVoiceTab(state *SettingsState, c Copy) {

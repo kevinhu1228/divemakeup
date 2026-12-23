@@ -222,7 +222,9 @@ func TestV0715_PracticeApprovalGestureAndSelfCheckUI(t *testing.T) {
 	mygoui.TakeTurn(t)
 	cfg := config.DefaultConfig()
 	cfg.Audio.MicDeviceID = "usb-mic-42"
-	st := NewSettingsState(mygoui.NewSignal(LangEN), cfg, false, nil)
+	st := NewSettingsState(mygoui.NewSignal(LangEN), cfg, false, []DisplayChoice{
+		{ID: "disp-1", Label: "Main Display", Primary: true, Width: 2560, Height: 1600},
+	})
 	st.ShowMacOSTCCReset = true
 	st.OnTestMicrophone = func() {}
 	st.OnRefreshMicDevices = func() {}
@@ -231,7 +233,7 @@ func TestV0715_PracticeApprovalGestureAndSelfCheckUI(t *testing.T) {
 	st.SelfCheckExtra.OnBuildSummary = func() string { return "summary" }
 	st.SelfCheckExtra.OnPracticeApproval = func() {}
 	st.ActiveTab.Set(TabScreenPerms)
-	tt := mygoui.NewTester(func() { RenderSettings(st) }, 980, 760)
+	tt := mygoui.NewTester(func() { RenderSettings(st) }, 920, 640)
 	defer tt.Close()
 	tt.Frame()
 	if !tt.HasText("Test Vision") || !tt.HasText("Copy Summary") || !tt.HasText("Practice Approval") {
@@ -239,6 +241,9 @@ func TestV0715_PracticeApprovalGestureAndSelfCheckUI(t *testing.T) {
 	}
 	if !tt.HasText("Reset Screen Recording") || !tt.HasText("Reset Accessibility") {
 		t.Fatal("expected macOS per-permission reset buttons in Settings Permissions tab")
+	}
+	if err := tt.Click("Main Display"); err != nil {
+		t.Fatalf("expected Authorized Displays card clickable above the fold at 920x640 with ShowMacOSTCCReset=true: %v", err)
 	}
 	st.ActiveTab.Set(TabVoice)
 	tt.Frame()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -34,7 +35,12 @@ func TestV0715UserIntentsUndoTCCAndPracticeApproval(t *testing.T) {
 	})
 
 	t.Run("undo_forwards_to_live_broker_ipc", func(t *testing.T) {
-		sock := filepath.Join(t.TempDir(), "b.sock")
+		sockDir, err := os.MkdirTemp("", "dv-lu715-*")
+		if err != nil {
+			t.Fatalf("MkdirTemp: %v", err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+		sock := filepath.Join(sockDir, "b.sock")
 		auth := ipc.NewAuthenticator(0)
 		secret, err := auth.RegisterPrincipal("launcher-1", domain.RoleLauncher, ipc.PeerIdentity{
 			PID:        100,
