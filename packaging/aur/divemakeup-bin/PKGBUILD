@@ -24,8 +24,8 @@ options=('!strip' '!debug')
 source_x86_64=("DiveMakeup-${pkgver}-linux-amd64-preview.tar.gz::https://github.com/web-casa/divemakeup/releases/download/v${pkgver}/DiveMakeup-${pkgver}-linux-amd64-preview.tar.gz")
 source_aarch64=("DiveMakeup-${pkgver}-linux-arm64-preview.tar.gz::https://github.com/web-casa/divemakeup/releases/download/v${pkgver}/DiveMakeup-${pkgver}-linux-arm64-preview.tar.gz")
 # Checksums are stamped automatically by scripts/render_aur.sh during tagged GitHub Releases.
-sha256sums_x86_64=('SKIP')
-sha256sums_aarch64=('SKIP')
+sha256sums_x86_64=('7e8439d398ca3c8bd6a8ab44c5e1acf9c36dcd1765332bf712fa8cc1050b9702')
+sha256sums_aarch64=('3ec15f905f9221d25a65dcde7dc3e8d05ef66ebc5dda559fa749dd1a9c0972c8')
 
 package() {
   local goarch

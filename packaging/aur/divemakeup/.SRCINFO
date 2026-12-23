@@ -19,6 +19,6 @@ pkgbase = divemakeup
 	options = !strip
 	options = !debug
 	source = divemakeup-0.7.15.tar.gz::https://github.com/web-casa/divemakeup/archive/refs/tags/v0.7.15.tar.gz
-	sha256sums = SKIP
+	sha256sums = 8765cfb78576425bce91ea0e4c80ec39883cc51b14375b6d005e540a6b167bea
 
 pkgname = divemakeup
