@@ -1,84 +1,86 @@
 <svg xmlns="http://www.w3.org/2000/svg"
-     width="1200" height="292" viewBox="0 0 1200 292"
-     role="img" aria-labelledby="wf-zh-title wf-zh-desc">
-  <title id="wf-zh-title">Dive Makeup 四步人机协同与安全接管闭环</title>
-  <desc id="wf-zh-desc">全浅色四步工作流：01 隐私边界观察、02 透明画圈指引、03 隔离审批执行、04 随时物理接管。</desc>
+     width="1200" height="288" viewBox="0 0 1200 288"
+     role="img" aria-labelledby="wf-title wf-desc">
+  <title id="wf-title">Dive Makeup 安全工作流 — 说一句话，看着它帮你做完</title>
+  <desc id="wf-desc">北欧极光陶釉四步安全闭环：隐私观察、实时引导与执行、高危独立审批、毫秒级接管与一键撤销。</desc>
 
   <defs>
-    <linearGradient id="wf-bg-zh" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#FAFCFF"/>
-      <stop offset="100%" stop-color="#EFF6FF"/>
+    <linearGradient id="wf-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F2F0EB"/>
+      <stop offset="100%" stop-color="#E8E6DF"/>
     </linearGradient>
+    <filter id="card-sh" x="-4%" y="-6%" width="108%" height="118%">
+      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#141821" flood-opacity="0.06"/>
+    </filter>
   </defs>
 
-  <rect x="1" y="1" width="1198" height="290" rx="24" fill="url(#wf-bg-zh)" stroke="#D4E4FA" stroke-width="1.8"/>
+  <rect x="1" y="1" width="1198" height="286" rx="22" fill="url(#wf-bg)" stroke="#D3CFC6" stroke-width="1.5"/>
 
-  <!-- 两行标题区，彻底杜绝任何平台字体重叠 -->
-  <text x="36" y="42" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="22" font-weight="700" fill="#16325C">
-    四步安全协同闭环：看得见、教得清、随时停
+  <text x="36" y="42" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="21" font-weight="700" fill="#141821">
+    每一步都清晰可见，随时由你掌控
   </text>
-  <text x="36" y="68" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="15" fill="#5B7596">
-    实时屏幕感知 + 透明画圈点击穿透标注 + 物理键鼠毫秒级抢占接管
+  <text x="36" y="66" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="14.5" fill="#565E6E">
+    明确授权屏幕 · 诚实实时步骤 · 高危独立审批 · &lt;15ms 毫秒级接管与 0-LLM 撤销
   </text>
 
   <!-- Step 01 -->
-  <g transform="translate(36 88)">
-    <rect x="0" y="0" width="260" height="176" rx="18" fill="#FFFFFF" stroke="#D4E4FA" stroke-width="1.5"/>
-    <rect x="18" y="18" width="42" height="28" rx="10" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1"/>
-    <text x="39" y="37" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="700" fill="#1D4ED8">01</text>
-    <text x="70" y="38" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="17.5" font-weight="700" fill="#16325C">隐私边界观察</text>
-    <text x="18" y="75" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14.5" fill="#476282">仅采集您显式勾选的显示器，</text>
-    <text x="18" y="97" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14.5" fill="#476282">自动排除自身窗口；切至密码</text>
-    <text x="18" y="119" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14.5" fill="#476282">管理器或安全输入立即暂停。</text>
-    <rect x="18" y="138" width="224" height="24" rx="8" fill="#F0F9FF"/>
-    <text x="130" y="154" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600" fill="#0369A1">ScreenCaptureKit · DXGI</text>
+  <g transform="translate(36 86)" filter="url(#card-sh)">
+    <rect x="0" y="0" width="260" height="172" rx="16" fill="#F8F7F4" stroke="#D3CFC6" stroke-width="1.2"/>
+    <rect x="18" y="18" width="38" height="26" rx="13" fill="#E4ECFF" stroke="#B8CEFF" stroke-width="1"/>
+    <text x="37" y="36" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700" fill="#1243C4">01</text>
+    <text x="66" y="36" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="16" font-weight="700" fill="#141821">隐私边界观察</text>
+    <text x="18" y="72" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14" fill="#3F4654">仅观察你明确勾选的屏幕，</text>
+    <text x="18" y="94" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14" fill="#3F4654">自动排除自身窗口，遇到密码</text>
+    <text x="18" y="116" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14" fill="#3F4654">管理器或锁屏立即暂停。</text>
+    <rect x="18" y="134" width="224" height="24" rx="8" fill="#EFECE6"/>
+    <text x="130" y="150" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600" fill="#3F4654">ScreenCaptureKit · DXGI · Portal</text>
   </g>
 
-  <path d="M 302 176 L 320 176" stroke="#93C5FD" stroke-width="2.5" stroke-linecap="round"/>
-  <path d="M 315 170 L 322 176 L 315 182" fill="none" stroke="#3B82F6" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 303 172 L 320 172" stroke="#1B5CFF" stroke-width="2" stroke-linecap="round"/>
+  <path d="M 315 167 L 321 172 L 315 177" fill="none" stroke="#1B5CFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
 
   <!-- Step 02 -->
-  <g transform="translate(326 88)">
-    <rect x="0" y="0" width="260" height="176" rx="18" fill="#FFFFFF" stroke="#A7F3D0" stroke-width="1.5"/>
-    <rect x="18" y="18" width="42" height="28" rx="10" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="1"/>
-    <text x="39" y="37" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="700" fill="#047857">02</text>
-    <text x="70" y="38" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="17.5" font-weight="700" fill="#16325C">透明画圈指引</text>
-    <text x="18" y="75" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14.5" fill="#476282">实时语音讲解搭配完全穿透的</text>
-    <text x="18" y="97" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14.5" fill="#476282">圆圈、方框与标签标注；M1</text>
-    <text x="18" y="119" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14.5" fill="#476282">默认模式绝不触发键鼠写入。</text>
-    <rect x="18" y="138" width="224" height="24" rx="8" fill="#ECFDF5"/>
-    <text x="130" y="154" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600" fill="#047857">Alpha==0 真透明点击穿透</text>
+  <g transform="translate(326 86)" filter="url(#card-sh)">
+    <rect x="0" y="0" width="260" height="172" rx="16" fill="#F8F7F4" stroke="#B8CEFF" stroke-width="1.4"/>
+    <rect x="18" y="18" width="38" height="26" rx="13" fill="#1B5CFF"/>
+    <text x="37" y="36" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700" fill="#FFFFFF">02</text>
+    <text x="66" y="36" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="16" font-weight="700" fill="#141821">只指看或帮我做</text>
+    <text x="18" y="72" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14" fill="#3F4654">按住说话或输入一句话，实时</text>
+    <text x="18" y="94" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14" fill="#3F4654">展示每一步进展、60fps 光标</text>
+    <text x="18" y="116" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14" fill="#3F4654">伴随或穿透画圈引导。</text>
+    <rect x="18" y="134" width="224" height="24" rx="8" fill="#E4ECFF"/>
+    <text x="130" y="150" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600" fill="#1243C4">诚实步骤路线 · FluidCursor</text>
   </g>
 
-  <path d="M 592 176 L 610 176" stroke="#93C5FD" stroke-width="2.5" stroke-linecap="round"/>
-  <path d="M 605 170 L 612 176 L 605 182" fill="none" stroke="#3B82F6" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 593 172 L 610 172" stroke="#1B5CFF" stroke-width="2" stroke-linecap="round"/>
+  <path d="M 605 167 L 611 172 L 605 177" fill="none" stroke="#1B5CFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
 
   <!-- Step 03 -->
-  <g transform="translate(616 88)">
-    <rect x="0" y="0" width="260" height="176" rx="18" fill="#FFFFFF" stroke="#FDE68A" stroke-width="1.5"/>
-    <rect x="18" y="18" width="42" height="28" rx="10" fill="#FFFBEB" stroke="#FDE68A" stroke-width="1"/>
-    <text x="39" y="37" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="700" fill="#B45309">03</text>
-    <text x="70" y="38" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="17.5" font-weight="700" fill="#16325C">隔离审批执行</text>
-    <text x="18" y="75" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14.5" fill="#476282">按需开启 M1.5 受控执行后，</text>
-    <text x="18" y="97" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14.5" fill="#476282">高风险动作经独立审批进程用</text>
-    <text x="18" y="119" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14.5" fill="#476282">鼠标按压确认，屏蔽回车误触。</text>
-    <rect x="18" y="138" width="224" height="24" rx="8" fill="#FFFBEB"/>
-    <text x="130" y="154" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600" fill="#B45309">SafetyBroker · Nonce IPC</text>
+  <g transform="translate(616 86)" filter="url(#card-sh)">
+    <rect x="0" y="0" width="260" height="172" rx="16" fill="#F8F7F4" stroke="#D3CFC6" stroke-width="1.2"/>
+    <rect x="18" y="18" width="38" height="26" rx="13" fill="#FFF3DF" stroke="#F5D08A" stroke-width="1"/>
+    <text x="37" y="36" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700" fill="#8A4B00">03</text>
+    <text x="66" y="36" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="16" font-weight="700" fill="#141821">高危独立审批</text>
+    <text x="18" y="72" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14" fill="#3F4654">涉及支付、删除、终端命令时</text>
+    <text x="18" y="94" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14" fill="#3F4654">弹出独立隔离审批进程，需</text>
+    <text x="18" y="116" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14" fill="#3F4654">350ms 物理点击确认放行。</text>
+    <rect x="18" y="134" width="224" height="24" rx="8" fill="#FFF3DF"/>
+    <text x="130" y="150" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600" fill="#8A4B00">SafetyBroker · 隔离审批进程</text>
   </g>
 
-  <path d="M 882 176 L 900 176" stroke="#93C5FD" stroke-width="2.5" stroke-linecap="round"/>
-  <path d="M 895 170 L 902 176 L 895 182" fill="none" stroke="#3B82F6" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 883 172 L 900 172" stroke="#1B5CFF" stroke-width="2" stroke-linecap="round"/>
+  <path d="M 895 167 L 901 172 L 895 177" fill="none" stroke="#1B5CFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
 
   <!-- Step 04 -->
-  <g transform="translate(906 88)">
-    <rect x="0" y="0" width="258" height="176" rx="18" fill="#FFFFFF" stroke="#FECACA" stroke-width="1.5"/>
-    <rect x="18" y="18" width="42" height="28" rx="10" fill="#FEF2F2" stroke="#FECACA" stroke-width="1"/>
-    <text x="39" y="37" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="700" fill="#DC2626">04</text>
-    <text x="70" y="38" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="17.5" font-weight="700" fill="#16325C">随时物理接管</text>
-    <text x="18" y="75" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14.5" fill="#476282">双击 Esc、点击停止或触碰键</text>
-    <text x="18" y="97" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14.5" fill="#476282">鼠瞬间撤销租约并清空标注，</text>
-    <text x="18" y="119" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14.5" fill="#476282">看门狗兜底释放按键防卡键。</text>
-    <rect x="18" y="138" width="222" height="24" rx="8" fill="#FEF2F2"/>
-    <text x="129" y="154" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600" fill="#DC2626">InputLedger · 崩溃兜底</text>
+  <g transform="translate(906 86)" filter="url(#card-sh)">
+    <rect x="0" y="0" width="258" height="172" rx="16" fill="#F8F7F4" stroke="#D3CFC6" stroke-width="1.2"/>
+    <rect x="18" y="18" width="38" height="26" rx="13" fill="#E6F4EC" stroke="#A7DFC0" stroke-width="1"/>
+    <text x="37" y="36" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700" fill="#0F6B3E">04</text>
+    <text x="66" y="36" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="16" font-weight="700" fill="#141821">随时急停与撤销</text>
+    <text x="18" y="72" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14" fill="#3F4654">按 Esc、点停止、说“停”或接管</text>
+    <text x="18" y="94" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14" fill="#3F4654">键鼠均在 &lt;15ms 立即中止；</text>
+    <text x="18" y="116" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14" fill="#3F4654">任务面板支持一键 0-LLM 撤销。</text>
+    <rect x="18" y="134" width="222" height="24" rx="8" fill="#E6F4EC"/>
+    <text x="129" y="150" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600" fill="#0F6B3E">InputLedger · ActionJournal</text>
   </g>
 </svg>
