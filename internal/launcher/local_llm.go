@@ -55,13 +55,20 @@ var (
 	errLocalManagerClosed               = errors.New("local_llm: manager closed")
 	errLocalDownloadInProgress          = errors.New("local_llm: download already in progress")
 	errLocalDiskIO                      = errors.New("local_llm: local file IO failed")
-	errLocalDiskFull                    = errors.New("local_llm: insufficient free disk space")
+	errLocalDiskFull                    = errors.New("disk_full: local_llm insufficient free disk space")
 	errLocalRuntimeProbeFailed          = errors.New("local_llm: runtime binary probe failed")
 	errLocalStoreExternalBinaryDisabled = errors.New("local_llm: external runtime binary download disabled in store build")
 )
 
 type localHTTPStatusError struct {
 	Code int
+}
+
+func wrapLocalLLMDiskIO(op string, err error) error {
+	if isDiskFullError(err) {
+		return fmt.Errorf("%w: %s", errLocalDiskFull, op)
+	}
+	return fmt.Errorf("%w: %s", errLocalDiskIO, op)
 }
 
 func (e localHTTPStatusError) Error() string {
@@ -119,10 +126,10 @@ func classifyLocalLLMError(err error) string {
 		return "local_llm_err:manager_closed"
 	case errors.Is(err, errLocalDownloadInProgress):
 		return "local_llm_err:download_in_progress"
+	case errors.Is(err, errLocalDiskFull), isDiskFullError(err):
+		return "local_disk_full"
 	case errors.Is(err, errLocalDiskIO):
 		return "local_llm_err:disk_io"
-	case errors.Is(err, errLocalDiskFull):
-		return "local_disk_full"
 	case errors.Is(err, errLocalRuntimeProbeFailed):
 		return "local_llm_err:runtime_probe_failed"
 	case errors.Is(err, errLocalStoreExternalBinaryDisabled):
@@ -510,6 +517,9 @@ func (m *LocalLLMManager) startDownloadInternal(modelID string, useMirror bool) 
 		return m.Status(), nil, errors.New(classifyLocalLLMError(err))
 	}
 	if err := os.MkdirAll(modelsDir, 0o700); err != nil {
+		if isDiskFullError(err) {
+			return m.Status(), nil, errors.New(classifyLocalLLMError(errLocalDiskFull))
+		}
 		return m.Status(), nil, errors.New(classifyLocalLLMError(errLocalDiskIO))
 	}
 	if err := ensureNonSymlinkDir(m.cacheDir); err != nil {
@@ -712,7 +722,7 @@ func (m *LocalLLMManager) runDownloadPipeline(ctx context.Context, gen uint64, s
 			return err
 		}
 		if err := os.MkdirAll(binDir, 0o700); err != nil {
-			return fmt.Errorf("%w: prepare bin dir", errLocalDiskIO)
+			return wrapLocalLLMDiskIO("prepare bin dir", err)
 		}
 		if err := ensureNonSymlinkDir(binDir); err != nil {
 			return err
@@ -954,7 +964,7 @@ func writeResumeSidecar(sidecarPath string, sc downloadResumeSidecar) error {
 	}
 	f, err := os.CreateTemp(dir, ".dive-sidecar-*")
 	if err != nil {
-		return fmt.Errorf("%w: create sidecar temp", errLocalDiskIO)
+		return wrapLocalLLMDiskIO("create sidecar temp", err)
 	}
 	tmp := f.Name()
 	cleanup := true
@@ -965,24 +975,24 @@ func writeResumeSidecar(sidecarPath string, sc downloadResumeSidecar) error {
 	}()
 	if err := f.Chmod(0o600); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("%w: chmod sidecar temp", errLocalDiskIO)
+		return wrapLocalLLMDiskIO("chmod sidecar temp", err)
 	}
 	if _, err := f.Write(raw); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("%w: write sidecar temp", errLocalDiskIO)
+		return wrapLocalLLMDiskIO("write sidecar temp", err)
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("%w: sync sidecar temp", errLocalDiskIO)
+		return wrapLocalLLMDiskIO("sync sidecar temp", err)
 	}
 	if err := f.Close(); err != nil {
-		return fmt.Errorf("%w: close sidecar temp", errLocalDiskIO)
+		return wrapLocalLLMDiskIO("close sidecar temp", err)
 	}
 	if err := rejectExistingSymlink(sidecarPath); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, sidecarPath); err != nil {
-		return fmt.Errorf("%w: rename sidecar", errLocalDiskIO)
+		return wrapLocalLLMDiskIO("rename sidecar", err)
 	}
 	cleanup = false
 	return nil
@@ -1213,7 +1223,7 @@ func (m *LocalLLMManager) downloadFileAtomicGen(ctx context.Context, gen uint64,
 			// instead of opening a fixed .part path that could be pre-planted as a symlink.
 			nf, err := os.CreateTemp(destDir, ".dive-dl-*")
 			if err != nil {
-				return fmt.Errorf("%w: create temp", errLocalDiskIO)
+				return wrapLocalLLMDiskIO("create temp", err)
 			}
 			_ = nf.Chmod(0o600)
 			f = nf
@@ -1267,7 +1277,7 @@ func (m *LocalLLMManager) downloadFileAtomicGen(ctx context.Context, gen uint64,
 				return fmt.Errorf("%w: download exceeds size cap", errLocalDiskIO)
 			}
 			if _, werr := w.Write(buf[:n]); werr != nil {
-				return fmt.Errorf("%w: write temp", errLocalDiskIO)
+				return wrapLocalLLMDiskIO("write temp", werr)
 			}
 			written += int64(n)
 			if contentLen > 0 {
@@ -1292,12 +1302,12 @@ func (m *LocalLLMManager) downloadFileAtomicGen(ctx context.Context, gen uint64,
 		}
 	}
 	if err := f.Sync(); err != nil {
-		return fmt.Errorf("%w: sync temp", errLocalDiskIO)
+		return wrapLocalLLMDiskIO("sync temp", err)
 	}
 	closeErr := f.Close()
 	f = nil
 	if closeErr != nil {
-		return fmt.Errorf("%w: close temp", errLocalDiskIO)
+		return wrapLocalLLMDiskIO("close temp", closeErr)
 	}
 	if err := ctx.Err(); err != nil {
 		if m.isDownloadCancelled(gen) {
@@ -1323,7 +1333,7 @@ func (m *LocalLLMManager) downloadFileAtomicGen(ctx context.Context, gen uint64,
 		return err
 	}
 	if err := os.Rename(tmpPath, destPath); err != nil {
-		return fmt.Errorf("%w: rename dest", errLocalDiskIO)
+		return wrapLocalLLMDiskIO("rename dest", err)
 	}
 	tmpPath = ""
 	_ = os.Remove(scPath)
@@ -1497,7 +1507,7 @@ func writeRuntimeManifest(binDir string, hashes map[string]string) error {
 	}
 	out, err := os.CreateTemp(binDir, ".manifest-*")
 	if err != nil {
-		return fmt.Errorf("%w: create runtime manifest temp", errLocalDiskIO)
+		return wrapLocalLLMDiskIO("create runtime manifest temp", err)
 	}
 	tmp := out.Name()
 	cleanup := true
@@ -1508,21 +1518,21 @@ func writeRuntimeManifest(binDir string, hashes map[string]string) error {
 	}()
 	if err := out.Chmod(0o600); err != nil {
 		_ = out.Close()
-		return fmt.Errorf("%w: chmod runtime manifest", errLocalDiskIO)
+		return wrapLocalLLMDiskIO("chmod runtime manifest", err)
 	}
 	if _, err := out.Write(raw); err != nil {
 		_ = out.Close()
-		return fmt.Errorf("%w: write runtime manifest", errLocalDiskIO)
+		return wrapLocalLLMDiskIO("write runtime manifest", err)
 	}
 	if err := out.Sync(); err != nil {
 		_ = out.Close()
-		return fmt.Errorf("%w: sync runtime manifest", errLocalDiskIO)
+		return wrapLocalLLMDiskIO("sync runtime manifest", err)
 	}
 	if err := out.Close(); err != nil {
-		return fmt.Errorf("%w: close runtime manifest", errLocalDiskIO)
+		return wrapLocalLLMDiskIO("close runtime manifest", err)
 	}
 	if err := os.Rename(tmp, dst); err != nil {
-		return fmt.Errorf("%w: rename runtime manifest", errLocalDiskIO)
+		return wrapLocalLLMDiskIO("rename runtime manifest", err)
 	}
 	cleanup = false
 	return nil
@@ -1709,12 +1719,12 @@ func copyRuntimeLibrary(ctx context.Context, src, dst string, remainingBudget in
 	}
 	out, err := os.CreateTemp(dstDir, ".extract-*")
 	if err != nil {
-		return 0, fmt.Errorf("%w: create runtime library temp", errLocalDiskIO)
+		return 0, wrapLocalLLMDiskIO("create runtime library temp", err)
 	}
 	defer func() { _ = os.Remove(out.Name()) }() // no-op once renamed
 	if err := out.Chmod(0o700); err != nil {
 		_ = out.Close()
-		return 0, fmt.Errorf("%w: chmod runtime library temp", errLocalDiskIO)
+		return 0, wrapLocalLLMDiskIO("chmod runtime library temp", err)
 	}
 	n, err := copyWithContext(ctx, out, io.LimitReader(in, remainingBudget+1))
 	if err != nil {
@@ -1727,10 +1737,10 @@ func copyRuntimeLibrary(ctx context.Context, src, dst string, remainingBudget in
 	}
 	if err := out.Sync(); err != nil {
 		_ = out.Close()
-		return 0, fmt.Errorf("%w: sync runtime library temp", errLocalDiskIO)
+		return 0, wrapLocalLLMDiskIO("sync runtime library temp", err)
 	}
 	if err := out.Close(); err != nil {
-		return 0, fmt.Errorf("%w: close runtime library temp", errLocalDiskIO)
+		return 0, wrapLocalLLMDiskIO("close runtime library temp", err)
 	}
 	if err := ensureNonSymlinkDir(dstDir); err != nil {
 		return 0, err
@@ -1739,7 +1749,7 @@ func copyRuntimeLibrary(ctx context.Context, src, dst string, remainingBudget in
 		return 0, err
 	}
 	if err := os.Rename(out.Name(), dst); err != nil {
-		return 0, fmt.Errorf("%w: rename runtime library", errLocalDiskIO)
+		return 0, wrapLocalLLMDiskIO("rename runtime library", err)
 	}
 	return n, nil
 }
@@ -1759,7 +1769,7 @@ func copyWithContext(ctx context.Context, dst io.Writer, src io.Reader) (int64, 
 			wn, werr := dst.Write(buf[:n])
 			total += int64(wn)
 			if werr != nil {
-				return total, fmt.Errorf("%w: write extract temp", errLocalDiskIO)
+				return total, wrapLocalLLMDiskIO("write extract temp", werr)
 			}
 			if wn != n {
 				return total, fmt.Errorf("%w: short write extract temp", errLocalDiskIO)
@@ -1797,14 +1807,14 @@ func extractLlamaRuntimeArchiveCtxWithProbe(ctx context.Context, archivePath, ki
 		return err
 	}
 	if err := os.MkdirAll(parentDir, 0o700); err != nil {
-		return fmt.Errorf("%w: mkdir bin parent", errLocalDiskIO)
+		return wrapLocalLLMDiskIO("mkdir bin parent", err)
 	}
 	if err := ensureNonSymlinkDir(parentDir); err != nil {
 		return err
 	}
 	stageDir, err := os.MkdirTemp(parentDir, ".bin-stage-*")
 	if err != nil {
-		return fmt.Errorf("%w: create runtime staging dir", errLocalDiskIO)
+		return wrapLocalLLMDiskIO("create runtime staging dir", err)
 	}
 	cleanupStage := true
 	defer func() {
@@ -1813,7 +1823,7 @@ func extractLlamaRuntimeArchiveCtxWithProbe(ctx context.Context, archivePath, ki
 		}
 	}()
 	if err := os.Chmod(stageDir, 0o700); err != nil {
-		return fmt.Errorf("%w: chmod runtime staging dir", errLocalDiskIO)
+		return wrapLocalLLMDiskIO("chmod runtime staging dir", err)
 	}
 
 	var totalBytes int64
@@ -1868,7 +1878,7 @@ func extractLlamaRuntimeArchiveCtxWithProbe(ctx context.Context, archivePath, ki
 		}
 		out, err := os.CreateTemp(stageDir, ".extract-*")
 		if err != nil {
-			return fmt.Errorf("%w: create extract temp", errLocalDiskIO)
+			return wrapLocalLLMDiskIO("create extract temp", err)
 		}
 		tmpPath := out.Name()
 		cleanup := true
@@ -1879,7 +1889,7 @@ func extractLlamaRuntimeArchiveCtxWithProbe(ctx context.Context, archivePath, ki
 		}()
 		if err := out.Chmod(perm); err != nil {
 			_ = out.Close()
-			return fmt.Errorf("%w: chmod extract temp", errLocalDiskIO)
+			return wrapLocalLLMDiskIO("chmod extract temp", err)
 		}
 		lr := io.LimitReader(r, maxBytes-totalBytes+1)
 		h := sha256.New()
@@ -1895,10 +1905,10 @@ func extractLlamaRuntimeArchiveCtxWithProbe(ctx context.Context, archivePath, ki
 		}
 		if err := out.Sync(); err != nil {
 			_ = out.Close()
-			return fmt.Errorf("%w: sync extract temp", errLocalDiskIO)
+			return wrapLocalLLMDiskIO("sync extract temp", err)
 		}
 		if err := out.Close(); err != nil {
-			return fmt.Errorf("%w: close extract temp", errLocalDiskIO)
+			return wrapLocalLLMDiskIO("close extract temp", err)
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1910,7 +1920,7 @@ func extractLlamaRuntimeArchiveCtxWithProbe(ctx context.Context, archivePath, ki
 			return err
 		}
 		if err := os.Rename(tmpPath, dst); err != nil {
-			return fmt.Errorf("%w: rename extracted file", errLocalDiskIO)
+			return wrapLocalLLMDiskIO("rename extracted file", err)
 		}
 		cleanup = false
 		fileHashes[name] = hex.EncodeToString(h.Sum(nil))
@@ -2088,11 +2098,11 @@ func extractLlamaRuntimeArchiveCtxWithProbe(ctx context.Context, archivePath, ki
 		}
 		oldDir := filepath.Join(parentDir, ".bin-old-"+suffix)
 		if err := os.Rename(destBinDir, oldDir); err != nil {
-			return fmt.Errorf("%w: backup existing runtime bin dir", errLocalDiskIO)
+			return wrapLocalLLMDiskIO("backup existing runtime bin dir", err)
 		}
 		if err := os.Rename(stageDir, destBinDir); err != nil {
 			_ = os.Rename(oldDir, destBinDir)
-			return fmt.Errorf("%w: swap staged runtime bin dir", errLocalDiskIO)
+			return wrapLocalLLMDiskIO("swap staged runtime bin dir", err)
 		}
 		cleanupStage = false
 		_ = os.RemoveAll(oldDir)
@@ -2102,7 +2112,7 @@ func extractLlamaRuntimeArchiveCtxWithProbe(ctx context.Context, archivePath, ki
 	}
 
 	if err := os.Rename(stageDir, destBinDir); err != nil {
-		return fmt.Errorf("%w: commit staged runtime bin dir", errLocalDiskIO)
+		return wrapLocalLLMDiskIO("commit staged runtime bin dir", err)
 	}
 	cleanupStage = false
 	return nil

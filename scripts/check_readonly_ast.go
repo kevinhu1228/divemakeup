@@ -76,6 +76,8 @@ var allowedNativeSymbols = map[string]struct{}{
 	"CGBitmapContextCreate":                  {},
 	"CGContextDrawImage":                     {},
 	"CGContextRelease":                       {},
+	"CGEventCreate":                          {},
+	"CGEventGetLocation":                     {},
 	"CFRelease":                              {},
 	"CFRetain":                               {},
 	"CFArrayGetCount":                        {},

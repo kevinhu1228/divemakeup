@@ -226,6 +226,7 @@ type SettingsState struct {
 	OnTestMicrophone       func()
 	OnResetMacOSTCC        func(target string)
 	HandsFree              *ui.Signal[bool]
+	VoiceAckCue            *ui.Signal[bool]
 	LauncherConnected      *ui.Signal[bool]
 	ExecMode               *ui.Signal[bool]
 	ExecStartupMode        *ui.Signal[config.ExecutionStartupMode]
@@ -246,6 +247,7 @@ type SettingsState struct {
 	OnOpenFolder           func(dir string)
 	ConsentedAIProviders   *ui.Signal[*[]string]
 	AIConsentRevokeMsg     *ui.Signal[string]
+	DataClear              *DataClearCardState
 	MaxSessionMin          *ui.Signal[string]
 	SoftCostUSD            *ui.Signal[string]
 	HardCostUSD            *ui.Signal[string]
@@ -293,6 +295,8 @@ type SettingsState struct {
 	OnBuildSupportReport              func() (string, error)
 	OnExportSupportReport             func() (string, string, error)
 	OnRevokeAIConsents                func() (int, error)
+	OnClearDataScope                  func(ctx context.Context, scope string, userConfirmed bool) (int64, error)
+	OnPruneCompletedCheckpoints       func(ctx context.Context) error
 	OnOpenURL                         func(url string)
 	OnClose                           func()
 	OnContext                         func(ctx *ui.Context)
@@ -499,6 +503,7 @@ func NewSettingsState(langSig *ui.Signal[Language], initialCfg config.Config, ke
 		MicTestTone:                   ui.NewSignal(""),
 		ShowMacOSTCCReset:             runtime.GOOS == "darwin",
 		HandsFree:                     ui.NewSignal(cfg.Audio.HandsFreeEnabled),
+		VoiceAckCue:                   ui.NewSignal(cfg.UI.VoiceAckCue),
 		LauncherConnected:             ui.NewSignal(false),
 		ExecMode:                      ui.NewSignal(false),
 		ExecStartupMode:               ui.NewSignal(execStartupMode),
@@ -516,6 +521,7 @@ func NewSettingsState(langSig *ui.Signal[Language], initialCfg config.Config, ke
 		UserInstructionsError:         ui.NewSignal(false),
 		ConsentedAIProviders:          newStringSliceSignal(cfg.Privacy.ConsentedAIProviders),
 		AIConsentRevokeMsg:            ui.NewSignal(""),
+		DataClear:                     NewDataClearCardState(),
 		MaxSessionMin:                 ui.NewSignal(strconv.Itoa(cfg.Budget.MaxSessionMinutes)),
 		SoftCostUSD:                   ui.NewSignal(fmt.Sprintf("%.2f", cfg.Budget.SoftCostWarningUSD)),
 		HardCostUSD:                   ui.NewSignal(fmt.Sprintf("%.2f", cfg.Budget.HardCostLimitUSD)),
@@ -592,7 +598,31 @@ func (st *SettingsState) ClearDraft() {
 	if st.Saving != nil && st.Saving.Peek() {
 		st.Saving.Set(false)
 	}
+	if st.DataClear != nil {
+		st.DataClear.ResetConfirmation()
+	}
 	st.invalidateAllProbes()
+}
+
+// SetTab switches the active Settings tab, exits any active voice shortcut test probe,
+// and disarms any pending inline privacy cleanup confirmation.
+func (st *SettingsState) SetTab(tab SettingsTab) {
+	if st == nil {
+		return
+	}
+	if st.V041 != nil && st.ActiveTab != nil && st.ActiveTab.Get() != tab {
+		lang := LangEN
+		if st.Lang != nil {
+			lang = st.Lang.Get()
+		}
+		st.V041.CancelShortcutTest(lang)
+	}
+	if st.DataClear != nil {
+		st.DataClear.ResetConfirmation()
+	}
+	if st.ActiveTab != nil {
+		st.ActiveTab.Set(tab)
+	}
 }
 
 func (st *SettingsState) replaceProbeContext(slot string) (context.Context, context.CancelFunc) {
@@ -794,6 +824,9 @@ func (st *SettingsState) SyncFromConfig(cfg config.Config, keyConfigured bool) {
 }
 
 func (st *SettingsState) syncFromConfigCore(cfg config.Config, keyConfigured bool, preserveDrafts bool) {
+	if st.DataClear != nil {
+		st.DataClear.ResetConfirmation()
+	}
 	clean := cfg.Clone()
 	st.baseCfg = clean
 	st.displaysEdited = false
@@ -980,6 +1013,9 @@ func (st *SettingsState) syncFromConfigCore(cfg config.Config, keyConfigured boo
 	}
 	// HandsFree switch is wired to unified MicArbiter + SleepWake + EchoGate continuous capture (v0.5.1).
 	st.HandsFree.Set(clean.Audio.HandsFreeEnabled)
+	if st.VoiceAckCue != nil {
+		st.VoiceAckCue.Set(clean.UI.VoiceAckCue)
+	}
 	if st.ExecStartupMode != nil {
 		st.ExecStartupMode.Set(clean.Execution.EffectiveStartupMode())
 	}
@@ -1646,6 +1682,9 @@ func (st *SettingsState) BuildConfig() (config.Config, error) {
 		cfg.UI.Theme = string(NormalizeThemeMode(string(st.Theme.Get())))
 	}
 	cfg.UI.ReduceMotion = st.ReduceMotion.Get()
+	if st.VoiceAckCue != nil {
+		cfg.UI.VoiceAckCue = st.VoiceAckCue.Get()
+	}
 	if st.ActionFeedbackMotion != nil {
 		cfg.UI.ActionFeedbackMotion = st.ActionFeedbackMotion.Get()
 	}
@@ -2226,9 +2265,7 @@ func RenderSettings(state *SettingsState) {
 						rowStyle = s.Of(ccNavItemBase, s.Background(s.Transparent), s.Hover(s.Background(tokSurfaceHover)))
 					}
 					ui.Row().Style(rowStyle).Label(it.Label).OnClick(func() {
-						if state.ActiveTab != nil {
-							state.ActiveTab.Set(it.Tab)
-						}
+						state.SetTab(it.Tab)
 					}).Children(func() {
 						ui.Box().Style(
 							s.Width(26), s.Height(26), s.Radius(7), s.NoShrink(true),
@@ -2376,11 +2413,11 @@ func RenderSettings(state *SettingsState) {
 								case TabScreenPerms:
 									renderScreenPermsTab(ctx, state, lang, c)
 									renderGlacierDivider()
-									renderPrivacyBudgetTab(state, c, openURL)
+									renderPrivacyBudgetTab(ctx, state, c, openURL)
 								case TabVoice:
 									renderVoiceTab(state, c)
 								case TabPrivacyBudget:
-									renderPrivacyBudgetTab(state, c, openURL)
+									renderPrivacyBudgetTab(ctx, state, c, openURL)
 								case TabPracticeReplay:
 									renderPracticeReplayTab(state, lang, c)
 								case TabAbout:
@@ -2533,6 +2570,9 @@ func RenderSettings(state *SettingsState) {
 									}
 								}
 								if saveErr != nil {
+									if state.V041 != nil && isHotkeyRelatedError(saveErr) {
+										state.V041.MarkShortcutConflict(saveErr.Error(), state.Lang.Get())
+									}
 									state.setFeedback(localizedSettingsError(state.Lang.Get(), saveErr), true)
 									return
 								}
@@ -2952,6 +2992,17 @@ func renderAIVoiceConsolidatedTab(ctx *ui.Context, state *SettingsState, lang La
 					ui.Switch(state.MicEnabled, "").Label(v090Label(lang, "cc_voice_simple_title"))
 				}
 			})
+			if state.VoiceAckCue != nil {
+				renderGlacierDivider()
+				ackTitle := v092Label(lang, "voice_ack_cue_title")
+				ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+						ui.Text(ackTitle).Style(styleBodyLabel)
+						ui.Text(v092Label(lang, "voice_ack_cue_desc")).Style(styleMutedCaption)
+					})
+					ui.Switch(state.VoiceAckCue, "").Label(ackTitle)
+				})
+			}
 		})
 
 		// 3. Collapsible Advanced AI & Voice Settings Disclosure
@@ -3962,7 +4013,7 @@ func renderExecutionSafetyCard(state *SettingsState) {
 	})
 }
 
-func renderPrivacyBudgetTab(state *SettingsState, c Copy, openURL func(string)) {
+func renderPrivacyBudgetTab(ctx *ui.Context, state *SettingsState, c Copy, openURL func(string)) {
 	lang := state.Lang.Get()
 	ui.Text(c.SettingsPrivacySec).Style(stylePageTitle)
 
@@ -4103,6 +4154,9 @@ func renderPrivacyBudgetTab(state *SettingsState, c Copy, openURL func(string)) 
 			}
 		})
 	})
+
+	// Local Data & Privacy Cleanup Card (inline two-step confirmation; connects BrokerReadClient.ClearDataScope)
+	renderDataClearPrivacyCard(ctx, state)
 }
 
 func renderPracticeReplayTab(state *SettingsState, lang Language, c Copy) {

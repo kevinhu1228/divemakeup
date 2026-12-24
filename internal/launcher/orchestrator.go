@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -10,17 +11,20 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/web-casa/divemakeup/internal/buildflags"
 	"github.com/web-casa/divemakeup/internal/config"
@@ -31,13 +35,14 @@ import (
 )
 
 // Version is stamped at release build time via -ldflags "-X github.com/web-casa/divemakeup/internal/launcher.Version=...".
-var Version = "0.9.1"
+var Version = "0.9.2"
 
 const (
 	defaultControlHeartbeat = 5 * time.Second
 	brokerDialTimeout       = 8 * time.Second
 	execReadyTimeout        = 10 * time.Second
-	gracefulExitTimeout     = 4 * time.Second
+	gracefulExitTimeout     = 5 * time.Second
+	defaultChildStopGrace   = 5 * time.Second
 	supervisorExitTimeout   = 6 * time.Second
 )
 
@@ -259,6 +264,9 @@ func (mp *managedProc) stopBounded(grace time.Duration) {
 	if mp == nil || mp.cmd == nil || mp.cmd.Process == nil {
 		return
 	}
+	if grace <= 0 {
+		grace = defaultChildStopGrace
+	}
 	if exited, _ := mp.waitTimeout(25 * time.Millisecond); exited {
 		return
 	}
@@ -302,43 +310,45 @@ type Orchestrator struct {
 	// Lock ordering: opMu -> tierMu -> mu (never hold mu while acquiring tierMu or doing IPC).
 	tierMu sync.Mutex
 
-	mu              sync.Mutex
-	closed          bool
-	closeCompleted  bool
-	mode            string // "tutor" | "starting" | "controlled_exec" | "stopping" | "failed"
-	approvalTier    string
-	pendingTier     string
-	autoStarting    bool
-	autoStartCancel context.CancelFunc
-	autoStartWG     sync.WaitGroup
-	transitionGen   uint64
-	configPath      string
-	activeSession   string
-	uiProc          *managedProc
-	uiPID           int
-	brokerProc      *managedProc
-	brokerClient    *ipc.Client
-	brokerHBCancel  context.CancelFunc
-	approvalProc    *managedProc
-	supervisorProc  *managedProc
-	mcpProcs        map[*managedProc]struct{}
-	activeExecJob   *activeExecJob
-	lastExecTask    execTaskSnapshot
-	lastErr         string
-	lastErrCode     string
-	tccResetRunner  func(ctx context.Context, args []string) error
+	mu                       sync.Mutex
+	closed                   bool
+	closeCompleted           bool
+	mode                     string // "tutor" | "starting" | "controlled_exec" | "stopping" | "failed"
+	approvalTier             string
+	pendingTier              string
+	autoStarting             bool
+	autoStartCancel          context.CancelFunc
+	autoStartWG              sync.WaitGroup
+	transitionGen            uint64
+	configPath               string
+	activeSession            string
+	uiProc                   *managedProc
+	uiPID                    int
+	brokerProc               *managedProc
+	brokerClient             *ipc.Client
+	brokerHBCancel           context.CancelFunc
+	approvalProc             *managedProc
+	supervisorProc           *managedProc
+	mcpProcs                 map[*managedProc]struct{}
+	activeExecJob            *activeExecJob
+	lastExecTask             execTaskSnapshot
+	lastErr                  string
+	lastErrCode              string
+	tccResetRunner           func(ctx context.Context, args []string) error
+	durableUnfinishedTasksFn func(ctx context.Context) ([]string, error)
 }
 
 type activeExecJob struct {
-	jobID      string
-	ownerID    string
-	gen        uint64
-	mp         *managedProc
-	cancelCh   chan struct{}
-	cancelOnce sync.Once
-	cancelFlag atomic.Bool
-	done       chan struct{}
-	doneOnce   sync.Once
+	jobID              string
+	ownerID            string
+	sourceResumeTaskID string
+	gen                uint64
+	mp                 *managedProc
+	cancelCh           chan struct{}
+	cancelOnce         sync.Once
+	cancelFlag         atomic.Bool
+	done               chan struct{}
+	doneOnce           sync.Once
 }
 
 func (j *activeExecJob) markCancelled() {
@@ -355,11 +365,14 @@ type execTaskSnapshot struct {
 	jobID            string
 	ownerID          string
 	state            string
+	stage            string
 	stepCount        int
 	maxSteps         int
 	summary          string
 	clarifyQuestion  string
 	detail           string
+	canResume        bool
+	resumableTaskID  string
 	costNanoUSD      int64
 	costTokens       int64
 	costPricedReqs   int64
@@ -372,11 +385,14 @@ func (s execTaskSnapshot) toPayload() *ipc.ExecTaskStatusPayload {
 		TaskID:           s.taskID,
 		JobID:            s.jobID,
 		State:            s.state,
+		Stage:            s.stage,
 		StepCount:        s.stepCount,
 		MaxSteps:         s.maxSteps,
 		Summary:          s.summary,
 		ClarifyQuestion:  s.clarifyQuestion,
 		Detail:           s.detail,
+		CanResume:        s.canResume,
+		ResumableTaskID:  s.resumableTaskID,
 		CostNanoUSD:      s.costNanoUSD,
 		CostTokens:       s.costTokens,
 		CostPricedReqs:   s.costPricedReqs,
@@ -531,6 +547,9 @@ func New(cfg Config) (*Orchestrator, error) {
 		Handler:       o.handleControlIPC,
 		OnDisconnect: func(vp ipc.VerifiedPrincipal) {
 			o.controlAuth.RevokePrincipal(vp.PrincipalID)
+			if vp.Role == domain.RoleUI {
+				o.handleControlUIDisconnect(vp.PrincipalID)
+			}
 		},
 	})
 	if err != nil {
@@ -1012,14 +1031,14 @@ func (o *Orchestrator) enableExecutionLocked(ctx context.Context, tier string) (
 			_ = localBC.Close()
 		}
 		if brokerMP != nil {
-			brokerMP.stopBounded(2 * time.Second)
+			brokerMP.stopBounded(defaultChildStopGrace)
 		}
 		if localAppMP != nil {
-			localAppMP.stopBounded(2 * time.Second)
+			localAppMP.stopBounded(defaultChildStopGrace)
 		}
 		if localSupMP != nil {
 			if exited, _ := localSupMP.waitTimeout(2 * time.Second); !exited {
-				localSupMP.stopBounded(1 * time.Second)
+				localSupMP.stopBounded(defaultChildStopGrace)
 			}
 		}
 		_ = os.RemoveAll(filepath.Join(o.runtimeDir, "t"))
@@ -1418,6 +1437,9 @@ func (o *Orchestrator) disableExecutionLocked(ctx context.Context, expectedGen u
 		jobMP = activeJob.mp
 		if o.lastExecTask.jobID == activeJob.jobID {
 			o.lastExecTask.state = "cancelled"
+			o.lastExecTask.stage = ""
+			o.lastExecTask.canResume = false
+			o.lastExecTask.resumableTaskID = ""
 			o.lastExecTask.summary = "Task cancelled"
 			o.lastExecTask.detail = sanitizeLauncherText(reason, 240)
 			o.lastExecTask.updatedAtUnixMs = time.Now().UTC().UnixMilli()
@@ -1449,10 +1471,10 @@ func (o *Orchestrator) disableExecutionLocked(ctx context.Context, expectedGen u
 
 	// 1. Stop any active runtime exec task and MCP sessions before draining broker.
 	if jobMP != nil {
-		jobMP.stopBounded(2 * time.Second)
+		jobMP.stopBounded(defaultChildStopGrace)
 	}
 	if activeJob != nil {
-		timer := time.NewTimer(2500 * time.Millisecond)
+		timer := time.NewTimer(defaultChildStopGrace + 2*time.Second)
 		select {
 		case <-activeJob.done:
 		case <-timer.C:
@@ -1460,7 +1482,7 @@ func (o *Orchestrator) disableExecutionLocked(ctx context.Context, expectedGen u
 		timer.Stop()
 	}
 	for _, mp := range mcps {
-		mp.stopBounded(2 * time.Second)
+		mp.stopBounded(defaultChildStopGrace)
 	}
 
 	// 2. Ask broker to latch draining, release InputLedger, and confirm Cleaned=true via authenticated IPC.
@@ -1807,29 +1829,57 @@ func (o *Orchestrator) handleControlIPC(ctx context.Context, vp ipc.VerifiedPrin
 			if buildflags.DisableControlledExecution {
 				return nil, errors.New("launcher: controlled execution is disabled on this build")
 			}
-			var uri string
-			switch req.Target {
-			case "accessibility":
-				uri = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-			case "input_monitoring":
-				uri = "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
-			default:
-				return nil, fmt.Errorf("launcher: unsupported OS execution settings target %q", req.Target)
+			uri, err := resolveOSExecutionSettingsURI(runtime.GOOS, req.Target)
+			if err != nil {
+				return nil, err
 			}
-			if runtime.GOOS != "darwin" {
+			switch runtime.GOOS {
+			case "darwin":
+				rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				defer cancel()
+				if err := exec.CommandContext(rctx, "/usr/bin/open", uri).Run(); err != nil {
+					return nil, fmt.Errorf("launcher: open OS execution settings failed: %w", err)
+				}
 				return ipc.UserIntentResponse{
 					Mode:   o.currentMode(),
-					Detail: "open_os_execution_settings is only available on macOS",
+					Detail: "opened OS execution settings",
+				}, nil
+			case "windows":
+				rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				defer cancel()
+				if err := openWindowsSettingsURI(rctx, uri); err != nil {
+					return nil, err
+				}
+				return ipc.UserIntentResponse{
+					Mode:   o.currentMode(),
+					Detail: "opened OS execution settings",
+				}, nil
+			default:
+				return ipc.UserIntentResponse{
+					Mode:   o.currentMode(),
+					Detail: "open_os_execution_settings is only available on macOS and Windows",
 				}, nil
 			}
-			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			if err := exec.CommandContext(rctx, "/usr/bin/open", uri).Run(); err != nil {
-				return nil, fmt.Errorf("launcher: open OS execution settings failed: %w", err)
+
+		case "prune_completed_checkpoints":
+			removed, err := o.pruneCompletedCheckpoints(ctx)
+			if err != nil {
+				return nil, err
+			}
+			o.mu.Lock()
+			mode := o.mode
+			appPID := o.approvalProc.pid()
+			ready := o.brokerClient != nil && mode == "controlled_exec"
+			o.mu.Unlock()
+			detail := "clean (0 checkpoints pruned)"
+			if removed > 0 {
+				detail = fmt.Sprintf("pruned %d checkpoints", removed)
 			}
 			return ipc.UserIntentResponse{
-				Mode:   o.currentMode(),
-				Detail: "opened OS execution settings",
+				Mode:        mode,
+				ApprovalPID: appPID,
+				BrokerReady: ready,
+				Detail:      detail,
 			}, nil
 
 		case "disable_execution":
@@ -1884,6 +1934,9 @@ func (o *Orchestrator) handleControlIPC(ctx context.Context, vp ipc.VerifiedPrin
 
 		case "run_exec_task":
 			return o.handleRunExecTask(vp, req)
+
+		case "resume_exec_task":
+			return o.handleResumeExecTask(vp, req)
 
 		case "exec_task_status":
 			return o.handleExecTaskStatus(vp, req)
@@ -2125,26 +2178,840 @@ func (o *Orchestrator) currentMode() string {
 
 const (
 	maxExecTaskPromptBytes        = 64 * 1024
+	maxResumeBootPromptBytes      = 2048
+	maxResumeFollowupPromptRunes  = 4096
 	maxRuntimeStdinBootstrapBytes = 128 * 1024
-	maxExecTaskStepsLimit         = 25
-	defaultExecTaskSteps          = 8
+	maxExecTaskStepsLimit         = 35
+	defaultExecTaskSteps          = 15
 	maxRuntimeStdoutBytes         = 256 * 1024
+	maxCheckpointBytes            = 256 * 1024
+	maxCheckpointMetaBytes        = 16 * 1024
+	maxRetainedExecCheckpoints    = 5
+	maxExecTaskIDLen              = 52
+	execCheckpointsSubdir         = "exec-checkpoints"
 )
 
+// execCheckpointMeta stores launcher-authoritative sidecar metadata alongside <taskID>.json
+// without mutating the runtime-consumed checkpoint payload.
+type execCheckpointMeta struct {
+	SchemaVersion    int      `json:"schema_version"`
+	TaskID           string   `json:"task_id"`
+	OwnerPrincipalID string   `json:"owner_principal_id"`
+	ShareMode        string   `json:"share_mode"`
+	DisplayIDs       []string `json:"display_ids,omitempty"`
+	BaseStepSeq      int      `json:"base_step_seq"`
+}
+
+// runtimeCheckpointStep mirrors Classic Engine step transcript entries for fail-closed validation.
+type runtimeCheckpointStep struct {
+	Seq        int    `json:"seq"`
+	ActionID   string `json:"action_id"`
+	ActionKind string `json:"action_kind"`
+	Summary    string `json:"summary"`
+	Outcome    string `json:"outcome"`
+	Verified   bool   `json:"verified"`
+}
+
+// runtimeCheckpointMirror mirrors both current classic.CheckpointState fields (task_id/prompt/next_seq/transcript)
+// and schema-v1 aliases (schema_version/original_prompt/step_seq/completed_steps) for fail-closed validation.
+// Raw JSON bytes are preserved verbatim when persisting and passing -classic-resume-checkpoint to dive-runtime.
+type runtimeCheckpointMirror struct {
+	SchemaVersion          int                     `json:"schema_version,omitempty"`
+	TaskID                 string                  `json:"task_id"`
+	Prompt                 string                  `json:"prompt,omitempty"`
+	OriginalPrompt         string                  `json:"original_prompt,omitempty"`
+	NextSeq                int                     `json:"next_seq,omitempty"`
+	StepSeq                int                     `json:"step_seq,omitempty"`
+	Transcript             []runtimeCheckpointStep `json:"transcript,omitempty"`
+	CompletedSteps         []runtimeCheckpointStep `json:"completed_steps,omitempty"`
+	HasAmbiguousPending    *bool                   `json:"has_ambiguous_pending"`
+	SafeToResume           *bool                   `json:"safe_to_resume"`
+	ConsecutiveUnchanged   int                     `json:"consecutive_unchanged,omitempty"`
+	SameActionUnchanged    int                     `json:"same_action_unchanged,omitempty"`
+	LastUnchangedActionKey string                  `json:"last_unchanged_action_key,omitempty"`
+	LastOpenedBrowser      string                  `json:"last_opened_browser,omitempty"`
+}
+
+func (c runtimeCheckpointMirror) effectivePrompt() string {
+	if p := strings.TrimSpace(c.Prompt); p != "" {
+		return p
+	}
+	return strings.TrimSpace(c.OriginalPrompt)
+}
+
+func (c runtimeCheckpointMirror) effectiveNextSeq() int {
+	if c.NextSeq != 0 {
+		return c.NextSeq
+	}
+	return c.StepSeq
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(maxBytes)
+	used := 0
+	for _, r := range s {
+		n := utf8.RuneLen(r)
+		if n < 0 {
+			continue
+		}
+		if used+n > maxBytes {
+			break
+		}
+		b.WriteRune(r)
+		used += n
+	}
+	return b.String()
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i]
+		}
+		count++
+	}
+	return s
+}
+
+func isDiscretePointerClickKind(kind domain.ActionKind) bool {
+	return kind == domain.ActionClick || kind == domain.ActionDoubleClick || kind == domain.ActionRightClick
+}
+
+func clampExecMaxSteps(maxSteps int) int {
+	if maxSteps <= 0 {
+		return defaultExecTaskSteps
+	}
+	if maxSteps > maxExecTaskStepsLimit {
+		return maxExecTaskStepsLimit
+	}
+	return maxSteps
+}
+
+func isSafeExecTaskID(id string) bool {
+	if len(id) == 0 || len(id) > maxExecTaskIDLen {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func validateCheckpointSteps(steps []runtimeCheckpointStep, effectiveSeq int, cp runtimeCheckpointMirror) error {
+	maxSeq := 0
+	for _, st := range steps {
+		if st.Seq <= 0 || st.Seq <= maxSeq {
+			return errors.New("launcher: checkpoint step sequence is invalid")
+		}
+		maxSeq = st.Seq
+		switch st.Outcome {
+		case "verified":
+			if !st.Verified {
+				return errors.New("launcher: checkpoint contains unverified step")
+			}
+		case "submitted":
+			if !st.Verified {
+				return errors.New("launcher: checkpoint contains unconfirmed submitted step")
+			}
+		case "submitted_no_visual_delta":
+			if st.Verified || !isDiscretePointerClickKind(domain.ActionKind(st.ActionKind)) {
+				return errors.New("launcher: checkpoint contains inconsistent no-delta step")
+			}
+		case "submitted_soft_unchanged":
+			if st.Verified || domain.ActionKind(st.ActionKind) != domain.ActionScroll {
+				return errors.New("launcher: checkpoint contains inconsistent soft-unchanged step")
+			}
+		case "rejected", "failed":
+			// Non-ambiguous terminal step outcomes.
+		default:
+			return errors.New("launcher: checkpoint contains unknown or ambiguous step outcome")
+		}
+	}
+	if maxSeq > 0 && effectiveSeq <= maxSeq {
+		return errors.New("launcher: checkpoint next sequence regresses behind completed steps")
+	}
+	if len(steps) > 0 {
+		lastOutcome := steps[len(steps)-1].Outcome
+		if lastOutcome == "submitted_no_visual_delta" || lastOutcome == "submitted_soft_unchanged" {
+			if cp.ConsecutiveUnchanged < 1 || strings.TrimSpace(cp.LastUnchangedActionKey) == "" {
+				return errors.New("launcher: checkpoint trailing no-delta step missing unchanged state")
+			}
+		}
+	}
+	return nil
+}
+
+func validateExecCheckpointJSON(raw json.RawMessage, expectedTaskID string) (runtimeCheckpointMirror, []byte, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return runtimeCheckpointMirror{}, nil, errors.New("launcher: empty checkpoint payload")
+	}
+	if len(trimmed) > maxCheckpointBytes {
+		return runtimeCheckpointMirror{}, nil, errors.New("launcher: checkpoint payload exceeds size limit")
+	}
+	if trimmed[0] != '{' {
+		return runtimeCheckpointMirror{}, nil, errors.New("launcher: checkpoint payload must be a JSON object")
+	}
+	var cp runtimeCheckpointMirror
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	if err := dec.Decode(&cp); err != nil {
+		return runtimeCheckpointMirror{}, nil, errors.New("launcher: invalid checkpoint JSON")
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return runtimeCheckpointMirror{}, nil, errors.New("launcher: checkpoint JSON has trailing data")
+	}
+	if cp.SchemaVersion != 0 && cp.SchemaVersion != 1 {
+		return runtimeCheckpointMirror{}, nil, errors.New("launcher: unsupported checkpoint schema version")
+	}
+	if !isSafeExecTaskID(cp.TaskID) {
+		return runtimeCheckpointMirror{}, nil, errors.New("launcher: invalid checkpoint task id")
+	}
+	if expectedTaskID != "" && cp.TaskID != expectedTaskID {
+		return runtimeCheckpointMirror{}, nil, errors.New("launcher: checkpoint task id mismatch")
+	}
+	if cp.effectivePrompt() == "" {
+		return runtimeCheckpointMirror{}, nil, errors.New("launcher: checkpoint missing original prompt")
+	}
+	if cp.NextSeq < 0 || cp.StepSeq < 0 {
+		return runtimeCheckpointMirror{}, nil, errors.New("launcher: invalid checkpoint step sequence")
+	}
+	effectiveSeq := cp.effectiveNextSeq()
+	if effectiveSeq < 1 {
+		return runtimeCheckpointMirror{}, nil, errors.New("launcher: invalid checkpoint step sequence")
+	}
+	if cp.HasAmbiguousPending == nil || cp.SafeToResume == nil {
+		return runtimeCheckpointMirror{}, nil, errors.New("launcher: checkpoint missing safety flags")
+	}
+	if *cp.HasAmbiguousPending || !*cp.SafeToResume {
+		return runtimeCheckpointMirror{}, nil, errors.New("launcher: checkpoint is not safe to resume")
+	}
+	if cp.ConsecutiveUnchanged < 0 || cp.SameActionUnchanged < 0 {
+		return runtimeCheckpointMirror{}, nil, errors.New("launcher: checkpoint unchanged counters must be non-negative")
+	}
+	if len(cp.Transcript) > 0 {
+		if err := validateCheckpointSteps(cp.Transcript, effectiveSeq, cp); err != nil {
+			return runtimeCheckpointMirror{}, nil, err
+		}
+	}
+	if len(cp.CompletedSteps) > 0 {
+		if err := validateCheckpointSteps(cp.CompletedSteps, effectiveSeq, cp); err != nil {
+			return runtimeCheckpointMirror{}, nil, err
+		}
+	}
+	if strings.TrimSpace(cp.LastOpenedBrowser) != "" {
+		if _, err := domain.ValidateOpenURLBrowserTarget(cp.LastOpenedBrowser, runtime.GOOS); err != nil {
+			return runtimeCheckpointMirror{}, nil, fmt.Errorf("launcher: invalid checkpoint last_opened_browser: %w", err)
+		}
+	}
+	return cp, trimmed, nil
+}
+
+func (o *Orchestrator) execCheckpointsDir() (string, error) {
+	if strings.TrimSpace(o.stateDir) == "" {
+		return "", errors.New("launcher: state directory is not configured")
+	}
+	return filepath.Join(o.stateDir, execCheckpointsSubdir), nil
+}
+
+func (o *Orchestrator) checkpointPathForTask(taskID string) (string, error) {
+	if !isSafeExecTaskID(taskID) {
+		return "", errors.New("launcher: invalid task id for checkpoint")
+	}
+	dir, err := o.execCheckpointsDir()
+	if err != nil {
+		return "", err
+	}
+	p := filepath.Join(dir, taskID+".json")
+	if filepath.Clean(filepath.Dir(p)) != filepath.Clean(dir) || !strings.HasSuffix(p, ".json") || strings.HasSuffix(p, ".meta.json") {
+		return "", errors.New("launcher: invalid checkpoint path")
+	}
+	return p, nil
+}
+
+func (o *Orchestrator) checkpointMetaPathForTask(taskID string) (string, error) {
+	if !isSafeExecTaskID(taskID) {
+		return "", errors.New("launcher: invalid task id for checkpoint metadata")
+	}
+	dir, err := o.execCheckpointsDir()
+	if err != nil {
+		return "", err
+	}
+	p := filepath.Join(dir, taskID+".meta.json")
+	if filepath.Clean(filepath.Dir(p)) != filepath.Clean(dir) || !strings.HasSuffix(p, ".meta.json") {
+		return "", errors.New("launcher: invalid checkpoint metadata path")
+	}
+	return p, nil
+}
+
+func writeFileAtomic0600(dir, pattern, targetPath string, data []byte) error {
+	if fi, lErr := os.Lstat(targetPath); lErr == nil {
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			return errors.New("launcher: checkpoint target must be a regular non-symlink file")
+		}
+	} else if !errors.Is(lErr, os.ErrNotExist) {
+		return fmt.Errorf("launcher: stat checkpoint target: %w", lErr)
+	}
+
+	tmp, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return fmt.Errorf("launcher: create temp checkpoint: %w", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("launcher: chmod temp checkpoint: %w", err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("launcher: write temp checkpoint: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("launcher: sync temp checkpoint: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("launcher: close temp checkpoint: %w", err)
+	}
+	if err := os.Rename(tmpName, targetPath); err != nil {
+		return fmt.Errorf("launcher: publish checkpoint: %w", err)
+	}
+	cleanup = false
+	return nil
+}
+
+func pruneExecCheckpoints(dir string, keepMax int, protectPath string) {
+	if keepMax <= 0 {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	type ckptEntry struct {
+		path    string
+		modTime time.Time
+		protect bool
+	}
+	cleanProtect := filepath.Clean(protectPath)
+	files := make([]ckptEntry, 0, len(entries))
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".json") || strings.HasSuffix(name, ".meta.json") {
+			continue
+		}
+		if e.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		fullPath := filepath.Join(dir, name)
+		fi, err := os.Lstat(fullPath)
+		if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			continue
+		}
+		files = append(files, ckptEntry{
+			path:    fullPath,
+			modTime: fi.ModTime(),
+			protect: protectPath != "" && filepath.Clean(fullPath) == cleanProtect,
+		})
+	}
+	if len(files) <= keepMax {
+		return
+	}
+	slices.SortFunc(files, func(a, b ckptEntry) int {
+		if a.protect != b.protect {
+			if a.protect {
+				return -1
+			}
+			return 1
+		}
+		if !a.modTime.Equal(b.modTime) {
+			if a.modTime.After(b.modTime) {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(b.path, a.path)
+	})
+	for _, f := range files[keepMax:] {
+		_ = os.Remove(f.path)
+		_ = os.Remove(strings.TrimSuffix(f.path, ".json") + ".meta.json")
+	}
+}
+
+func (o *Orchestrator) writeExecCheckpointAtomic(taskID string, raw json.RawMessage, meta execCheckpointMeta) error {
+	cp, validatedRaw, err := validateExecCheckpointJSON(raw, taskID)
+	if err != nil {
+		return err
+	}
+	ownerID := strings.TrimSpace(meta.OwnerPrincipalID)
+	if ownerID == "" {
+		return errors.New("launcher: checkpoint owner_principal_id is required")
+	}
+	shareMode, displayIDs, _, err := normalizeExecTaskParams(meta.ShareMode, meta.DisplayIDs, 0)
+	if err != nil {
+		return err
+	}
+	cleanMeta := execCheckpointMeta{
+		SchemaVersion:    1,
+		TaskID:           taskID,
+		OwnerPrincipalID: ownerID,
+		ShareMode:        shareMode,
+		DisplayIDs:       displayIDs,
+		BaseStepSeq:      cp.effectiveNextSeq() - 1,
+	}
+	metaBytes, err := json.Marshal(cleanMeta)
+	if err != nil {
+		return fmt.Errorf("launcher: encode checkpoint metadata: %w", err)
+	}
+	if len(metaBytes) > maxCheckpointMetaBytes {
+		return errors.New("launcher: checkpoint metadata exceeds size limit")
+	}
+
+	dir, err := o.execCheckpointsDir()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("launcher: create checkpoint dir: %w", err)
+	}
+	dirInfo, err := os.Lstat(dir)
+	if err != nil || dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
+		return errors.New("launcher: checkpoint directory must not be a symlink")
+	}
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(dir, 0o700)
+	}
+	targetPath, err := o.checkpointPathForTask(taskID)
+	if err != nil {
+		return err
+	}
+	metaPath, err := o.checkpointMetaPathForTask(taskID)
+	if err != nil {
+		return err
+	}
+	// Publish sidecar metadata before checkpoint JSON so a checkpoint file never exists without its sidecar.
+	if err := writeFileAtomic0600(dir, ".ckpt-meta-*.tmp", metaPath, metaBytes); err != nil {
+		return err
+	}
+	if err := writeFileAtomic0600(dir, ".ckpt-*.tmp", targetPath, validatedRaw); err != nil {
+		_ = os.Remove(metaPath)
+		return err
+	}
+	pruneExecCheckpoints(dir, maxRetainedExecCheckpoints, targetPath)
+	return nil
+}
+
+func (o *Orchestrator) deleteExecCheckpoint(taskID string) {
+	if !isSafeExecTaskID(taskID) {
+		return
+	}
+	dir, err := o.execCheckpointsDir()
+	if err != nil {
+		return
+	}
+	dirInfo, err := os.Lstat(dir)
+	if err != nil || dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
+		return
+	}
+	if p, err := o.checkpointPathForTask(taskID); err == nil {
+		_ = os.Remove(p)
+	}
+	if mp, err := o.checkpointMetaPathForTask(taskID); err == nil {
+		_ = os.Remove(mp)
+	}
+}
+
+func (o *Orchestrator) loadAndValidateExecCheckpoint(taskID string) (string, runtimeCheckpointMirror, execCheckpointMeta, error) {
+	if !isSafeExecTaskID(taskID) {
+		return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, errors.New("launcher: invalid resume task id")
+	}
+	dir, err := o.execCheckpointsDir()
+	if err != nil {
+		return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, err
+	}
+	dirInfo, err := os.Lstat(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, errors.New("launcher: checkpoint not found")
+		}
+		return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, errors.New("launcher: checkpoint directory unavailable")
+	}
+	if dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
+		return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, errors.New("launcher: checkpoint directory must not be a symlink")
+	}
+	path, err := o.checkpointPathForTask(taskID)
+	if err != nil {
+		return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, err
+	}
+	f, fi, err := openRegularNoFollow(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, errors.New("launcher: checkpoint not found")
+		}
+		if errors.Is(err, errLocalSymlinkBlocked) {
+			return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, errors.New("launcher: checkpoint must not be a symlink")
+		}
+		return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, errors.New("launcher: unable to open checkpoint")
+	}
+	defer func() { _ = f.Close() }()
+	if fi.Size() <= 0 || fi.Size() > maxCheckpointBytes {
+		return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, errors.New("launcher: checkpoint file size is invalid")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxCheckpointBytes+1))
+	if err != nil {
+		return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, errors.New("launcher: unable to read checkpoint")
+	}
+	cp, _, err := validateExecCheckpointJSON(raw, taskID)
+	if err != nil {
+		return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, err
+	}
+
+	metaPath, err := o.checkpointMetaPathForTask(taskID)
+	if err != nil {
+		return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, err
+	}
+	mf, mfi, err := openRegularNoFollow(metaPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, errors.New("launcher: checkpoint metadata not found")
+		}
+		if errors.Is(err, errLocalSymlinkBlocked) {
+			return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, errors.New("launcher: checkpoint metadata must not be a symlink")
+		}
+		return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, errors.New("launcher: unable to open checkpoint metadata")
+	}
+	defer func() { _ = mf.Close() }()
+	if mfi.Size() <= 0 || mfi.Size() > maxCheckpointMetaBytes {
+		return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, errors.New("launcher: checkpoint metadata size is invalid")
+	}
+	metaRaw, err := io.ReadAll(io.LimitReader(mf, maxCheckpointMetaBytes+1))
+	if err != nil {
+		return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, errors.New("launcher: unable to read checkpoint metadata")
+	}
+	trimmedMeta := bytes.TrimSpace(metaRaw)
+	if len(trimmedMeta) == 0 || len(trimmedMeta) > maxCheckpointMetaBytes || trimmedMeta[0] != '{' {
+		return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, errors.New("launcher: invalid checkpoint metadata JSON")
+	}
+	var meta execCheckpointMeta
+	mdec := json.NewDecoder(bytes.NewReader(trimmedMeta))
+	if err := mdec.Decode(&meta); err != nil {
+		return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, errors.New("launcher: invalid checkpoint metadata JSON")
+	}
+	var trailing any
+	if err := mdec.Decode(&trailing); err != io.EOF {
+		return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, errors.New("launcher: checkpoint metadata JSON has trailing data")
+	}
+	if meta.SchemaVersion != 1 || meta.TaskID != taskID {
+		return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, errors.New("launcher: checkpoint metadata mismatch")
+	}
+	meta.OwnerPrincipalID = strings.TrimSpace(meta.OwnerPrincipalID)
+	if meta.OwnerPrincipalID == "" {
+		return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, errors.New("launcher: checkpoint metadata missing owner")
+	}
+	normMode, normIDs, _, err := normalizeExecTaskParams(meta.ShareMode, meta.DisplayIDs, 0)
+	if err != nil {
+		return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, errors.New("launcher: invalid checkpoint metadata share scope")
+	}
+	meta.ShareMode = normMode
+	meta.DisplayIDs = normIDs
+	if meta.BaseStepSeq < 0 || meta.BaseStepSeq != cp.effectiveNextSeq()-1 {
+		return "", runtimeCheckpointMirror{}, execCheckpointMeta{}, errors.New("launcher: checkpoint metadata base_step_seq mismatch")
+	}
+	return path, cp, meta, nil
+}
+
+func (o *Orchestrator) isExecCheckpointResumable(taskID, ownerPrincipalID string) bool {
+	if ownerPrincipalID == "" {
+		return false
+	}
+	_, _, meta, err := o.loadAndValidateExecCheckpoint(taskID)
+	return err == nil && meta.OwnerPrincipalID == ownerPrincipalID
+}
+
+func resolveResumeShareScope(meta execCheckpointMeta, reqShareMode string, reqDisplayIDs []string) (string, []string, error) {
+	origMode, origIDs, _, err := normalizeExecTaskParams(meta.ShareMode, meta.DisplayIDs, 0)
+	if err != nil {
+		return "", nil, err
+	}
+	rawReqMode := strings.ToLower(strings.TrimSpace(reqShareMode))
+	var cleanedReqIDs []string
+	for _, id := range reqDisplayIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			cleanedReqIDs = append(cleanedReqIDs, trimmed)
+		}
+	}
+	if rawReqMode == "" && len(cleanedReqIDs) == 0 {
+		return origMode, slices.Clone(origIDs), nil
+	}
+	effReqMode := rawReqMode
+	if effReqMode == "" {
+		effReqMode = origMode
+	}
+	if len(origIDs) > 0 && len(cleanedReqIDs) == 0 {
+		cleanedReqIDs = slices.Clone(origIDs)
+	}
+	normReqMode, normReqIDs, _, err := normalizeExecTaskParams(effReqMode, cleanedReqIDs, 0)
+	if err != nil {
+		return "", nil, err
+	}
+	if origMode != "follow_active" && normReqMode == "follow_active" {
+		return "", nil, errors.New("launcher: resume cannot widen share_mode beyond original checkpoint authorization")
+	}
+	if len(origIDs) > 0 {
+		allowed := make(map[string]struct{}, len(origIDs))
+		for _, id := range origIDs {
+			allowed[id] = struct{}{}
+		}
+		for _, id := range normReqIDs {
+			if _, ok := allowed[id]; !ok {
+				return "", nil, errors.New("launcher: resume cannot widen display_ids beyond original checkpoint authorization")
+			}
+		}
+	}
+	return normReqMode, normReqIDs, nil
+}
+
+type execTaskLaunchParams struct {
+	taskID               string
+	sourceResumeTaskID   string
+	baseStepSeq          int
+	prompt               string
+	followupPrompt       string
+	resumeCheckpointPath string
+	shareMode            string
+	displayIDs           []string
+	maxSteps             int
+	uiPID                int
+	appPID               int
+	hasPointer           bool
+	pointerX             float64
+	pointerY             float64
+}
+
+func normalizeExecTaskParams(shareMode string, displayIDs []string, maxSteps int) (string, []string, int, error) {
+	sm := strings.ToLower(strings.TrimSpace(shareMode))
+	if sm == "" {
+		sm = "follow_active"
+	}
+	switch sm {
+	case "follow_active", "pinned_display", "explicit_displays":
+	default:
+		return "", nil, 0, fmt.Errorf("launcher: invalid share_mode %q", sm)
+	}
+	var cleanedIDs []string
+	for _, id := range displayIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			cleanedIDs = append(cleanedIDs, trimmed)
+		}
+	}
+	if sm != "follow_active" && len(cleanedIDs) == 0 {
+		return "", nil, 0, errors.New("launcher: display_ids required for pinned_display/explicit_displays")
+	}
+	ms := maxSteps
+	if ms <= 0 {
+		ms = defaultExecTaskSteps
+	}
+	if ms > maxExecTaskStepsLimit {
+		ms = maxExecTaskStepsLimit
+	}
+	return sm, cleanedIDs, ms, nil
+}
+
+func (o *Orchestrator) handleControlUIDisconnect(principalID string) {
+	o.mu.Lock()
+	active := o.activeExecJob
+	shouldCancel := active != nil && active.ownerID == principalID
+	logger := o.logger
+	o.mu.Unlock()
+	if !shouldCancel {
+		return
+	}
+	if logger != nil {
+		logger.Warn("RoleUI control connection disconnected while execution task active; stopping child with bounded grace",
+			"principal_id", principalID, "job_id", active.jobID)
+	}
+	go o.cancelExecJobProcessWithGrace(active, "RoleUI control connection disconnected", defaultChildStopGrace)
+}
+
+const maxPruneTaskListLimit = 200
+
+func (o *Orchestrator) listDurableUnfinishedTaskIDs(ctx context.Context) (map[string]struct{}, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if o.durableUnfinishedTasksFn != nil {
+		ids, err := o.durableUnfinishedTasksFn(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := make(map[string]struct{}, len(ids))
+		for _, id := range ids {
+			if isSafeExecTaskID(id) {
+				out[id] = struct{}{}
+			}
+		}
+		return out, nil
+	}
+	o.mu.Lock()
+	bc := o.brokerClient
+	o.mu.Unlock()
+	if bc == nil {
+		return nil, errors.New("launcher: broker unavailable; cannot verify durable unfinished tasks before pruning checkpoints")
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var resp ipc.TaskListResponse
+	if err := bc.Call(callCtx, ipc.MsgTaskList, ipc.TaskListRequest{Limit: maxPruneTaskListLimit}, &resp); err != nil {
+		return nil, fmt.Errorf("launcher: query durable unfinished tasks: %w", err)
+	}
+	if len(resp.Tasks) >= maxPruneTaskListLimit {
+		return nil, fmt.Errorf("launcher: durable task list reached limit (%d); refusing to prune checkpoints", maxPruneTaskListLimit)
+	}
+	out := make(map[string]struct{})
+	for _, t := range resp.Tasks {
+		switch strings.ToLower(strings.TrimSpace(t.Status)) {
+		case "active", "paused", "queued":
+			if isSafeExecTaskID(t.ID) {
+				out[t.ID] = struct{}{}
+			}
+		}
+	}
+	return out, nil
+}
+
+func (o *Orchestrator) pruneCompletedCheckpoints(ctx context.Context) (int, error) {
+	dir, err := o.execCheckpointsDir()
+	if err != nil {
+		return 0, err
+	}
+	dirInfo, err := os.Lstat(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("launcher: stat checkpoint dir: %w", err)
+	}
+	if dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
+		return 0, errors.New("launcher: checkpoint directory must not be a symlink")
+	}
+	unfinished, err := o.listDurableUnfinishedTaskIDs(ctx)
+	if err != nil {
+		return 0, err
+	}
+
+	// Snapshot protected task IDs (durable unfinished tasks + in-memory active/resumable task).
+	keep := make(map[string]struct{}, len(unfinished)+4)
+	for id := range unfinished {
+		keep[id] = struct{}{}
+	}
+	o.mu.Lock()
+	if o.activeExecJob != nil {
+		if isSafeExecTaskID(o.lastExecTask.taskID) && o.lastExecTask.jobID == o.activeExecJob.jobID {
+			keep[o.lastExecTask.taskID] = struct{}{}
+		}
+		if isSafeExecTaskID(o.activeExecJob.sourceResumeTaskID) {
+			keep[o.activeExecJob.sourceResumeTaskID] = struct{}{}
+		}
+	}
+	if o.lastExecTask.canResume {
+		if isSafeExecTaskID(o.lastExecTask.resumableTaskID) {
+			keep[o.lastExecTask.resumableTaskID] = struct{}{}
+		}
+		if isSafeExecTaskID(o.lastExecTask.taskID) {
+			keep[o.lastExecTask.taskID] = struct{}{}
+		}
+	}
+	o.mu.Unlock()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, fmt.Errorf("launcher: read checkpoint dir: %w", err)
+	}
+	staleTaskIDs := make(map[string]struct{})
+	for _, e := range entries {
+		name := e.Name()
+		var taskID string
+		switch {
+		case strings.HasSuffix(name, ".meta.json"):
+			taskID = strings.TrimSuffix(name, ".meta.json")
+		case strings.HasSuffix(name, ".json"):
+			taskID = strings.TrimSuffix(name, ".json")
+		default:
+			continue
+		}
+		if !isSafeExecTaskID(taskID) {
+			continue
+		}
+		if _, protected := keep[taskID]; protected {
+			continue
+		}
+		staleTaskIDs[taskID] = struct{}{}
+	}
+
+	removed := 0
+	var firstErr error
+	for taskID := range staleTaskIDs {
+		removedAny := false
+		for _, suffix := range []string{".json", ".meta.json"} {
+			fullPath := filepath.Join(dir, taskID+suffix)
+			fi, lErr := os.Lstat(fullPath)
+			if lErr != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+				continue
+			}
+			if rmErr := os.Remove(fullPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("launcher: remove stale checkpoint: %w", rmErr)
+				}
+				continue
+			}
+			removedAny = true
+		}
+		if removedAny {
+			removed++
+		}
+	}
+	return removed, firstErr
+}
+
 func (o *Orchestrator) cancelExecJobProcess(job *activeExecJob, reason string) {
+	o.cancelExecJobProcessWithGrace(job, reason, defaultChildStopGrace)
+}
+
+func (o *Orchestrator) cancelExecJobProcessWithGrace(job *activeExecJob, reason string, grace time.Duration) {
 	o.mu.Lock()
 	job.markCancelled()
 	mp := job.mp
 	if o.lastExecTask.jobID == job.jobID &&
 		(o.lastExecTask.state == "running" || o.lastExecTask.state == "awaiting_approval") {
 		o.lastExecTask.state = "cancelled"
+		o.lastExecTask.stage = ""
+		o.lastExecTask.canResume = false
+		o.lastExecTask.resumableTaskID = ""
 		o.lastExecTask.summary = "Cancelling task"
 		o.lastExecTask.detail = sanitizeLauncherText(reason, 240)
 		o.lastExecTask.updatedAtUnixMs = time.Now().UTC().UnixMilli()
 	}
 	o.mu.Unlock()
 	if mp != nil {
-		mp.stopBounded(2 * time.Second)
+		mp.stopBounded(grace)
 	}
 }
 
@@ -2159,30 +3026,20 @@ func (o *Orchestrator) handleRunExecTask(vp ipc.VerifiedPrincipal, req ipc.UserI
 	if len(prompt) > maxExecTaskPromptBytes {
 		return ipc.UserIntentResponse{}, fmt.Errorf("launcher: execution task prompt exceeds %d bytes", maxExecTaskPromptBytes)
 	}
-	shareMode := strings.ToLower(strings.TrimSpace(req.ShareMode))
-	if shareMode == "" {
-		shareMode = "follow_active"
+	shareMode, displayIDs, maxSteps, err := normalizeExecTaskParams(req.ShareMode, req.DisplayIDs, req.MaxSteps)
+	if err != nil {
+		return ipc.UserIntentResponse{}, err
 	}
-	switch shareMode {
-	case "follow_active", "pinned_display", "explicit_displays":
-	default:
-		return ipc.UserIntentResponse{}, fmt.Errorf("launcher: invalid share_mode %q", shareMode)
-	}
-	var displayIDs []string
-	for _, id := range req.DisplayIDs {
-		if trimmed := strings.TrimSpace(id); trimmed != "" {
-			displayIDs = append(displayIDs, trimmed)
-		}
-	}
-	if shareMode != "follow_active" && len(displayIDs) == 0 {
-		return ipc.UserIntentResponse{}, errors.New("launcher: display_ids required for pinned_display/explicit_displays")
-	}
-	maxSteps := req.MaxSteps
-	if maxSteps <= 0 {
-		maxSteps = defaultExecTaskSteps
-	}
-	if maxSteps > maxExecTaskStepsLimit {
-		maxSteps = maxExecTaskStepsLimit
+	var (
+		hasPointer bool
+		pointerX   float64
+		pointerY   float64
+	)
+	if req.HasPointer && !math.IsNaN(req.PointerX) && !math.IsInf(req.PointerX, 0) &&
+		!math.IsNaN(req.PointerY) && !math.IsInf(req.PointerY, 0) {
+		hasPointer = true
+		pointerX = req.PointerX
+		pointerY = req.PointerY
 	}
 
 	suffix, err := randHex12()
@@ -2221,6 +3078,7 @@ func (o *Orchestrator) handleRunExecTask(vp ipc.VerifiedPrincipal, req ipc.UserI
 		jobID:           jobID,
 		ownerID:         vp.PrincipalID,
 		state:           "running",
+		stage:           "planning",
 		stepCount:       0,
 		maxSteps:        maxSteps,
 		summary:         "Starting task",
@@ -2229,7 +3087,152 @@ func (o *Orchestrator) handleRunExecTask(vp ipc.VerifiedPrincipal, req ipc.UserI
 	snap := o.lastExecTask.toPayload()
 	o.mu.Unlock()
 
-	go o.runExecTaskAsync(job, taskID, prompt, shareMode, displayIDs, maxSteps, uiPID, appPID)
+	go o.runExecTaskAsync(job, execTaskLaunchParams{
+		taskID:     taskID,
+		prompt:     prompt,
+		shareMode:  shareMode,
+		displayIDs: displayIDs,
+		maxSteps:   maxSteps,
+		uiPID:      uiPID,
+		appPID:     appPID,
+		hasPointer: hasPointer,
+		pointerX:   pointerX,
+		pointerY:   pointerY,
+	})
+
+	return ipc.UserIntentResponse{
+		Mode:        "controlled_exec",
+		ApprovalPID: appPID,
+		BrokerReady: true,
+		ExecTask:    snap,
+	}, nil
+}
+
+func (o *Orchestrator) handleResumeExecTask(vp ipc.VerifiedPrincipal, req ipc.UserIntentRequest) (ipc.UserIntentResponse, error) {
+	if buildflags.DisableControlledExecution {
+		return ipc.UserIntentResponse{}, errors.New("launcher: controlled execution is disabled on this build")
+	}
+	resumeTaskID := strings.TrimSpace(req.ResumeTaskID)
+	if !isSafeExecTaskID(resumeTaskID) {
+		return ipc.UserIntentResponse{}, errors.New("launcher: invalid resume task id")
+	}
+	followupPrompt := strings.TrimSpace(req.Prompt)
+	if len(followupPrompt) > maxExecTaskPromptBytes {
+		return ipc.UserIntentResponse{}, fmt.Errorf("launcher: execution task prompt exceeds %d bytes", maxExecTaskPromptBytes)
+	}
+	maxSteps := clampExecMaxSteps(req.MaxSteps)
+
+	// Quick pre-check before touching checkpoint file on disk.
+	o.mu.Lock()
+	if o.closed {
+		o.mu.Unlock()
+		return ipc.UserIntentResponse{}, errors.New("launcher: orchestrator closed")
+	}
+	if o.mode != "controlled_exec" || o.brokerClient == nil {
+		o.mu.Unlock()
+		return ipc.UserIntentResponse{}, errors.New("launcher: controlled_exec mode must be active before resuming execution tasks")
+	}
+	if o.activeExecJob != nil {
+		o.mu.Unlock()
+		return ipc.UserIntentResponse{}, errors.New("launcher: another execution task is already running")
+	}
+	if o.lastExecTask.taskID == resumeTaskID && o.lastExecTask.ownerID != "" && o.lastExecTask.ownerID != vp.PrincipalID {
+		o.mu.Unlock()
+		return ipc.UserIntentResponse{}, ipc.ErrForbiddenRole
+	}
+	o.mu.Unlock()
+
+	cpPath, cp, meta, err := o.loadAndValidateExecCheckpoint(resumeTaskID)
+	if err != nil {
+		return ipc.UserIntentResponse{}, err
+	}
+	// Authoritative principal check strictly from sidecar metadata (survives lastExecTask overwrites and restarts).
+	if meta.OwnerPrincipalID != vp.PrincipalID {
+		return ipc.UserIntentResponse{}, ipc.ErrForbiddenRole
+	}
+
+	shareMode, displayIDs, err := resolveResumeShareScope(meta, req.ShareMode, req.DisplayIDs)
+	if err != nil {
+		return ipc.UserIntentResponse{}, err
+	}
+
+	// Keep bootstrap prompt concise (<= 2048 UTF-8 bytes) and send bounded followup separately (<= 4096 runes)
+	// so large follow-up prompts are never duplicated past the 128 KiB stdin bootstrap cap.
+	bootBasePrompt := truncateUTF8Bytes(cp.effectivePrompt(), maxResumeBootPromptBytes)
+	boundedFollowup := truncateRunes(followupPrompt, maxResumeFollowupPromptRunes)
+
+	var jobID, runTaskID string
+	for i := 0; i < 4; i++ {
+		suffix, err := randHex12()
+		if err != nil {
+			return ipc.UserIntentResponse{}, fmt.Errorf("launcher: generate task ID: %w", err)
+		}
+		jobID = "job-" + suffix[:12]
+		runTaskID = "task-" + suffix[12:]
+		if runTaskID != resumeTaskID {
+			break
+		}
+	}
+	if runTaskID == "" || runTaskID == resumeTaskID || !isSafeExecTaskID(runTaskID) {
+		return ipc.UserIntentResponse{}, errors.New("launcher: failed to allocate unique resume task ID")
+	}
+	nowMs := time.Now().UTC().UnixMilli()
+
+	o.mu.Lock()
+	if o.closed {
+		o.mu.Unlock()
+		return ipc.UserIntentResponse{}, errors.New("launcher: orchestrator closed")
+	}
+	if o.mode != "controlled_exec" || o.brokerClient == nil {
+		o.mu.Unlock()
+		return ipc.UserIntentResponse{}, errors.New("launcher: controlled_exec mode must be active before resuming execution tasks")
+	}
+	if o.activeExecJob != nil {
+		o.mu.Unlock()
+		return ipc.UserIntentResponse{}, errors.New("launcher: another execution task is already running")
+	}
+	if o.lastExecTask.taskID == resumeTaskID && o.lastExecTask.ownerID != "" && o.lastExecTask.ownerID != vp.PrincipalID {
+		o.mu.Unlock()
+		return ipc.UserIntentResponse{}, ipc.ErrForbiddenRole
+	}
+	job := &activeExecJob{
+		jobID:              jobID,
+		ownerID:            vp.PrincipalID,
+		sourceResumeTaskID: resumeTaskID,
+		gen:                o.transitionGen,
+		cancelCh:           make(chan struct{}),
+		done:               make(chan struct{}),
+	}
+	uiPID := o.uiPID
+	appPID := o.approvalProc.pid()
+	o.activeExecJob = job
+	o.lastExecTask = execTaskSnapshot{
+		taskID:          runTaskID,
+		jobID:           jobID,
+		ownerID:         vp.PrincipalID,
+		state:           "running",
+		stage:           "planning",
+		stepCount:       0,
+		maxSteps:        maxSteps,
+		summary:         "Resuming task",
+		updatedAtUnixMs: nowMs,
+	}
+	snap := o.lastExecTask.toPayload()
+	o.mu.Unlock()
+
+	go o.runExecTaskAsync(job, execTaskLaunchParams{
+		taskID:               runTaskID,
+		sourceResumeTaskID:   resumeTaskID,
+		baseStepSeq:          meta.BaseStepSeq,
+		prompt:               bootBasePrompt,
+		followupPrompt:       boundedFollowup,
+		resumeCheckpointPath: cpPath,
+		shareMode:            shareMode,
+		displayIDs:           displayIDs,
+		maxSteps:             maxSteps,
+		uiPID:                uiPID,
+		appPID:               appPID,
+	})
 
 	return ipc.UserIntentResponse{
 		Mode:        "controlled_exec",
@@ -2319,6 +3322,9 @@ func (o *Orchestrator) handleCancelExecTask(vp ipc.VerifiedPrincipal, req ipc.Us
 	mp := active.mp
 	if o.lastExecTask.jobID == active.jobID {
 		o.lastExecTask.state = "cancelled"
+		o.lastExecTask.stage = ""
+		o.lastExecTask.canResume = false
+		o.lastExecTask.resumableTaskID = ""
 		o.lastExecTask.summary = "Cancelling task"
 		o.lastExecTask.updatedAtUnixMs = time.Now().UTC().UnixMilli()
 	}
@@ -2326,9 +3332,9 @@ func (o *Orchestrator) handleCancelExecTask(vp ipc.VerifiedPrincipal, req ipc.Us
 
 	// Cancel ONLY the launcher-spawned dive-runtime process; never revoke unrelated MCP leases.
 	if mp != nil {
-		mp.stopBounded(2 * time.Second)
+		mp.stopBounded(defaultChildStopGrace)
 	}
-	timer := time.NewTimer(2500 * time.Millisecond)
+	timer := time.NewTimer(defaultChildStopGrace + 2*time.Second)
 	select {
 	case <-active.done:
 	case <-timer.C:
@@ -2349,12 +3355,75 @@ func (o *Orchestrator) handleCancelExecTask(vp ipc.VerifiedPrincipal, req ipc.Us
 	}, nil
 }
 
+func (o *Orchestrator) finalizeExecJobState(
+	job *activeExecJob,
+	taskID, sourceResumeTaskID string,
+	state, summary, detail string,
+	canResume bool,
+	resumableTaskID string,
+	allowSourceFallback bool,
+) {
+	if job.cancelFlag.Load() {
+		state = "cancelled"
+	}
+	switch {
+	case state == "completed":
+		canResume = false
+		resumableTaskID = ""
+		o.deleteExecCheckpoint(taskID)
+		if sourceResumeTaskID != "" && sourceResumeTaskID != taskID {
+			o.deleteExecCheckpoint(sourceResumeTaskID)
+		}
+	case state == "cancelled":
+		canResume = false
+		resumableTaskID = ""
+		o.deleteExecCheckpoint(taskID)
+	case canResume && resumableTaskID != "":
+		if sourceResumeTaskID != "" && sourceResumeTaskID != resumableTaskID {
+			o.deleteExecCheckpoint(sourceResumeTaskID)
+		}
+	default:
+		o.deleteExecCheckpoint(taskID)
+		if allowSourceFallback && sourceResumeTaskID != "" && sourceResumeTaskID != taskID && o.isExecCheckpointResumable(sourceResumeTaskID, job.ownerID) {
+			canResume = true
+			resumableTaskID = sourceResumeTaskID
+		} else {
+			canResume = false
+			resumableTaskID = ""
+			if sourceResumeTaskID != "" && sourceResumeTaskID != taskID {
+				o.deleteExecCheckpoint(sourceResumeTaskID)
+			}
+		}
+	}
+	o.mu.Lock()
+	if o.lastExecTask.jobID == job.jobID {
+		o.lastExecTask.state = state
+		o.lastExecTask.stage = ""
+		o.lastExecTask.canResume = canResume
+		o.lastExecTask.resumableTaskID = resumableTaskID
+		if summary != "" {
+			o.lastExecTask.summary = sanitizeLauncherText(summary, 240)
+		}
+		o.lastExecTask.detail = sanitizeLauncherText(detail, 512)
+		o.lastExecTask.updatedAtUnixMs = time.Now().UTC().UnixMilli()
+	}
+	if o.activeExecJob == job {
+		o.activeExecJob = nil
+	}
+	o.mu.Unlock()
+}
+
 func (o *Orchestrator) runExecTaskAsync(
 	job *activeExecJob,
-	taskID, prompt, shareMode string,
-	displayIDs []string,
-	maxSteps, uiPID, appPID int,
+	params execTaskLaunchParams,
 ) {
+	taskID := params.taskID
+	sourceResumeTaskID := params.sourceResumeTaskID
+	shareMode := params.shareMode
+	displayIDs := params.displayIDs
+	maxSteps := params.maxSteps
+	uiPID := params.uiPID
+	appPID := params.appPID
 	var unconsumedTicket string
 	defer func() {
 		if unconsumedTicket != "" {
@@ -2368,20 +3437,8 @@ func (o *Orchestrator) runExecTaskAsync(
 		job.markDone()
 	}()
 
-	finishJob := func(state, summary, detail string) {
-		o.mu.Lock()
-		if o.lastExecTask.jobID == job.jobID {
-			o.lastExecTask.state = state
-			if summary != "" {
-				o.lastExecTask.summary = sanitizeLauncherText(summary, 240)
-			}
-			o.lastExecTask.detail = sanitizeLauncherText(detail, 512)
-			o.lastExecTask.updatedAtUnixMs = time.Now().UTC().UnixMilli()
-		}
-		if o.activeExecJob == job {
-			o.activeExecJob = nil
-		}
-		o.mu.Unlock()
+	finishJob := func(state, summary, detail string, canResume bool, resumableTaskID string, allowSourceFallback bool) {
+		o.finalizeExecJobState(job, taskID, sourceResumeTaskID, state, summary, detail, canResume, resumableTaskID, allowSourceFallback)
 	}
 
 	isStaleOrCancelled := func() bool {
@@ -2391,13 +3448,13 @@ func (o *Orchestrator) runExecTaskAsync(
 	}
 
 	if isStaleOrCancelled() {
-		finishJob("cancelled", "Task cancelled", "")
+		finishJob("cancelled", "Task cancelled", "", false, "", false)
 		return
 	}
 
 	bins, err := DiscoverSiblingBinaries(o.bins.Dir)
 	if err != nil {
-		finishJob("failed", "Sibling binary verification failed", err.Error())
+		finishJob("failed", "Sibling binary verification failed", err.Error(), false, "", true)
 		return
 	}
 
@@ -2411,8 +3468,14 @@ func (o *Orchestrator) runExecTaskAsync(
 		"-classic-share-mode", shareMode,
 		"-classic-max-steps", strconv.Itoa(maxSteps),
 	}
+	if params.resumeCheckpointPath != "" {
+		args = append(args, "-classic-resume-checkpoint", params.resumeCheckpointPath)
+	}
 	if customConfigPath != "" {
 		args = append(args, "-config", customConfigPath)
+	}
+	if lang := strings.TrimSpace(o.configuredUILang()); lang != "" {
+		args = append(args, "-classic-ui-lang", lang)
 	}
 	if len(displayIDs) > 0 {
 		args = append(args, "-classic-display-ids", strings.Join(displayIDs, ","))
@@ -2424,7 +3487,7 @@ func (o *Orchestrator) runExecTaskAsync(
 	// Reset broker session web taint on every fresh human-initiated task (UI / voice bar),
 	// preserving windowLock and never exposing taint reset to RoleMCP.
 	if isStaleOrCancelled() {
-		finishJob("cancelled", "Task cancelled", "")
+		finishJob("cancelled", "Task cancelled", "", false, "", false)
 		return
 	}
 	o.mu.Lock()
@@ -2438,7 +3501,7 @@ func (o *Orchestrator) runExecTaskAsync(
 		resetCancel()
 	}
 	if isStaleOrCancelled() {
-		finishJob("cancelled", "Task cancelled", "")
+		finishJob("cancelled", "Task cancelled", "", false, "", false)
 		return
 	}
 
@@ -2448,13 +3511,13 @@ func (o *Orchestrator) runExecTaskAsync(
 
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
-		finishJob("failed", "Failed to create runtime stdin pipe", err.Error())
+		finishJob("failed", "Failed to create runtime stdin pipe", err.Error(), false, "", true)
 		return
 	}
 	stdoutPR, stdoutPW, err := os.Pipe()
 	if err != nil {
 		_ = stdinPipe.Close()
-		finishJob("failed", "Failed to create runtime stdout pipe", err.Error())
+		finishJob("failed", "Failed to create runtime stdout pipe", err.Error(), false, "", true)
 		return
 	}
 	stderrPR, stderrPW, err := os.Pipe()
@@ -2462,7 +3525,7 @@ func (o *Orchestrator) runExecTaskAsync(
 		_ = stdinPipe.Close()
 		_ = stdoutPR.Close()
 		_ = stdoutPW.Close()
-		finishJob("failed", "Failed to create runtime stderr pipe", err.Error())
+		finishJob("failed", "Failed to create runtime stderr pipe", err.Error(), false, "", true)
 		return
 	}
 	cmd.Stdout = stdoutPW
@@ -2474,7 +3537,7 @@ func (o *Orchestrator) runExecTaskAsync(
 		_ = stdoutPW.Close()
 		_ = stderrPR.Close()
 		_ = stderrPW.Close()
-		finishJob("cancelled", "Task cancelled", "")
+		finishJob("cancelled", "Task cancelled", "", false, "", false)
 		return
 	}
 
@@ -2485,7 +3548,7 @@ func (o *Orchestrator) runExecTaskAsync(
 		_ = stdinPipe.Close()
 		_ = stdoutPR.Close()
 		_ = stderrPR.Close()
-		finishJob("failed", "Failed to start dive-runtime", err.Error())
+		finishJob("failed", "Failed to start dive-runtime", err.Error(), false, "", true)
 		return
 	}
 	defer func() {
@@ -2500,14 +3563,14 @@ func (o *Orchestrator) runExecTaskAsync(
 	if stale {
 		_ = stdinPipe.Close()
 		mp.stopBounded(2 * time.Second)
-		finishJob("cancelled", "Task cancelled", "")
+		finishJob("cancelled", "Task cancelled", "", false, "", false)
 		return
 	}
 
 	if err := o.guard.Attach(mp.pid()); err != nil {
 		_ = stdinPipe.Close()
 		mp.stopBounded(2 * time.Second)
-		finishJob("failed", "Failed to attach dive-runtime to process guard", err.Error())
+		finishJob("failed", "Failed to attach dive-runtime to process guard", err.Error(), false, "", true)
 		return
 	}
 
@@ -2517,7 +3580,7 @@ func (o *Orchestrator) runExecTaskAsync(
 	if err != nil {
 		_ = stdinPipe.Close()
 		mp.stopBounded(2 * time.Second)
-		finishJob("failed", "Failed to provision runtime ticket", err.Error())
+		finishJob("failed", "Failed to provision runtime ticket", err.Error(), false, "", true)
 		return
 	}
 	unconsumedTicket = prov.TicketPath
@@ -2526,23 +3589,57 @@ func (o *Orchestrator) runExecTaskAsync(
 	if isStaleOrCancelled() {
 		_ = stdinPipe.Close()
 		mp.stopBounded(2 * time.Second)
-		finishJob("cancelled", "Task cancelled", "")
+		finishJob("cancelled", "Task cancelled", "", false, "", false)
 		return
 	}
 
-	bootPayload := struct {
-		TicketPath string `json:"ticket_path"`
-		Prompt     string `json:"prompt"`
-	}{
-		TicketPath: prov.TicketPath,
-		Prompt:     prompt,
+	var rawBoot []byte
+	if params.resumeCheckpointPath != "" {
+		bootPayload := struct {
+			TicketPath     string `json:"ticket_path"`
+			Prompt         string `json:"prompt"`
+			FollowupPrompt string `json:"followup_prompt,omitempty"`
+			MaxSteps       int    `json:"max_steps,omitempty"`
+		}{
+			TicketPath:     prov.TicketPath,
+			Prompt:         params.prompt,
+			FollowupPrompt: params.followupPrompt,
+			MaxSteps:       maxSteps,
+		}
+		rawBoot, err = json.Marshal(bootPayload)
+		bootPayload.Prompt = ""
+		bootPayload.FollowupPrompt = ""
+	} else if params.hasPointer {
+		bootPayload := struct {
+			TicketPath string  `json:"ticket_path"`
+			Prompt     string  `json:"prompt"`
+			HasPointer bool    `json:"has_pointer"`
+			PointerX   float64 `json:"pointer_x"`
+			PointerY   float64 `json:"pointer_y"`
+		}{
+			TicketPath: prov.TicketPath,
+			Prompt:     params.prompt,
+			HasPointer: true,
+			PointerX:   params.pointerX,
+			PointerY:   params.pointerY,
+		}
+		rawBoot, err = json.Marshal(bootPayload)
+		bootPayload.Prompt = ""
+	} else {
+		bootPayload := struct {
+			TicketPath string `json:"ticket_path"`
+			Prompt     string `json:"prompt"`
+		}{
+			TicketPath: prov.TicketPath,
+			Prompt:     params.prompt,
+		}
+		rawBoot, err = json.Marshal(bootPayload)
+		bootPayload.Prompt = ""
 	}
-	rawBoot, err := json.Marshal(bootPayload)
-	bootPayload.Prompt = ""
 	if err != nil {
 		_ = stdinPipe.Close()
 		mp.stopBounded(2 * time.Second)
-		finishJob("failed", "Failed to encode runtime bootstrap", err.Error())
+		finishJob("failed", "Failed to encode runtime bootstrap", err.Error(), false, "", true)
 		return
 	}
 	rawBoot = append(rawBoot, '\n')
@@ -2550,7 +3647,7 @@ func (o *Orchestrator) runExecTaskAsync(
 		clear(rawBoot)
 		_ = stdinPipe.Close()
 		mp.stopBounded(2 * time.Second)
-		finishJob("failed", "Runtime bootstrap payload exceeds size limit", "")
+		finishJob("failed", "Runtime bootstrap payload exceeds size limit", "", false, "", true)
 		return
 	}
 	_, wErr := stdinPipe.Write(rawBoot)
@@ -2560,7 +3657,7 @@ func (o *Orchestrator) runExecTaskAsync(
 	// reading the bootstrap payload; ignore os.ErrClosed when Write succeeded.
 	if wErr != nil || (cErr != nil && !errors.Is(cErr, os.ErrClosed)) {
 		mp.stopBounded(2 * time.Second)
-		finishJob("failed", "Failed to send runtime bootstrap", errors.Join(wErr, cErr).Error())
+		finishJob("failed", "Failed to send runtime bootstrap", errors.Join(wErr, cErr).Error(), false, "", wErr != nil)
 		return
 	}
 
@@ -2606,11 +3703,14 @@ func (o *Orchestrator) runExecTaskAsync(
 				}
 				if err := json.Unmarshal([]byte(strings.TrimPrefix(line, prefix)), &p); err == nil {
 					nextState := ""
+					nextStage := ""
 					switch p.Stage {
 					case "awaiting_approval":
 						nextState = "awaiting_approval"
-					case "planning", "executing":
+						nextStage = "awaiting_approval"
+					case "planning", "executing", "verifying":
 						nextState = "running"
+						nextStage = p.Stage
 					}
 					hasCost := p.CostNanoUSD > 0 || p.CostTokens > 0 || p.CostPricedReqs > 0 || p.CostUnpricedReqs > 0
 					if nextState != "" || hasCost {
@@ -2620,8 +3720,15 @@ func (o *Orchestrator) runExecTaskAsync(
 							if nextState != "" {
 								o.lastExecTask.state = nextState
 							}
-							if p.Step > o.lastExecTask.stepCount {
-								o.lastExecTask.stepCount = p.Step
+							if nextStage != "" {
+								o.lastExecTask.stage = nextStage
+							}
+							displayStep := p.Step
+							if params.baseStepSeq > 0 && p.Step > params.baseStepSeq {
+								displayStep = p.Step - params.baseStepSeq
+							}
+							if displayStep > o.lastExecTask.stepCount {
+								o.lastExecTask.stepCount = displayStep
 							}
 							if d := sanitizeLauncherText(p.Detail, 240); d != "" {
 								o.lastExecTask.detail = d
@@ -2681,7 +3788,7 @@ func (o *Orchestrator) runExecTaskAsync(
 	drainMu.Unlock()
 
 	if job.cancelFlag.Load() {
-		finishJob("cancelled", "Task cancelled", "")
+		finishJob("cancelled", "Task cancelled", "", false, "", false)
 		return
 	}
 
@@ -2690,21 +3797,22 @@ func (o *Orchestrator) runExecTaskAsync(
 		if finalStderrTail != "" {
 			detail = detail + " | " + finalStderrTail
 		}
-		finishJob("failed", "Runtime output truncated", detail)
+		finishJob("failed", "Runtime output truncated", detail, false, "", false)
 		return
 	}
 
 	var rtResult struct {
-		TaskID           string `json:"TaskID"`
-		Status           string `json:"Status"`
-		StepsRun         int    `json:"StepsRun"`
-		Summary          string `json:"Summary"`
-		ClarifyQuestion  string `json:"ClarifyQuestion"`
-		Detail           string `json:"Detail"`
-		CostNanoUSD      int64  `json:"cost_nano_usd"`
-		CostTokens       int64  `json:"cost_tokens"`
-		CostPricedReqs   int64  `json:"cost_priced_reqs"`
-		CostUnpricedReqs int64  `json:"cost_unpriced_reqs"`
+		TaskID           string          `json:"TaskID"`
+		Status           string          `json:"Status"`
+		StepsRun         int             `json:"StepsRun"`
+		Summary          string          `json:"Summary"`
+		ClarifyQuestion  string          `json:"ClarifyQuestion"`
+		Detail           string          `json:"Detail"`
+		Checkpoint       json.RawMessage `json:"Checkpoint"`
+		CostNanoUSD      int64           `json:"cost_nano_usd"`
+		CostTokens       int64           `json:"cost_tokens"`
+		CostPricedReqs   int64           `json:"cost_priced_reqs"`
+		CostUnpricedReqs int64           `json:"cost_unpriced_reqs"`
 	}
 	if len(finalStdout) > 0 && json.Unmarshal(finalStdout, &rtResult) == nil && rtResult.Status != "" {
 		o.mu.Lock()
@@ -2737,6 +3845,21 @@ func (o *Orchestrator) runExecTaskAsync(
 		case "failed":
 			state = "failed"
 		}
+		canResume := false
+		resumableTaskID := ""
+		if state == "paused" && !job.cancelFlag.Load() && len(bytes.TrimSpace(rtResult.Checkpoint)) > 0 {
+			cpMeta := execCheckpointMeta{
+				OwnerPrincipalID: job.ownerID,
+				ShareMode:        shareMode,
+				DisplayIDs:       displayIDs,
+			}
+			if err := o.writeExecCheckpointAtomic(taskID, rtResult.Checkpoint, cpMeta); err != nil {
+				o.logger.Warn("launcher: paused checkpoint rejected fail-closed", "task_id", taskID, "err", err)
+			} else {
+				canResume = true
+				resumableTaskID = taskID
+			}
+		}
 		summary := rtResult.Summary
 		detail := rtResult.Detail
 		if rtResult.ClarifyQuestion != "" {
@@ -2753,7 +3876,7 @@ func (o *Orchestrator) runExecTaskAsync(
 		if detail == "" && finalStderrTail != "" && state == "failed" {
 			detail = finalStderrTail
 		}
-		finishJob(state, summary, detail)
+		finishJob(state, summary, detail, canResume, resumableTaskID, false)
 		return
 	}
 
@@ -2762,10 +3885,10 @@ func (o *Orchestrator) runExecTaskAsync(
 		if detail == "" {
 			detail = waitErr.Error()
 		}
-		finishJob("failed", "Runtime task exited with error", detail)
+		finishJob("failed", "Runtime task exited with error", detail, false, "", false)
 		return
 	}
-	finishJob("paused", "Task ended", finalStderrTail)
+	finishJob("paused", "Task ended", finalStderrTail, false, "", false)
 }
 
 func resolveAppRevealPath(exePath string) string {

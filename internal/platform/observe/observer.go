@@ -121,6 +121,10 @@ type preparableNeedsPrepare interface {
 	NeedsPrepare() bool
 }
 
+type sleepWakeResetter interface {
+	ResetAfterSleepWake()
+}
+
 const interactivePrepareTimeout = 45 * time.Second
 
 // Observer implements ports.Observer by combining OS-native read-only capture with
@@ -132,6 +136,7 @@ type Observer struct {
 	baseExcludePIDs  []int
 	extraExcludePIDs []int
 	excludeWindowIDs []uint64
+	sleepWake        *sleepWakeDetector
 
 	// Serializes consistency-checked captures so Revision snapshots and pixel buffers match atomically.
 	capMu sync.Mutex
@@ -197,6 +202,7 @@ func newWithBackend(backend platformBackend, opts Options) *Observer {
 		captureTimeout:   timeout,
 		baseExcludePIDs:  pids,
 		excludeWindowIDs: slices.Clone(opts.ExcludeWindowIDs),
+		sleepWake:        newSleepWakeDetector(defaultSleepWakeDriftThreshold, nil),
 		closeCh:          make(chan struct{}),
 	}
 	o.displayRev.Store(1)
@@ -374,6 +380,20 @@ func (o *Observer) Capture(ctx context.Context, req ports.CaptureRequest) (domai
 	return snap, err
 }
 
+func (o *Observer) healIfSleepWake() bool {
+	if o == nil || o.sleepWake == nil || !o.sleepWake.Check() {
+		return false
+	}
+	if r, ok := o.backend.(sleepWakeResetter); ok {
+		r.ResetAfterSleepWake()
+	}
+	o.mu.Lock()
+	o.lastTopoHash = ""
+	o.mu.Unlock()
+	o.displayRev.Add(1)
+	return true
+}
+
 // CaptureMetadata performs an authoritative, privacy-enforced window/topology/display-authorization
 // snapshot WITHOUT invoking OS screen pixel capture (ScreenCaptureKit / DXGI / X11 Shm).
 // It enforces the exact same ShareMode, AuthorizedDisplayIDs, sensitive/secure-input/lockscreen
@@ -402,6 +422,7 @@ func (o *Observer) CaptureMetadata(ctx context.Context, req ports.CaptureRequest
 	capCtx, cancel := context.WithTimeout(ctx, o.captureTimeout)
 	defer cancel()
 
+	o.healIfSleepWake()
 	captureStartedAt := time.Now()
 	displays, err := o.backend.Displays(capCtx)
 	if err != nil {
@@ -756,6 +777,7 @@ func (o *Observer) captureAttemptWithTimeout(ctx context.Context, req ports.Capt
 	defer cancel()
 
 	// Record capture timestamp at the START of observation so freshness is never overestimated.
+	o.healIfSleepWake()
 	captureStartedAt := time.Now()
 
 	displaysBefore, err := o.backend.Displays(capCtx)

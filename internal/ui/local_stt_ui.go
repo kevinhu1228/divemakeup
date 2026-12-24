@@ -386,6 +386,18 @@ func classifyLocalSTTUIError(err error) string {
 		return ""
 	}
 	msg := strings.TrimSpace(err.Error())
+	low := strings.ToLower(msg)
+	if strings.HasPrefix(low, "disk_full:") ||
+		strings.Contains(low, "disk_full:") ||
+		strings.Contains(low, "local_stt_err:disk_full") ||
+		strings.Contains(low, "local_disk_full") ||
+		strings.Contains(low, "no space left on device") ||
+		strings.Contains(low, "not enough space") ||
+		strings.Contains(low, "disk full") ||
+		strings.Contains(low, "insufficient disk space") ||
+		strings.Contains(low, "insufficient free disk space") {
+		return "local_stt_err:disk_full"
+	}
 	if strings.HasPrefix(msg, "local_stt_err:") {
 		return msg
 	}

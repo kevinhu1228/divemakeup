@@ -41,6 +41,7 @@ type ActionWire struct {
 	EndY           float64         `json:"end_y,omitempty"`
 	DeltaX         float64         `json:"delta_x,omitempty"`
 	DeltaY         float64         `json:"delta_y,omitempty"`
+	WaitMS         int             `json:"wait_ms,omitempty"`
 	Text           string          `json:"text,omitempty"`
 	Keys           []string        `json:"keys,omitempty"`
 	MouseButton    string          `json:"mouse_button,omitempty"`
@@ -96,6 +97,7 @@ func (a *ActionWire) UnmarshalJSON(data []byte) error {
 		ToY            json.RawMessage `json:"to_y,omitempty"`
 		DeltaX         float64         `json:"delta_x,omitempty"`
 		DeltaY         float64         `json:"delta_y,omitempty"`
+		WaitMS         json.RawMessage `json:"wait_ms,omitempty"`
 		Text           json.RawMessage `json:"text,omitempty"`
 		Keys           []string        `json:"keys,omitempty"`
 		MouseButton    json.RawMessage `json:"mouse_button,omitempty"`
@@ -149,6 +151,12 @@ func (a *ActionWire) UnmarshalJSON(data []byte) error {
 		endYVal = toYVal
 		hasEndY = true
 	}
+	var waitMS int
+	if trimmedWait := bytes.TrimSpace(rw.WaitMS); len(trimmedWait) > 0 && !bytes.Equal(trimmedWait, []byte("null")) {
+		if err := json.Unmarshal(trimmedWait, &waitMS); err != nil {
+			return fmt.Errorf("invalid integer field \"wait_ms\": %w", err)
+		}
+	}
 	*a = ActionWire{
 		Kind:           extractWireString(rw.Kind),
 		ElementID:      rw.ElementID,
@@ -158,6 +166,7 @@ func (a *ActionWire) UnmarshalJSON(data []byte) error {
 		EndY:           endYVal,
 		DeltaX:         rw.DeltaX,
 		DeltaY:         rw.DeltaY,
+		WaitMS:         waitMS,
 		Text:           extractWireString(rw.Text),
 		Keys:           rw.Keys,
 		MouseButton:    extractWireString(rw.MouseButton),
@@ -342,12 +351,13 @@ func (a ActionWire) toDomainAction() (domain.Action, error) {
 			}
 		}
 	}
-	return domain.Action{
+	act := domain.Action{
 		Kind:           domain.ActionKind(kind),
 		TargetPoint:    domain.Point{X: a.X, Y: a.Y},
 		EndPoint:       domain.Point{X: a.EndX, Y: a.EndY},
 		DeltaX:         a.DeltaX,
 		DeltaY:         a.DeltaY,
+		WaitMS:         a.WaitMS,
 		Text:           a.resolveText(),
 		App:            app,
 		Keys:           a.Keys,
@@ -355,7 +365,21 @@ func (a ActionWire) toDomainAction() (domain.Action, error) {
 		TargetWindowID: strings.TrimSpace(a.TargetWindowID),
 		DisplayID:      strings.TrimSpace(a.DisplayID),
 		Summary:        sanitizePlannerText(a.Summary),
-	}, nil
+	}
+	if act.Kind == domain.ActionWait {
+		if a.ElementID != 0 {
+			return domain.Action{}, &SchemaValidationError{Reason: "wait must not specify element_id"}
+		}
+		if act.DisplayID != "" {
+			return domain.Action{}, &SchemaValidationError{Reason: "wait must not specify display_id"}
+		}
+		if err := act.Validate(); err != nil {
+			return domain.Action{}, &SchemaValidationError{Reason: err.Error()}
+		}
+	} else if act.WaitMS != 0 {
+		return domain.Action{}, &SchemaValidationError{Reason: "wait_ms is only allowed for kind=\"wait\""}
+	}
+	return act, nil
 }
 
 // ToDecision converts PlanWire into a validated PlanDecision.
@@ -528,10 +552,23 @@ func validatePlannedActionFields(act domain.Action, elemID int, bi int, maxAX in
 		if act.DeltaX == 0 && act.DeltaY == 0 {
 			return &SchemaValidationError{Reason: fmt.Sprintf("action[%d] scroll requires non-zero delta_x or delta_y", bi)}
 		}
+	case domain.ActionWait:
+		if elemID != 0 {
+			return &SchemaValidationError{Reason: fmt.Sprintf("action[%d] wait must not specify element_id", bi)}
+		}
+		if strings.TrimSpace(act.DisplayID) != "" {
+			return &SchemaValidationError{Reason: fmt.Sprintf("action[%d] wait must not specify display_id", bi)}
+		}
+		if err := act.Validate(); err != nil {
+			return &SchemaValidationError{Reason: fmt.Sprintf("action[%d] %v", bi, err)}
+		}
 	case domain.ActionRelease:
 		// No required fields.
 	default:
 		return &SchemaValidationError{Reason: fmt.Sprintf("action[%d] has unsupported kind %q", bi, act.Kind)}
+	}
+	if act.Kind != domain.ActionWait && act.WaitMS != 0 {
+		return &SchemaValidationError{Reason: fmt.Sprintf("action[%d] wait_ms is only allowed for kind=\"wait\"", bi)}
 	}
 	return nil
 }
@@ -560,7 +597,7 @@ func validatePlannedBatch(actions []domain.Action, elemIDs []int, maxAX int) err
 func formatSchemaRepairHint(err error) string {
 	detail := sanitizePlannerText(err.Error())
 	return fmt.Sprintf(
-		"Schema repair required (previous reply rejected before execution): %s. Return ONLY valid JSON matching the schema with all required fields: kind=\"open_url\" puts full http/https URL in \"text\" (and optional target browser name in \"app\"); kind=\"open_app\" puts valid application name in \"text\"; kind=\"text\" requires non-empty \"text\"; kind=\"press\"/\"hotkey\" require non-empty \"keys\"; kind=\"focus_window\" requires \"target_window_id\"; pointer/drag/scroll require explicit finite x,y when element_id is omitted (plus end_x,end_y for drag and non-zero delta_x/delta_y for scroll); \"actions\" length must be 1..%d.",
-		detail, MaxBatchActions,
+		"Schema repair required (previous reply rejected before execution): %s. Return ONLY valid JSON matching the schema with all required fields: kind=\"open_url\" puts full http/https URL in \"text\" (and optional target browser name in \"app\"); kind=\"open_app\" puts valid application name in \"text\"; kind=\"text\" requires non-empty \"text\"; kind=\"press\"/\"hotkey\" require non-empty \"keys\"; kind=\"focus_window\" requires \"target_window_id\"; kind=\"wait\" accepts optional integer \"wait_ms\" (0..%d, default %d) with zero coordinates/keys/text; pointer/drag/scroll require explicit finite x,y when element_id is omitted (plus end_x,end_y for drag and non-zero delta_x/delta_y for scroll); \"actions\" length must be 1..%d.",
+		detail, domain.MaxActionWaitMS, domain.DefaultActionWaitMS, MaxBatchActions,
 	)
 }

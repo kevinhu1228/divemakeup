@@ -383,3 +383,65 @@ func TestV071SystemAuth8LanguageUACAndPolkit(t *testing.T) {
 		})
 	}
 }
+
+func TestBrowserPrivateBrowsingWindowProtection(t *testing.T) {
+	defPol := MergeWithDefaults(Policy{})
+
+	positives := []struct {
+		name string
+		win  domain.WindowIdentity
+	}{
+		{"chrome_incognito_en", domain.WindowIdentity{AppID: "Google Chrome", Title: "New Tab - Google Chrome (Incognito)"}},
+		{"edge_inprivate_en", domain.WindowIdentity{AppID: "msedge.exe", Title: "New tab - InPrivate - Microsoft\u200b Edge"}},
+		{"safari_private_browsing_en", domain.WindowIdentity{AppID: "com.apple.Safari", Title: "Start Page — Private Browsing"}},
+		{"firefox_private_window_en", domain.WindowIdentity{AppID: "Firefox", Title: "Mozilla Firefox — Private Window"}},
+		{"chrome_zh_cn_incognito", domain.WindowIdentity{AppID: "com.google.Chrome", Title: "新标签页 - Google Chrome（无痕）"}},
+		{"edge_zh_cn_private", domain.WindowIdentity{AppID: "Microsoft Edge", Title: "新建标签页 - 隐私浏览"}},
+		{"safari_zh_tw_private", domain.WindowIdentity{AppID: "Safari", Title: "起始頁面 — 隱私瀏覽"}},
+		{"safari_ja_private", domain.WindowIdentity{AppID: "Safari", Title: "スタートページ — プライベートブラウジング"}},
+		{"chrome_de_inkognito", domain.WindowIdentity{AppID: "Google Chrome", Title: "Neuer Tab - Google Chrome (Inkognito)"}},
+		{"chrome_es_privada", domain.WindowIdentity{AppID: "Google Chrome", Title: "Nueva pestaña - Navegación privada"}},
+		{"firefox_fr_privee", domain.WindowIdentity{AppID: "org.mozilla.firefox", Title: "Nouvel onglet — Navigation privée"}},
+		{"chrome_ko_secret", domain.WindowIdentity{AppID: "Google Chrome", Title: "새 탭 - Chrome (시크릿)"}},
+		{"chrome_zh_tw_incognito", domain.WindowIdentity{AppID: "Google Chrome", Title: "新分頁 - 無痕式視窗"}},
+		{"chrome_ja_incognito", domain.WindowIdentity{AppID: "Google Chrome", Title: "新しいタブ - シークレット ウィンドウ"}},
+		{"firefox_ja_private", domain.WindowIdentity{AppID: "Firefox", Title: "Mozilla Firefox — プライベートウィンドウ"}},
+		{"firefox_ko_private", domain.WindowIdentity{AppID: "Firefox", Title: "Mozilla Firefox — 사생활 보호 창"}},
+		{"firefox_de_private", domain.WindowIdentity{AppID: "Firefox", Title: "Mozilla Firefox — Privates Fenster"}},
+		{"chrome_es_incognito", domain.WindowIdentity{AppID: "Google Chrome", Title: "Nueva pestaña - Navegación de incógnito"}},
+		{"brave_incognito_empty_app", domain.WindowIdentity{AppID: "", Title: "New Tab - Private Window"}},
+	}
+	for _, tc := range positives {
+		t.Run("pos_"+tc.name, func(t *testing.T) {
+			cls := defPol.ClassifyWindow(tc.win)
+			if !cls.Matched || !cls.HardFloor || cls.Category != CategoryBrowserAuthPayment {
+				t.Fatalf("%s: expected hard-floor CategoryBrowserAuthPayment, got %+v", tc.name, cls)
+			}
+			if cls.ReasonCode != "browser_auth_or_payment_matched" {
+				t.Fatalf("%s: unexpected ReasonCode %q", tc.name, cls.ReasonCode)
+			}
+		})
+	}
+
+	negatives := []struct {
+		name string
+		win  domain.WindowIdentity
+	}{
+		{"chrome_normal_github", domain.WindowIdentity{AppID: "Google Chrome", Title: "GitHub - Repositories"}},
+		{"safari_privacy_policy", domain.WindowIdentity{AppID: "Safari", Title: "Apple Privacy Policy"}},
+		{"firefox_private_repo", domain.WindowIdentity{AppID: "Firefox", Title: "Private GitHub Repo"}},
+		{"edge_normal_news", domain.WindowIdentity{AppID: "Microsoft Edge", Title: "Daily News - Microsoft Edge"}},
+		{"vscode_incognito_md", domain.WindowIdentity{AppID: "com.microsoft.VSCode", Title: "incognito-notes.md"}},
+		{"notion_private_browsing_doc", domain.WindowIdentity{AppID: "Notion", Title: "Private Browsing Guide"}},
+		{"notes_zh_incognito", domain.WindowIdentity{AppID: "Notes", Title: "无痕模式对比笔记"}},
+		{"textedit_ko_secret", domain.WindowIdentity{AppID: "TextEdit", Title: "시크릿 정리.txt"}},
+	}
+	for _, tc := range negatives {
+		t.Run("neg_"+tc.name, func(t *testing.T) {
+			cls := defPol.ClassifyWindow(tc.win)
+			if cls.Matched {
+				t.Fatalf("%s: benign window falsely matched private browsing policy: %+v", tc.name, cls)
+			}
+		})
+	}
+}

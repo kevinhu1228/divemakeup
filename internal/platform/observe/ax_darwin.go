@@ -5,6 +5,7 @@ package observe
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -94,7 +95,21 @@ func makeCFString(s string) uintptr {
 	return darwinAXCFStrCreate(0, &b[0], kCFStringEncodingUTF8)
 }
 
+func isDarwinSecureEventInputActive() bool {
+	if err := globalDarwinSyms.init(); err != nil || globalDarwinSyms.isSecureEventInputEnabled == nil {
+		return true // fail-closed when secure-input state cannot be verified
+	}
+	return globalDarwinSyms.isSecureEventInputEnabled()
+}
+
 func readAXStringAttr(elem uintptr, attrName string) string {
+	return readAXStringAttrBuf(elem, attrName, darwinMaxUTF8BufBytes)
+}
+
+func readAXStringAttrBuf(elem uintptr, attrName string, maxBufBytes int) string {
+	if maxBufBytes <= 0 {
+		maxBufBytes = darwinMaxUTF8BufBytes
+	}
 	attr := makeCFString(attrName)
 	if attr == 0 {
 		return ""
@@ -107,7 +122,7 @@ func readAXStringAttr(elem uintptr, attrName string) string {
 	}
 	defer darwinAXCFRelease(val)
 
-	var buf [darwinMaxUTF8BufBytes]byte
+	buf := make([]byte, maxBufBytes)
 	if darwinAXCFStrGetCStr(val, &buf[0], int64(len(buf)), kCFStringEncodingUTF8) {
 		for i, c := range buf {
 			if c == 0 {
@@ -281,22 +296,27 @@ func SnapshotUIElements(ctx context.Context, runner *BoundedAXRunner, pid int) (
 		defer darwinAXCFRelease(childrenAttr)
 
 		rootBounds, rootBoundsValid := readAXBounds(rootWin)
+		rawRootTitle := readAXStringAttr(rootWin, "AXTitle")
+		rootSensitive := IsSensitiveAXContext("", rawRootTitle)
+		secureInput := isDarwinSecureEventInputActive()
 		visits := 0
 		var sensitiveElems, webInteractive, chromeInteractive, otherElems []UIElement
 
 		// Check AXFocusedUIElement directly so a focused password field deep in a complex page
 		// is still flagged even if the bounded tree walk truncates before reaching it.
+		// Only read focused element metadata & AXSelectedText when window is non-sensitive,
+		// SecureEventInput is inactive, and the focused control itself is non-sensitive.
 		if focusedAttr := makeCFString("AXFocusedUIElement"); focusedAttr != 0 {
 			var focusedElem uintptr
 			if axCopyAttributeValue(app, focusedAttr, &focusedElem) == 0 && focusedElem != 0 {
 				fRole := readAXStringAttr(focusedElem, "AXRole")
 				fSubrole := readAXStringAttr(focusedElem, "AXSubrole")
+				fBounds, _ := readAXBounds(focusedElem)
 				if isSensitiveAXRole(fRole) || isSensitiveAXRole(fSubrole) {
 					effRole := fRole
 					if isSensitiveAXRole(fSubrole) {
 						effRole = fSubrole
 					}
-					fBounds, _ := readAXBounds(focusedElem)
 					sensitiveElems = append(sensitiveElems, UIElement{
 						Role:      effRole,
 						Bounds:    fBounds,
@@ -304,6 +324,25 @@ func SnapshotUIElements(ctx context.Context, runner *BoundedAXRunner, pid int) (
 						Focused:   true,
 						Sensitive: true,
 					})
+				} else if !rootSensitive && !secureInput {
+					fName := readAXStringAttr(focusedElem, "AXTitle")
+					if fName == "" {
+						fName = readAXStringAttr(focusedElem, "AXDescription")
+					}
+					if !IsSensitiveAXContext(fRole, fName) && !IsSensitiveAXContext(fSubrole, fName) {
+						snap.FocusedElement = &AXElement{
+							ID:        fmt.Sprintf("ax-%d-focused", pid),
+							Role:      fRole,
+							Name:      SanitizeAXLabelWithLimit(fName, MaxAXNameRunes),
+							Bounds:    fBounds,
+							Enabled:   true,
+							Focused:   true,
+							Sensitive: false,
+						}
+						if rawSel := readAXStringAttrBuf(focusedElem, "AXSelectedText", 4096); rawSel != "" {
+							snap.SelectedText = SanitizeAXSelectedText(rawSel)
+						}
+					}
 				}
 				darwinAXCFRelease(focusedElem)
 			}

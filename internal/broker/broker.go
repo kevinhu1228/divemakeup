@@ -2713,7 +2713,7 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 			} else {
 				targetPt = image.Pt(int(math.Round(proposal.Action.TargetPoint.X)), int(math.Round(proposal.Action.TargetPoint.Y)))
 			}
-			matched, _, changedRatio, pErr := VerifyTargetPatchStable(
+			matched, _, changedRatio, mismatchDetail, pErr := verifyTargetPatchStableWithReason(
 				verifyCtx,
 				expected.BeforeFrame,
 				func(sctx context.Context) (*image.RGBA, bool) {
@@ -2760,7 +2760,12 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 				return failDispatch(fmt.Sprintf("pre-dispatch target verification failed: %v", verifyErr), verifyErr)
 			}
 			if !matched {
-				err := fmt.Errorf("%w: local target patch drifted (%.2f%% changed)", ErrTargetVerification, changedRatio*100)
+				var err error
+				if mismatchDetail != "" {
+					err = fmt.Errorf("%w: local target patch %s", ErrTargetVerification, mismatchDetail)
+				} else {
+					err = fmt.Errorf("%w: local target patch drifted (%.2f%% changed)", ErrTargetVerification, changedRatio*100)
+				}
 				return failDispatch(err.Error(), err)
 			}
 		} else {

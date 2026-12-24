@@ -94,6 +94,7 @@ MIN_NODE24_MAJORS = {
     "actions/download-artifact": 8,
     "actions/github-script": 9,
     "softprops/action-gh-release": 3,
+    "signpath/github-action-submit-signing-request": 2,
 }
 
 # Explicit allowlist for SHA-pinned external actions verified to run native node24.
@@ -102,6 +103,7 @@ APPROVED_SHAS = {
     "actions/setup-go": {"d8cbb8045d7f43706b9177cceb36c1f91a6644d5"},
     "actions/upload-artifact": {"cf430e030ddbb5b0abf93d22962f4752f3646cd9"},
     "actions/download-artifact": {"9000827ccba6bdab643e8b6fd33ac0654aef8333"},
+    "signpath/github-action-submit-signing-request": {"c92b958760219087e01f8d67a1669ed57afe2627"},
 }
 
 VERSION_TAG_RE = re.compile(r"^v([0-9]+)(?:\.[0-9]+)*$")

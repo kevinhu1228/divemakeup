@@ -91,8 +91,14 @@ var darwinKeyMap = map[string]uint16{
 	"enter": 0x24, "return": 0x24, "tab": 0x30, "space": 0x31, "backspace": 0x33, "escape": 0x35, "esc": 0x35,
 	"cmd": 0x37, "command": 0x37, "meta": 0x37, "super": 0x37, "lcmd": 0x37, "rcmd": 0x36, "metaleft": 0x37, "metaright": 0x36,
 	"shift": 0x38, "lshift": 0x38, "rshift": 0x3C, "shiftleft": 0x38, "shiftright": 0x3C,
-	"capslock": 0x39,
-	"alt":      0x3A, "option": 0x3A, "lalt": 0x3A, "ralt": 0x3D, "altleft": 0x3A, "altright": 0x3D,
+	"capslock":    0x39,
+	"numlock":     0x47, // kVK_ANSI_KeypadClear
+	"printscreen": 0x69, // kVK_F13
+	"scrolllock":  0x6B, // kVK_F14
+	"menu":        0x6E, // kVK_PC_ContextMenu
+	"pause":       0x71, // kVK_F15
+	"insert":      0x72, // kVK_Help
+	"alt":         0x3A, "option": 0x3A, "lalt": 0x3A, "ralt": 0x3D, "altleft": 0x3A, "altright": 0x3D,
 	"ctrl": 0x3B, "control": 0x3B, "lctrl": 0x3B, "rctrl": 0x3E, "controlleft": 0x3B, "controlright": 0x3E,
 	"delete": 0x75, "del": 0x75, "home": 0x73, "end": 0x77, "pageup": 0x74, "pagedown": 0x79,
 	"left": 0x7B, "right": 0x7C, "down": 0x7D, "up": 0x7E,
@@ -101,7 +107,7 @@ var darwinKeyMap = map[string]uint16{
 }
 
 func darwinKeycode(token string) (uint16, bool) {
-	kc, ok := darwinKeyMap[strings.ToLower(strings.TrimSpace(token))]
+	kc, ok := darwinKeyMap[domain.CanonicalKeyToken(token)]
 	return kc, ok
 }
 
@@ -127,7 +133,7 @@ func isDarwinPrintableLayoutToken(norm string) (rune, bool) {
 // If the active table lacks the requested rune (e.g. unshifted number row on AZERTY or empty CJK IME),
 // it falls back deterministically to the static ANSI US darwinKeyMap.
 func matchKeycodeFromTranslatedTable(token string, layoutChars [128]rune) (uint16, bool) {
-	norm := strings.ToLower(strings.TrimSpace(token))
+	norm := domain.CanonicalKeyToken(token)
 	target, isPrintable := isDarwinPrintableLayoutToken(norm)
 	if !isPrintable {
 		return darwinKeycode(norm)

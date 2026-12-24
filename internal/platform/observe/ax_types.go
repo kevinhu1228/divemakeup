@@ -18,6 +18,8 @@ const (
 	MaxAXParentTitleRunes = 64
 	// MaxAXNameRunes preserves full AX control names for exact grounding while bounding length (Pi Shard 2 P2-8).
 	MaxAXNameRunes = 256
+	// MaxAXSelectedTextRunes caps non-sensitive focused selected text injected into planner prompts.
+	MaxAXSelectedTextRunes = 512
 	// axTopPriorityBudget balances browser chrome controls and AXWebArea interactive elements within Top-40.
 	axTopPriorityBudget = 40
 )
@@ -45,10 +47,19 @@ type UIElement struct {
 	Checked     *bool       `json:"checked,omitempty"`
 }
 
+// AXElement aliases UIElement for callers referencing focused accessibility controls.
+type AXElement = UIElement
+
 // SanitizeAXLabel strips control characters, runs secret redaction BEFORE truncation, and caps
 // parent container titles to MaxAXParentTitleRunes UTF-8 runes (Codex P1-8).
 func SanitizeAXLabel(raw string) string {
 	return SanitizeAXLabelWithLimit(raw, MaxAXParentTitleRunes)
+}
+
+// SanitizeAXSelectedText strips control characters, redacts secrets BEFORE truncation, and caps
+// non-sensitive selected text to MaxAXSelectedTextRunes UTF-8 runes.
+func SanitizeAXSelectedText(raw string) string {
+	return SanitizeAXLabelWithLimit(raw, MaxAXSelectedTextRunes)
 }
 
 // SanitizeAXLabelWithLimit redacts secrets BEFORE truncating to maxRunes UTF-8 runes (Pi Shard 2 P2-8).
@@ -101,10 +112,12 @@ func IsSensitiveAXContextWithPolicy(pol privacy.Policy, appID, role, title strin
 
 // AXSnapshot bundles the bounded read-only UIElement list for one foreground application PID.
 type AXSnapshot struct {
-	PID        int
-	CapturedAt time.Time
-	Elements   []UIElement
-	Truncated  bool
+	PID            int
+	CapturedAt     time.Time
+	Elements       []UIElement
+	FocusedElement *AXElement
+	SelectedText   string
+	Truncated      bool
 }
 
 // BoundedAXRunner executes synchronous cross-process AX/UIA queries inside a strictly bounded

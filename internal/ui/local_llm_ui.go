@@ -426,7 +426,15 @@ func normalizeClosedLocalErrorCode(raw string) string {
 		return "local_llm_err:network_unreachable"
 	case strings.Contains(low, "local_llm_err:symlink_blocked"):
 		return "local_llm_err:symlink_blocked"
-	case strings.Contains(low, "local_llm_err:disk_full") || strings.Contains(low, "local_disk_full"):
+	case strings.Contains(low, "local_llm_err:disk_full") ||
+		strings.Contains(low, "local_disk_full") ||
+		strings.HasPrefix(low, "disk_full:") ||
+		strings.Contains(low, "disk_full:") ||
+		strings.Contains(low, "no space left on device") ||
+		strings.Contains(low, "not enough space") ||
+		strings.Contains(low, "disk full") ||
+		strings.Contains(low, "insufficient disk space") ||
+		strings.Contains(low, "insufficient free disk space"):
 		return "local_llm_err:disk_full"
 	case strings.Contains(low, "local_llm_err:disk_io"):
 		return "local_llm_err:disk_io"
@@ -479,7 +487,7 @@ func localizeLocalLLMError(lang Language, raw string) string {
 	case "local_llm_err:symlink_blocked":
 		return v050Label(lang, "local_err_symlink")
 	case "local_llm_err:disk_full":
-		return v050Label(lang, "local_err_disk_full")
+		return v092Label(lang, "disk_full_err")
 	case "local_llm_err:disk_io":
 		return v050Label(lang, "local_err_disk")
 	case "local_llm_err:unsupported_platform":

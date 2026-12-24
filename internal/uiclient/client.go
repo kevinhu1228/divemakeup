@@ -31,10 +31,43 @@ func newCLIBridgeRequestTag() string {
 
 const (
 	defaultHeartbeatInterval  = 5 * time.Second
+	defaultStandardIPCTimeout = 10 * time.Second
+	defaultHeavyIPCTimeout    = 120 * time.Second
 	maxReplayAnnotationsStep  = 32
 	maxActionVisualBadgeRunes = 24
 	maxActionVisualDispRunes  = 128
 )
+
+// ensureContextTimeout applies fallback ONLY when ctx has no existing deadline,
+// never shortening a caller-supplied shorter deadline.
+func ensureContextTimeout(ctx context.Context, fallback time.Duration) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		return context.WithTimeout(context.Background(), fallback)
+	}
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, fallback)
+}
+
+func intentDefaultTimeout(action string) time.Duration {
+	switch action {
+	case "enable_execution",
+		"disable_execution",
+		"cancel_exec_task",
+		"local_llm_download",
+		"local_llm_start",
+		"local_llm_stop",
+		"local_stt_download",
+		"local_stt_start",
+		"local_stt_stop",
+		"run_exec_task",
+		"resume_exec_task":
+		return defaultHeavyIPCTimeout
+	default:
+		return defaultStandardIPCTimeout
+	}
+}
 
 // LocalLLMStatus reports sanitized status of dive-launcher's managed local llama-server engine.
 type LocalLLMStatus struct {
@@ -117,11 +150,14 @@ type ExecTaskStatus struct {
 	TaskID           string
 	JobID            string
 	State            string
+	Stage            string
 	StepCount        int
 	MaxSteps         int
 	Summary          string
 	ClarifyQuestion  string
 	Detail           string
+	CanResume        bool
+	ResumableTaskID  string
 	CostNanoUSD      int64
 	CostTokens       int64
 	CostPricedReqs   int64
@@ -365,11 +401,13 @@ func (lc *LauncherClient) LocalSTTStop(ctx context.Context) (LauncherState, erro
 	})
 }
 
-// OpenOSExecutionSettings requests dive-launcher to open an allowlisted macOS Privacy pane
-// ("accessibility" or "input_monitoring").
+// OpenOSExecutionSettings requests dive-launcher to open an allowlisted OS Privacy/Settings pane.
+// Allowed targets: "accessibility", "input_monitoring", "execution", "microphone", "screen",
+// "privacy", "apps", "install_location", "startup".
 func (lc *LauncherClient) OpenOSExecutionSettings(ctx context.Context, target string) error {
 	switch target {
-	case "accessibility", "input_monitoring":
+	case "accessibility", "input_monitoring", "execution",
+		"microphone", "screen", "privacy", "apps", "install_location", "startup":
 	default:
 		return fmt.Errorf("uiclient: unsupported OS execution settings target %q", target)
 	}
@@ -377,6 +415,13 @@ func (lc *LauncherClient) OpenOSExecutionSettings(ctx context.Context, target st
 		Action: "open_os_execution_settings",
 		Target: target,
 	})
+	return err
+}
+
+// PruneCompletedCheckpoints requests dive-launcher to delete stale on-disk execution
+// checkpoints that are neither actively running nor currently resumable.
+func (lc *LauncherClient) PruneCompletedCheckpoints(ctx context.Context) error {
+	_, err := lc.sendIntent(ctx, ipc.UserIntentRequest{Action: "prune_completed_checkpoints"})
 	return err
 }
 
@@ -478,16 +523,52 @@ func (lc *LauncherClient) RevealAppInFinder(ctx context.Context) error {
 // RunExecTask submits a user-confirmed controlled-execution task intent strictly via MsgUserIntent.
 // dive-launcher rejects it unless controlled_exec mode is already active after double confirmation.
 func (lc *LauncherClient) RunExecTask(ctx context.Context, prompt, shareMode string, displayIDs []string, maxSteps int) (ExecTaskStatus, error) {
+	return lc.RunExecTaskWithPointer(ctx, prompt, shareMode, displayIDs, maxSteps, nil)
+}
+
+// RunExecTaskWithPointer submits a controlled-execution task intent optionally carrying the
+// desktop pointer coordinates captured when the user issued a voice/PTT command ("point & speak").
+func (lc *LauncherClient) RunExecTaskWithPointer(ctx context.Context, prompt, shareMode string, displayIDs []string, maxSteps int, ptr *domain.Point) (ExecTaskStatus, error) {
 	trimmedPrompt := strings.TrimSpace(prompt)
 	if trimmedPrompt == "" {
 		return ExecTaskStatus{}, errors.New("uiclient: execution task prompt must not be empty")
 	}
-	st, err := lc.sendIntent(ctx, ipc.UserIntentRequest{
+	req := ipc.UserIntentRequest{
 		Action:     "run_exec_task",
 		Prompt:     trimmedPrompt,
 		ShareMode:  strings.TrimSpace(shareMode),
 		DisplayIDs: append([]string(nil), displayIDs...),
 		MaxSteps:   maxSteps,
+	}
+	if ptr != nil && ptr.Valid() {
+		req.HasPointer = true
+		req.PointerX = ptr.X
+		req.PointerY = ptr.Y
+	}
+	st, err := lc.sendIntent(ctx, req)
+	if err != nil {
+		return ExecTaskStatus{}, err
+	}
+	if st.ExecTask != nil {
+		return *st.ExecTask, nil
+	}
+	return ExecTaskStatus{State: "running"}, nil
+}
+
+// ResumeExecTask resumes a previously paused controlled-execution task from a launcher-verified
+// checkpoint via MsgUserIntent, optionally carrying a user follow-up instruction.
+func (lc *LauncherClient) ResumeExecTask(ctx context.Context, resumeTaskID, followupPrompt, shareMode string, displayIDs []string, maxSteps int) (ExecTaskStatus, error) {
+	trimmedID := strings.TrimSpace(resumeTaskID)
+	if trimmedID == "" {
+		return ExecTaskStatus{}, errors.New("uiclient: resume task id must not be empty")
+	}
+	st, err := lc.sendIntent(ctx, ipc.UserIntentRequest{
+		Action:       "resume_exec_task",
+		ResumeTaskID: trimmedID,
+		Prompt:       strings.TrimSpace(followupPrompt),
+		ShareMode:    strings.TrimSpace(shareMode),
+		DisplayIDs:   append([]string(nil), displayIDs...),
+		MaxSteps:     maxSteps,
 	})
 	if err != nil {
 		return ExecTaskStatus{}, err
@@ -590,6 +671,8 @@ func convertCLIBridgeAgent(a ipc.CLIBridgeAgentStatus) CLIBridgeAgentInfo {
 
 // CLIBridgeDiscover queries dive-launcher for installed official CLI subscription bridges.
 func (lc *LauncherClient) CLIBridgeDiscover(ctx context.Context, allowTier2 bool) (CLIBridgeSnapshot, error) {
+	ctx, cancel := ensureContextTimeout(ctx, defaultStandardIPCTimeout)
+	defer cancel()
 	c, err := lc.activeClient()
 	if err != nil {
 		return CLIBridgeSnapshot{}, err
@@ -618,6 +701,8 @@ func (lc *LauncherClient) CLIBridgeProbe(ctx context.Context, agentID string, al
 	if agentID == "" {
 		return CLIBridgeAgentInfo{}, errors.New("uiclient: cli bridge agentID required")
 	}
+	ctx, cancel := ensureContextTimeout(ctx, defaultHeavyIPCTimeout)
+	defer cancel()
 	c, err := lc.activeClient()
 	if err != nil {
 		return CLIBridgeAgentInfo{}, err
@@ -652,7 +737,9 @@ func (lc *LauncherClient) CLIBridgeTurn(ctx context.Context, req CLIBridgeTurnRe
 	if len(req.ImagePNG) > 0 && !req.PrivacyCertified {
 		return CLIBridgeTurnResponse{}, errors.New("uiclient: cli bridge image attachment requires privacy exclusion certification")
 	}
-	if err := ctx.Err(); err != nil {
+	callCtx, cancel := ensureContextTimeout(ctx, defaultHeavyIPCTimeout)
+	defer cancel()
+	if err := callCtx.Err(); err != nil {
 		return CLIBridgeTurnResponse{}, err
 	}
 	c, err := lc.activeClient()
@@ -664,7 +751,7 @@ func (lc *LauncherClient) CLIBridgeTurn(ctx context.Context, req CLIBridgeTurnRe
 		requestTag = newCLIBridgeRequestTag()
 	}
 	var resp ipc.CLIBridgeResponse
-	if err := c.Call(ctx, ipc.MsgCLIBridge, ipc.CLIBridgeRequest{
+	if err := c.Call(callCtx, ipc.MsgCLIBridge, ipc.CLIBridgeRequest{
 		Action:           "turn",
 		AgentID:          strings.TrimSpace(req.AgentID),
 		ModelID:          strings.TrimSpace(req.ModelID),
@@ -676,11 +763,14 @@ func (lc *LauncherClient) CLIBridgeTurn(ctx context.Context, req CLIBridgeTurnRe
 		Epoch:            req.Epoch,
 		RequestTag:       requestTag,
 	}, &resp); err != nil {
-		if ctx.Err() != nil {
-			cancelCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		if callCtx.Err() != nil {
+			cancelCtx, cancelDone := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = lc.CLIBridgeCancel(cancelCtx, requestTag)
-			cancel()
-			return CLIBridgeTurnResponse{}, ctx.Err()
+			cancelDone()
+			if ctx != nil && ctx.Err() != nil {
+				return CLIBridgeTurnResponse{}, ctx.Err()
+			}
+			return CLIBridgeTurnResponse{}, callCtx.Err()
 		}
 		return CLIBridgeTurnResponse{}, err
 	}
@@ -699,6 +789,8 @@ func (lc *LauncherClient) CLIBridgeCancel(ctx context.Context, requestTag string
 	if requestTag == "" {
 		return errors.New("uiclient: cli bridge requestTag required")
 	}
+	ctx, cancel := ensureContextTimeout(ctx, defaultStandardIPCTimeout)
+	defer cancel()
 	c, err := lc.activeClient()
 	if err != nil {
 		return err
@@ -711,6 +803,8 @@ func (lc *LauncherClient) CLIBridgeCancel(ctx context.Context, requestTag string
 }
 
 func (lc *LauncherClient) sendIntent(ctx context.Context, req ipc.UserIntentRequest) (LauncherState, error) {
+	ctx, cancel := ensureContextTimeout(ctx, intentDefaultTimeout(req.Action))
+	defer cancel()
 	lc.mu.Lock()
 	c := lc.client
 	closed := lc.closed
@@ -772,11 +866,14 @@ func (lc *LauncherClient) sendIntent(ctx context.Context, req ipc.UserIntentRequ
 			TaskID:           resp.ExecTask.TaskID,
 			JobID:            resp.ExecTask.JobID,
 			State:            resp.ExecTask.State,
+			Stage:            sanitizeVisualText(resp.ExecTask.Stage, 32),
 			StepCount:        resp.ExecTask.StepCount,
 			MaxSteps:         resp.ExecTask.MaxSteps,
 			Summary:          sanitizeVisualText(resp.ExecTask.Summary, 256),
 			ClarifyQuestion:  sanitizeVisualText(resp.ExecTask.ClarifyQuestion, 256),
 			Detail:           sanitizeVisualText(resp.ExecTask.Detail, 512),
+			CanResume:        resp.ExecTask.CanResume,
+			ResumableTaskID:  sanitizeVisualText(resp.ExecTask.ResumableTaskID, 128),
 			CostNanoUSD:      resp.ExecTask.CostNanoUSD,
 			CostTokens:       resp.ExecTask.CostTokens,
 			CostPricedReqs:   resp.ExecTask.CostPricedReqs,
@@ -876,6 +973,8 @@ func (bc *BrokerReadClient) activeClient() (*ipc.Client, error) {
 
 // Status returns sanitized broker readiness and epoch status.
 func (bc *BrokerReadClient) Status(ctx context.Context) (BrokerStatus, error) {
+	ctx, cancel := ensureContextTimeout(ctx, defaultStandardIPCTimeout)
+	defer cancel()
 	c, err := bc.activeClient()
 	if err != nil {
 		return BrokerStatus{}, err
@@ -990,6 +1089,8 @@ func sanitizeActionVisualFeedback(src *ipc.ActionVisualFeedback) *ActionVisualFe
 
 // ListTasks returns read-only durable task summaries for the Replay picker.
 func (bc *BrokerReadClient) ListTasks(ctx context.Context, limit int) ([]TaskItem, error) {
+	ctx, cancel := ensureContextTimeout(ctx, defaultStandardIPCTimeout)
+	defer cancel()
 	c, err := bc.activeClient()
 	if err != nil {
 		return nil, err
@@ -1017,6 +1118,8 @@ func (bc *BrokerReadClient) ListTasks(ctx context.Context, limit int) ([]TaskIte
 
 // ListTaskSteps fetches one bounded, sanitized page of historical Replay steps for taskID.
 func (bc *BrokerReadClient) ListTaskSteps(ctx context.Context, taskID string, offset, limit int) (TaskStepsPage, error) {
+	ctx, cancel := ensureContextTimeout(ctx, defaultStandardIPCTimeout)
+	defer cancel()
 	c, err := bc.activeClient()
 	if err != nil {
 		return TaskStepsPage{}, err
@@ -1060,6 +1163,8 @@ func (bc *BrokerReadClient) ListTaskSteps(ctx context.Context, taskID string, of
 
 // ReadVFS reads one allowlisted read-only VFS document (e.g. notes.md or memory.md).
 func (bc *BrokerReadClient) ReadVFS(ctx context.Context, path string) (VFSFile, error) {
+	ctx, cancel := ensureContextTimeout(ctx, defaultStandardIPCTimeout)
+	defer cancel()
 	c, err := bc.activeClient()
 	if err != nil {
 		return VFSFile{}, err
@@ -1078,6 +1183,8 @@ func (bc *BrokerReadClient) ReadVFS(ctx context.Context, path string) (VFSFile, 
 
 // EmergencyStop triggers immediate broker-wide epoch revocation and held-input cleanup.
 func (bc *BrokerReadClient) EmergencyStop(ctx context.Context, reason domain.RevocationReason, detail string) (StopResult, error) {
+	ctx, cancel := ensureContextTimeout(ctx, defaultStandardIPCTimeout)
+	defer cancel()
 	c, err := bc.activeClient()
 	if err != nil {
 		return StopResult{}, err
@@ -1121,6 +1228,8 @@ func (bc *BrokerReadClient) ClearDataScope(ctx context.Context, scope string, us
 	default:
 		return 0, fmt.Errorf("uiclient: invalid data clear scope %q", scope)
 	}
+	ctx, cancel := ensureContextTimeout(ctx, defaultStandardIPCTimeout)
+	defer cancel()
 	bc.mu.Lock()
 	c := bc.client
 	closed := bc.closed

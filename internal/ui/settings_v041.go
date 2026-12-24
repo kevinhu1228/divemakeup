@@ -20,18 +20,26 @@ import (
 // interactive global shortcut recorders (MyGo beta.14 ui.ShortcutRecorder) with recording-time
 // global-shortcut pause, and strictly opt-in in-app GitHub Release checking (Codex P1-5, P1-11, Pi Shard 3).
 type V041ControlSection struct {
-	TogglePTTShortcut     *ui.Signal[ui.KeyShortcut]
-	EmergencyStopShortcut *ui.Signal[ui.KeyShortcut]
-	ShortcutStatusText    *ui.Signal[string]
-	ShortcutStatusError   *ui.Signal[bool]
+	TogglePTTShortcut        *ui.Signal[ui.KeyShortcut]
+	EmergencyStopShortcut    *ui.Signal[ui.KeyShortcut]
+	ShortcutStatusText       *ui.Signal[string]
+	ShortcutStatusError      *ui.Signal[bool]
+	ShortcutTesting          *ui.Signal[bool]
+	ShortcutTestPassed       *ui.Signal[bool]
+	ShortcutTestProbe        *ui.Signal[ui.KeyShortcut]
+	ShortcutConflictDetected *ui.Signal[bool]
+	ShortcutConflictDetail   *ui.Signal[string]
+	ShortcutIslandOnly       *ui.Signal[bool]
 
 	CheckingUpdate    *ui.Signal[bool]
 	UpdateStatusText  *ui.Signal[string]
 	UpdateStatusError *ui.Signal[bool]
 	UpdateReleaseURL  *ui.Signal[string]
 
-	OnCheckUpdate       func(ctx context.Context) config.ReleaseCheckResult
-	OnShortcutRecording func(recording bool) // Pauses/resumes active OS global shortcuts while recording (Pi Shard 3 P1-2).
+	OnCheckUpdate          func(ctx context.Context) config.ReleaseCheckResult
+	OnShortcutRecording    func(recording bool) // Pauses/resumes active OS global shortcuts while recording (Pi Shard 3 P1-2).
+	OnVoiceShortcutTesting func(testing bool)   // Pauses/resumes only the voice (PTT) shortcut while testing so Emergency Stop stays registered.
+	OnDisableGlobalHotkey  func()
 
 	cancelMu     sync.Mutex
 	updateCancel context.CancelFunc
@@ -52,14 +60,20 @@ func parseShortcutOrDefault(acc, fallback string) ui.KeyShortcut {
 // NewV041ControlSection initializes shortcut recorder and update-check signals from cfg.
 func NewV041ControlSection(cfg config.Config) *V041ControlSection {
 	return &V041ControlSection{
-		TogglePTTShortcut:     ui.NewSignal(parseShortcutOrDefault(cfg.UI.EffectiveTogglePTTHotkey(), config.DefaultTogglePTTHotkey)),
-		EmergencyStopShortcut: ui.NewSignal(parseShortcutOrDefault(cfg.UI.EffectiveEmergencyStopHotkey(), config.DefaultEmergencyStopHotkey)),
-		ShortcutStatusText:    ui.NewSignal(""),
-		ShortcutStatusError:   ui.NewSignal(false),
-		CheckingUpdate:        ui.NewSignal(false),
-		UpdateStatusText:      ui.NewSignal(""),
-		UpdateStatusError:     ui.NewSignal(false),
-		UpdateReleaseURL:      ui.NewSignal(""),
+		TogglePTTShortcut:        ui.NewSignal(parseShortcutOrDefault(cfg.UI.EffectiveTogglePTTHotkey(), config.DefaultTogglePTTHotkey)),
+		EmergencyStopShortcut:    ui.NewSignal(parseShortcutOrDefault(cfg.UI.EffectiveEmergencyStopHotkey(), config.DefaultEmergencyStopHotkey)),
+		ShortcutStatusText:       ui.NewSignal(""),
+		ShortcutStatusError:      ui.NewSignal(false),
+		ShortcutTesting:          ui.NewSignal(false),
+		ShortcutTestPassed:       ui.NewSignal(false),
+		ShortcutTestProbe:        ui.NewSignal(ui.KeyShortcut{}),
+		ShortcutConflictDetected: ui.NewSignal(false),
+		ShortcutConflictDetail:   ui.NewSignal(""),
+		ShortcutIslandOnly:       ui.NewSignal(false),
+		CheckingUpdate:           ui.NewSignal(false),
+		UpdateStatusText:         ui.NewSignal(""),
+		UpdateStatusError:        ui.NewSignal(false),
+		UpdateReleaseURL:         ui.NewSignal(""),
 	}
 }
 
@@ -68,10 +82,25 @@ func (sec *V041ControlSection) SyncFromConfig(cfg config.Config) {
 	if sec == nil {
 		return
 	}
+	if sec.ShortcutTesting != nil && sec.ShortcutTesting.Get() {
+		sec.CancelShortcutTest(LangEN)
+	}
 	sec.TogglePTTShortcut.Set(parseShortcutOrDefault(cfg.UI.EffectiveTogglePTTHotkey(), config.DefaultTogglePTTHotkey))
 	sec.EmergencyStopShortcut.Set(parseShortcutOrDefault(cfg.UI.EffectiveEmergencyStopHotkey(), config.DefaultEmergencyStopHotkey))
 	sec.ShortcutStatusText.Set("")
 	sec.ShortcutStatusError.Set(false)
+	if sec.ShortcutTestPassed != nil {
+		sec.ShortcutTestPassed.Set(false)
+	}
+	if sec.ShortcutTestProbe != nil {
+		sec.ShortcutTestProbe.Set(ui.KeyShortcut{})
+	}
+	if sec.ShortcutConflictDetected != nil {
+		sec.ShortcutConflictDetected.Set(false)
+	}
+	if sec.ShortcutConflictDetail != nil {
+		sec.ShortcutConflictDetail.Set("")
+	}
 	sec.CancelPendingUpdateCheck()
 	sec.CheckingUpdate.Set(false)
 }
@@ -248,10 +277,257 @@ func (sec *V041ControlSection) resetDefaultShortcuts(lang Language) {
 	if sec == nil {
 		return
 	}
+	if sec.ShortcutTesting != nil && sec.ShortcutTesting.Get() {
+		sec.CancelShortcutTest(lang)
+	}
 	sec.TogglePTTShortcut.Set(parseShortcutOrDefault(config.DefaultTogglePTTHotkey, config.DefaultTogglePTTHotkey))
 	sec.EmergencyStopShortcut.Set(parseShortcutOrDefault(config.DefaultEmergencyStopHotkey, config.DefaultEmergencyStopHotkey))
 	sec.ShortcutStatusError.Set(false)
 	sec.ShortcutStatusText.Set(v041Text(lang, "defaults_restored"))
+	if sec.ShortcutTestPassed != nil {
+		sec.ShortcutTestPassed.Set(false)
+	}
+	if sec.ShortcutConflictDetected != nil {
+		sec.ShortcutConflictDetected.Set(false)
+	}
+	if sec.ShortcutConflictDetail != nil {
+		sec.ShortcutConflictDetail.Set("")
+	}
+	if sec.ShortcutIslandOnly != nil {
+		sec.ShortcutIslandOnly.Set(false)
+	}
+}
+
+func (sec *V041ControlSection) notifyVoiceShortcutTesting(testing bool) {
+	if sec == nil {
+		return
+	}
+	if sec.OnVoiceShortcutTesting != nil {
+		sec.OnVoiceShortcutTesting(testing)
+		return
+	}
+	if sec.OnShortcutRecording != nil {
+		sec.OnShortcutRecording(testing)
+	}
+}
+
+// StartShortcutTest enters lightweight live shortcut verification mode so the user can press
+// the configured key combination once and see green confirmation before saving.
+func (sec *V041ControlSection) StartShortcutTest(lang Language) {
+	if sec == nil {
+		return
+	}
+	if sec.ShortcutTestPassed != nil {
+		sec.ShortcutTestPassed.Set(false)
+	}
+	if sec.ShortcutTestProbe != nil {
+		sec.ShortcutTestProbe.Set(ui.KeyShortcut{})
+	}
+	if sec.ShortcutTesting != nil && !sec.ShortcutTesting.Get() {
+		sec.ShortcutTesting.Set(true)
+		sec.notifyVoiceShortcutTesting(true)
+	}
+	sec.ShortcutStatusError.Set(false)
+	sec.ShortcutStatusText.Set(v092Label(lang, "shortcut_test_listening"))
+}
+
+// CancelShortcutTest exits shortcut verification mode and resumes paused OS global shortcuts.
+func (sec *V041ControlSection) CancelShortcutTest(lang Language) {
+	if sec == nil {
+		return
+	}
+	wasTesting := sec.ShortcutTesting != nil && sec.ShortcutTesting.Get()
+	if sec.ShortcutTesting != nil {
+		sec.ShortcutTesting.Set(false)
+	}
+	if sec.ShortcutTestProbe != nil {
+		sec.ShortcutTestProbe.Set(ui.KeyShortcut{})
+	}
+	if wasTesting {
+		sec.notifyVoiceShortcutTesting(false)
+	}
+	if sec.ShortcutStatusText != nil && sec.ShortcutStatusText.Get() == v092Label(lang, "shortcut_test_listening") {
+		sec.ShortcutStatusText.Set("")
+		sec.ShortcutStatusError.Set(false)
+	}
+}
+
+// MarkShortcutConflict surfaces the non-blocking conflict/fallback bar with one-click alternatives.
+func (sec *V041ControlSection) MarkShortcutConflict(detail string, lang Language) {
+	if sec == nil {
+		return
+	}
+	if sec.ShortcutTestPassed != nil {
+		sec.ShortcutTestPassed.Set(false)
+	}
+	if sec.ShortcutConflictDetected != nil {
+		sec.ShortcutConflictDetected.Set(true)
+	}
+	if sec.ShortcutConflictDetail != nil {
+		sec.ShortcutConflictDetail.Set(strings.TrimSpace(detail))
+	}
+	sec.ShortcutStatusError.Set(true)
+	sec.ShortcutStatusText.Set(v092Label(lang, "shortcut_conflict_fallback_hint"))
+}
+
+// VerifyAndRecordTestKey validates a captured test keystroke against OS conflicts and the
+// currently configured voice shortcut. Returns true when verified usable.
+func (sec *V041ControlSection) VerifyAndRecordTestKey(ks ui.KeyShortcut, lang Language) bool {
+	if sec == nil || ks.IsZero() {
+		return false
+	}
+	wasTesting := sec.ShortcutTesting != nil && sec.ShortcutTesting.Get()
+	if sec.ShortcutTesting != nil {
+		sec.ShortcutTesting.Set(false)
+	}
+	if sec.ShortcutTestProbe != nil {
+		sec.ShortcutTestProbe.Set(ui.KeyShortcut{})
+	}
+	if wasTesting {
+		sec.notifyVoiceShortcutTesting(false)
+	}
+	acc := ks.Accelerator()
+	if conflict, owner := config.DetectHotkeyConflict(acc); conflict {
+		sec.MarkShortcutConflict(owner, lang)
+		return false
+	}
+	target := ""
+	if sec.TogglePTTShortcut != nil && !sec.TogglePTTShortcut.Get().IsZero() {
+		target = sec.TogglePTTShortcut.Get().Accelerator()
+	}
+	if target != "" {
+		if conflict, owner := config.DetectHotkeyConflict(target); conflict {
+			sec.MarkShortcutConflict(owner, lang)
+			return false
+		}
+		if !config.SameHostHotkey(acc, target) {
+			if sec.ShortcutTestPassed != nil {
+				sec.ShortcutTestPassed.Set(false)
+			}
+			sec.ShortcutStatusError.Set(true)
+			sec.ShortcutStatusText.Set(v092Label(lang, "shortcut_test_mismatch"))
+			return false
+		}
+	}
+	if sec.ShortcutConflictDetected != nil {
+		sec.ShortcutConflictDetected.Set(false)
+	}
+	if sec.ShortcutConflictDetail != nil {
+		sec.ShortcutConflictDetail.Set("")
+	}
+	if sec.ShortcutIslandOnly != nil {
+		sec.ShortcutIslandOnly.Set(false)
+	}
+	if sec.ShortcutTestPassed != nil {
+		sec.ShortcutTestPassed.Set(true)
+	}
+	sec.ShortcutStatusError.Set(false)
+	sec.ShortcutStatusText.Set(v092Label(lang, "shortcut_test_passed"))
+	return true
+}
+
+// FallbackShortcutCandidate returns a safe alternate voice hotkey combo avoiding the current one.
+func (sec *V041ControlSection) FallbackShortcutCandidate() string {
+	const altCombo = "CmdOrCtrl+Alt+Space"
+	cur := ""
+	if sec != nil && sec.TogglePTTShortcut != nil && !sec.TogglePTTShortcut.Get().IsZero() {
+		cur = sec.TogglePTTShortcut.Get().Accelerator()
+	}
+	if cur != "" && config.SameHostHotkey(cur, config.DefaultTogglePTTHotkey) {
+		return altCombo
+	}
+	return config.DefaultTogglePTTHotkey
+}
+
+// ApplyFallbackShortcut switches TogglePTTShortcut to a validated non-conflicting backup combination.
+func (sec *V041ControlSection) ApplyFallbackShortcut(acc string, lang Language) bool {
+	if sec == nil {
+		return false
+	}
+	fail := func() bool {
+		if sec.ShortcutStatusError != nil {
+			sec.ShortcutStatusError.Set(true)
+		}
+		if sec.ShortcutStatusText != nil {
+			sec.ShortcutStatusText.Set(v092Label(lang, "shortcut_fallback_failed"))
+		}
+		return false
+	}
+	acc = strings.TrimSpace(acc)
+	if err := config.ValidateHotkey(acc); err != nil {
+		return fail()
+	}
+	if conflict, _ := config.DetectHotkeyConflict(acc); conflict {
+		return fail()
+	}
+	if sec.EmergencyStopShortcut != nil {
+		if stop := sec.EmergencyStopShortcut.Get(); !stop.IsZero() && config.HotkeysCollide(acc, stop.Accelerator()) {
+			return fail()
+		}
+	}
+	ks, err := ui.ParseKeyShortcut(acc)
+	if err != nil || ks.IsZero() {
+		return fail()
+	}
+	if sec.ShortcutTesting != nil && sec.ShortcutTesting.Get() {
+		sec.CancelShortcutTest(lang)
+	}
+	sec.TogglePTTShortcut.Set(ks)
+	if sec.ShortcutConflictDetected != nil {
+		sec.ShortcutConflictDetected.Set(false)
+	}
+	if sec.ShortcutConflictDetail != nil {
+		sec.ShortcutConflictDetail.Set("")
+	}
+	if sec.ShortcutIslandOnly != nil {
+		sec.ShortcutIslandOnly.Set(false)
+	}
+	if sec.ShortcutTestPassed != nil {
+		sec.ShortcutTestPassed.Set(false)
+	}
+	sec.ShortcutStatusError.Set(false)
+	sec.ShortcutStatusText.Set(v041Text(lang, "defaults_restored"))
+	return true
+}
+
+// UseIslandOnlyFallback lets users bypass global hotkey conflicts completely without getting stuck.
+func (sec *V041ControlSection) UseIslandOnlyFallback(lang Language) {
+	if sec == nil {
+		return
+	}
+	if sec.ShortcutTesting != nil && sec.ShortcutTesting.Get() {
+		sec.CancelShortcutTest(lang)
+	}
+	if sec.ShortcutIslandOnly != nil {
+		sec.ShortcutIslandOnly.Set(true)
+	}
+	if sec.ShortcutConflictDetected != nil {
+		sec.ShortcutConflictDetected.Set(false)
+	}
+	if sec.ShortcutConflictDetail != nil {
+		sec.ShortcutConflictDetail.Set("")
+	}
+	if sec.ShortcutTestPassed != nil {
+		sec.ShortcutTestPassed.Set(false)
+	}
+	sec.ShortcutStatusError.Set(false)
+	sec.ShortcutStatusText.Set(v092Label(lang, "shortcut_island_only_saved"))
+	if sec.OnDisableGlobalHotkey != nil {
+		sec.OnDisableGlobalHotkey()
+	}
+}
+
+func isHotkeyRelatedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "global shortcut") ||
+		strings.Contains(msg, "hotkey") ||
+		strings.Contains(msg, "already registered") ||
+		strings.Contains(msg, "conflict") ||
+		strings.Contains(msg, "portal") ||
+		strings.Contains(msg, "wayland")
 }
 
 func renderInteractiveShortcutsCard(state *SettingsState, c Copy) {
@@ -271,7 +547,7 @@ func renderInteractiveShortcutsCard(state *SettingsState, c Copy) {
 		}
 	}
 
-	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
 		ui.Text(c.ShortcutVoiceLabel).Style(styleBodyLabel)
 		ui.Spacer()
 		ui.ShortcutRecorder(sec.TogglePTTShortcut).
@@ -286,9 +562,11 @@ func renderInteractiveShortcutsCard(state *SettingsState, c Copy) {
 					return err
 				}
 				if conflict, owner := config.DetectHotkeyConflict(acc); conflict {
+					sec.MarkShortcutConflict(owner, state.Lang.Get())
 					return fmt.Errorf("conflicts with %s", owner)
 				}
 				if stop := sec.EmergencyStopShortcut.Get(); !stop.IsZero() && config.HotkeysCollide(acc, stop.Accelerator()) {
+					sec.MarkShortcutConflict(config.ErrHotkeyCollision.Error(), state.Lang.Get())
 					return config.ErrHotkeyCollision
 				}
 				return nil
@@ -296,7 +574,100 @@ func renderInteractiveShortcutsCard(state *SettingsState, c Copy) {
 			OnChange(func() {
 				sec.ShortcutStatusText.Set("")
 				sec.ShortcutStatusError.Set(false)
+				if sec.ShortcutTestPassed != nil {
+					sec.ShortcutTestPassed.Set(false)
+				}
+				if sec.ShortcutConflictDetected != nil {
+					sec.ShortcutConflictDetected.Set(false)
+				}
+				if sec.ShortcutConflictDetail != nil {
+					sec.ShortcutConflictDetail.Set("")
+				}
+				if sec.ShortcutIslandOnly != nil {
+					sec.ShortcutIslandOnly.Set(false)
+				}
 			})
+
+		ui.Dynamic(func() {
+			curLang := state.Lang.Get()
+			testingNow := sec.ShortcutTesting != nil && sec.ShortcutTesting.Get()
+			btnLbl := v092Label(curLang, "shortcut_test_btn")
+			if testingNow {
+				btnLbl = v092Label(curLang, "shortcut_test_cancel")
+			}
+			ui.Row().Style(styleGhostPillBtn, style.NoShrink(true)).Label(btnLbl).OnClick(func() {
+				if testingNow {
+					sec.CancelShortcutTest(curLang)
+					return
+				}
+				sec.StartShortcutTest(curLang)
+			}).Children(func() {
+				ui.Text(btnLbl).Style(style.FontSize(12), style.FontWeight(style.Medium), style.TextColor(tokInkPrimary), style.NoWrap(true))
+			})
+		})
+	})
+
+	ui.Dynamic(func() {
+		if sec.ShortcutTesting == nil || !sec.ShortcutTesting.Get() || sec.ShortcutTestProbe == nil {
+			return
+		}
+		curLang := state.Lang.Get()
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+			ui.Text(v092Label(curLang, "shortcut_test_listening")).Style(styleMutedCaption, style.Grow(1))
+			rec := ui.ShortcutRecorder(sec.ShortcutTestProbe).
+				Label(v092Label(curLang, "shortcut_test_listening")).
+				Placeholder(v092Label(curLang, "shortcut_test_btn")).
+				OnRecording(func(recording bool) {
+					if !recording && sec.ShortcutTesting != nil && sec.ShortcutTesting.Get() && sec.ShortcutTestProbe.Get().IsZero() {
+						sec.CancelShortcutTest(curLang)
+					}
+				})
+			rec.OnChange(func() {
+				ks := sec.ShortcutTestProbe.Get()
+				if !ks.IsZero() {
+					sec.VerifyAndRecordTestKey(ks, curLang)
+				}
+			})
+			rec.Record()
+		})
+	})
+
+	ui.Dynamic(func() {
+		if sec.ShortcutConflictDetected == nil || !sec.ShortcutConflictDetected.Get() {
+			return
+		}
+		curLang := state.Lang.Get()
+		fallbackAcc := sec.FallbackShortcutCandidate()
+		fallbackKey := "shortcut_use_shift_space"
+		if fallbackAcc == "CmdOrCtrl+Alt+Space" {
+			fallbackKey = "shortcut_use_alt_space"
+		}
+		fallbackLbl := v092Label(curLang, fallbackKey)
+		islandLbl := v092Label(curLang, "shortcut_island_only_btn")
+		conflictDetail := ""
+		if sec.ShortcutConflictDetail != nil {
+			conflictDetail = strings.TrimSpace(sec.ShortcutConflictDetail.Get())
+		}
+		ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+			if conflictDetail != "" {
+				ui.Text(conflictDetail).Style(style.FontSize(12), style.FontWeight(style.Medium), style.TextColor(tokStatusDangerFg))
+			}
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+				ui.Row().Style(styleGhostPillBtn, style.NoShrink(true)).Label(fallbackLbl).OnClick(func() {
+					if !sec.ApplyFallbackShortcut(fallbackAcc, curLang) {
+						sec.ShortcutStatusError.Set(true)
+						sec.ShortcutStatusText.Set(v092Label(curLang, "shortcut_fallback_failed"))
+					}
+				}).Children(func() {
+					ui.Text(fallbackLbl).Style(style.FontSize(12), style.FontWeight(style.Medium), style.TextColor(tokAccentInk), style.NoWrap(true))
+				})
+				ui.Row().Style(styleGhostPillBtn, style.NoShrink(true)).Label(islandLbl).OnClick(func() {
+					sec.UseIslandOnlyFallback(curLang)
+				}).Children(func() {
+					ui.Text(islandLbl).Style(style.FontSize(12), style.FontWeight(style.Medium), style.TextColor(tokInkSecondary), style.NoWrap(true))
+				})
+			})
+		})
 	})
 
 	renderGlacierDivider()
@@ -339,8 +710,12 @@ func renderInteractiveShortcutsCard(state *SettingsState, c Copy) {
 	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
 		ui.Dynamic(func() {
 			msg := strings.TrimSpace(sec.ShortcutStatusText.Get())
+			passed := sec.ShortcutTestPassed != nil && sec.ShortcutTestPassed.Get()
+			if passed && msg == "" {
+				msg = v092Label(state.Lang.Get(), "shortcut_test_passed")
+			}
 			if msg == "" {
-				hint := v041Text(lang, "shortcut_hint")
+				hint := v041Text(state.Lang.Get(), "shortcut_hint")
 				ui.Text(hint).Style(styleMutedCaption, style.Grow(1))
 				return
 			}
@@ -348,10 +723,15 @@ func renderInteractiveShortcutsCard(state *SettingsState, c Copy) {
 			if sec.ShortcutStatusError.Get() {
 				col = tokStatusDangerFg
 			}
-			ui.Text(msg).Style(style.FontSize(12), style.FontWeight(style.Medium), style.TextColor(col), style.Grow(1))
+			ui.Row().Style(style.Grow(1), style.Align(style.Center), style.Gap(6)).Children(func() {
+				if passed && !sec.ShortcutStatusError.Get() {
+					ui.Icon(iconCheck).Style(style.Width(13), style.Height(13), style.TextColor(tokStatusOKFg))
+				}
+				ui.Text(msg).Style(style.FontSize(12), style.FontWeight(style.Medium), style.TextColor(col), style.Grow(1))
+			})
 		})
 		ui.Row().Style(styleGhostPillBtn, style.NoShrink(true)).Label(resetLabel).OnClick(func() {
-			sec.resetDefaultShortcuts(lang)
+			sec.resetDefaultShortcuts(state.Lang.Get())
 		}).Children(func() {
 			ui.Text(resetLabel).Style(style.FontSize(12), style.FontWeight(style.Medium), style.TextColor(tokInkPrimary), style.NoWrap(true))
 		})
@@ -733,4 +1113,96 @@ func saveConfigWithGlobalShortcuts(
 		}
 	}
 	return nil
+}
+
+// shortcutPauseState tracks independent reference counts for full shortcut recording
+// (pauses both PTT and Emergency Stop) and voice shortcut testing (pauses only PTT so
+// Emergency Stop remains registered at all times).
+type shortcutPauseState struct {
+	recordingDepth   int
+	voiceTestDepth   int
+	pausedForRecord  bool
+	pausedPTTForTest bool
+}
+
+func (p *shortcutPauseState) setFullRecording(reg shortcutRegistrar, recording bool, activePTT, activeStop string, pttFn, stopFn func()) {
+	if recording {
+		p.recordingDepth++
+		if !p.pausedForRecord {
+			if !p.pausedPTTForTest && activePTT != "" {
+				reg.Unregister(activePTT)
+			}
+			if activeStop != "" {
+				reg.Unregister(activeStop)
+			}
+			p.pausedForRecord = true
+		}
+		return
+	}
+	if p.recordingDepth > 0 {
+		p.recordingDepth--
+	}
+	if p.recordingDepth == 0 && p.pausedForRecord {
+		if !p.pausedPTTForTest && activePTT != "" {
+			_ = reg.Register(activePTT, pttFn)
+		}
+		if activeStop != "" {
+			_ = reg.Register(activeStop, stopFn)
+		}
+		p.pausedForRecord = false
+	}
+}
+
+func (p *shortcutPauseState) setVoiceTesting(reg shortcutRegistrar, testing, islandOnly bool, activePTT string, pttFn func()) {
+	if testing {
+		p.voiceTestDepth++
+		if !p.pausedForRecord && !p.pausedPTTForTest {
+			if activePTT != "" {
+				reg.Unregister(activePTT)
+			}
+			p.pausedPTTForTest = true
+		}
+		return
+	}
+	if p.voiceTestDepth > 0 {
+		p.voiceTestDepth--
+	}
+	if p.voiceTestDepth == 0 && p.pausedPTTForTest {
+		if !p.pausedForRecord && !islandOnly && activePTT != "" {
+			_ = reg.Register(activePTT, pttFn)
+		}
+		p.pausedPTTForTest = false
+	}
+}
+
+// disableGlobalPTTHotkey unregisters the active voice shortcut while leaving Emergency Stop intact.
+func disableGlobalPTTHotkey(reg shortcutRegistrar, pausedForRecord bool, activePTT string) string {
+	if !pausedForRecord && activePTT != "" {
+		reg.Unregister(activePTT)
+	}
+	return ""
+}
+
+// rebindGlobalShortcutsRespectingIslandOnly skips re-registering the voice (PTT) shortcut when the
+// user chose island-only mode for the current session, while keeping Emergency Stop active.
+func rebindGlobalShortcutsRespectingIslandOnly(
+	reg shortcutRegistrar,
+	islandOnly bool,
+	pausedForRecord bool,
+	oldPTT, oldStop, wantPTT, wantStop string,
+	pttFn, stopFn func(),
+) (nextPTT, nextStop string, err error) {
+	if !islandOnly {
+		return RebindGlobalShortcutPairAtomically(reg, oldPTT, oldStop, wantPTT, wantStop, pttFn, stopFn)
+	}
+	oldPTT = disableGlobalPTTHotkey(reg, pausedForRecord, oldPTT)
+	nextStop = oldStop
+	if !pausedForRecord && strings.TrimSpace(wantStop) != "" {
+		if s, sErr := RebindGlobalShortcutAtomically(reg, oldStop, wantStop, stopFn); sErr != nil {
+			return oldPTT, oldStop, sErr
+		} else {
+			nextStop = s
+		}
+	}
+	return "", nextStop, nil
 }

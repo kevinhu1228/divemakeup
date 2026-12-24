@@ -147,8 +147,8 @@ func TestV079_OpenCodeGoConsentVaultAndDiagnostics(t *testing.T) {
 	if !rep.ConfiguredKeySlots[string(config.SecretKeyOpenCodeGoAPIKey)] {
 		t.Fatalf("expected ConfiguredKeySlots[%q]=true, got %+v", config.SecretKeyOpenCodeGoAPIKey, rep.ConfiguredKeySlots)
 	}
-	if rep.AppVersion != "0.9.1" {
-		t.Fatalf("SanitizedSupportReport.AppVersion = %q, want 0.9.1", rep.AppVersion)
+	if rep.AppVersion != "0.9.2" {
+		t.Fatalf("SanitizedSupportReport.AppVersion = %q, want 0.9.2", rep.AppVersion)
 	}
 }
 

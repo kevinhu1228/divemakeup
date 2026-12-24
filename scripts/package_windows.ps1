@@ -8,6 +8,9 @@ param(
     [ValidateSet("thin", "bundled")]
     [string]$BundleMode = "thin",
     [string]$LocalLLMDir = "",
+    [string]$UnsignedBinOutDir = "",
+    [string]$SignedBinDir = "",
+    [switch]$BuildOnly,
     [switch]$RequireMsix,
     [switch]$RequireSignature
 )
@@ -137,19 +140,46 @@ try {
     $CliLdFlags = "-s -w -X github.com/web-casa/divemakeup/internal/launcher.Version=$Version -X github.com/web-casa/divemakeup/internal/ui.AppVersion=$Version"
 
     $AllBins = @("dive", "dive-approval", "dive-launcher", "dive-broker", "dive-supervisor", "dive-runtime", "dive-mcp")
-    foreach ($bin in @("dive", "dive-approval", "dive-launcher")) {
-        Write-Host "  -> building ./cmd/$bin (windows/$Arch, windowsgui)"
-        & $GoBin build -trimpath -ldflags="$GuiLdFlags" -o (Join-Path $StageDir "$bin.exe") "./cmd/$bin"
-        if ($LASTEXITCODE -ne 0) { throw "build $bin failed" }
+    if (-not [string]::IsNullOrWhiteSpace($SignedBinDir)) {
+        if (-not (Test-Path $SignedBinDir)) {
+            throw "-SignedBinDir path '$SignedBinDir' does not exist"
+        }
+        Write-Host "  -> Staging pre-signed Windows binaries from $SignedBinDir"
+        foreach ($bin in $AllBins) {
+            $srcExe = Join-Path $SignedBinDir "$bin.exe"
+            if (-not (Test-Path $srcExe)) {
+                throw "Missing pre-signed binary '$srcExe' in -SignedBinDir"
+            }
+            Copy-Item $srcExe (Join-Path $StageDir "$bin.exe") -Force
+        }
+    } else {
+        foreach ($bin in @("dive", "dive-approval", "dive-launcher")) {
+            Write-Host "  -> building ./cmd/$bin (windows/$Arch, windowsgui)"
+            & $GoBin build -trimpath -ldflags="$GuiLdFlags" -o (Join-Path $StageDir "$bin.exe") "./cmd/$bin"
+            if ($LASTEXITCODE -ne 0) { throw "build $bin failed" }
+        }
+        foreach ($bin in @("dive-broker", "dive-supervisor", "dive-runtime", "dive-mcp")) {
+            Write-Host "  -> building ./cmd/$bin (windows/$Arch)"
+            & $GoBin build -trimpath -ldflags="$CliLdFlags" -o (Join-Path $StageDir "$bin.exe") "./cmd/$bin"
+            if ($LASTEXITCODE -ne 0) { throw "build $bin failed" }
+        }
     }
-    foreach ($bin in @("dive-broker", "dive-supervisor", "dive-runtime", "dive-mcp")) {
-        Write-Host "  -> building ./cmd/$bin (windows/$Arch)"
-        & $GoBin build -trimpath -ldflags="$CliLdFlags" -o (Join-Path $StageDir "$bin.exe") "./cmd/$bin"
-        if ($LASTEXITCODE -ne 0) { throw "build $bin failed" }
+
+    if (-not [string]::IsNullOrWhiteSpace($UnsignedBinOutDir)) {
+        New-Item -ItemType Directory -Force -Path $UnsignedBinOutDir | Out-Null
+        foreach ($bin in $AllBins) {
+            Copy-Item (Join-Path $StageDir "$bin.exe") (Join-Path $UnsignedBinOutDir "$bin.exe") -Force
+        }
+        Write-Host "  -> Exported 7 unsigned Windows binaries to $UnsignedBinOutDir"
+        if ($BuildOnly) {
+            return
+        }
+    } elseif ($BuildOnly) {
+        throw "-BuildOnly requires -UnsignedBinOutDir"
     }
 
     # Codex 7.3 P1: Sign & verify ALL 7 EXEs BEFORE archiving into Portable ZIP or MSIX!
-    if ($HasSignCert) {
+    if ($HasSignCert -and [string]::IsNullOrWhiteSpace($SignedBinDir)) {
         foreach ($bin in $AllBins) {
             $exePath = Join-Path $StageDir "$bin.exe"
             & $SignToolPath sign /fd SHA256 /sha1 $ImportedCertThumbprint /tr "http://timestamp.digicert.com" /td SHA256 $exePath

@@ -31,6 +31,7 @@ import (
 	"github.com/web-casa/divemakeup/internal/platform/observe"
 	"github.com/web-casa/divemakeup/internal/ports"
 	"github.com/web-casa/divemakeup/internal/privacy"
+	"github.com/web-casa/divemakeup/internal/skills"
 	"github.com/web-casa/divemakeup/internal/telemetry"
 )
 
@@ -217,14 +218,45 @@ const (
 	defaultApprovalWait    = 60 * time.Second
 	maxRunTimeout          = 30 * time.Minute
 	progressLinePrefix     = "DIVE_PROGRESS:"
+	maxSkillGuidanceRunes  = 800
+	maxFollowupPromptRunes = 4096
+	minSkillAppMatchScore  = 2.2
+	minSkillQueryOnlyScore = 1.5
 )
 
 type stdinBootstrapPayload struct {
-	TicketPath string `json:"ticket_path"`
-	Prompt     string `json:"prompt"`
+	TicketPath     string  `json:"ticket_path"`
+	Prompt         string  `json:"prompt"`
+	FollowupPrompt string  `json:"followup_prompt,omitempty"`
+	MaxSteps       int     `json:"max_steps,omitempty"`
+	HasPointer     bool    `json:"has_pointer,omitempty"`
+	PointerX       float64 `json:"pointer_x,omitempty"`
+	PointerY       float64 `json:"pointer_y,omitempty"`
+}
+
+func extractBootstrapUserPointer(boot stdinBootstrapPayload) *domain.Point {
+	if !boot.HasPointer {
+		return nil
+	}
+	pt := domain.Point{X: boot.PointerX, Y: boot.PointerY}
+	if !pt.Valid() {
+		return nil
+	}
+	return &pt
+}
+
+func defaultAXQueryTimeoutForOS(goos string) time.Duration {
+	if strings.EqualFold(strings.TrimSpace(goos), "windows") {
+		return 1500 * time.Millisecond
+	}
+	return 450 * time.Millisecond
 }
 
 func readStdinBootstrap(r io.Reader) (stdinBootstrapPayload, error) {
+	return readStdinBootstrapForMode(r, false)
+}
+
+func readStdinBootstrapForMode(r io.Reader, allowEmptyPrompt bool) (stdinBootstrapPayload, error) {
 	raw, err := io.ReadAll(io.LimitReader(r, maxStdinBootstrapBytes+1))
 	if err != nil {
 		return stdinBootstrapPayload{}, fmt.Errorf("read stdin bootstrap: %w", err)
@@ -245,10 +277,215 @@ func readStdinBootstrap(r io.Reader) (stdinBootstrapPayload, error) {
 	}
 	payload.TicketPath = strings.TrimSpace(payload.TicketPath)
 	payload.Prompt = strings.TrimSpace(payload.Prompt)
-	if payload.TicketPath == "" || payload.Prompt == "" {
+	payload.FollowupPrompt = strings.TrimSpace(payload.FollowupPrompt)
+	if payload.TicketPath == "" || (payload.Prompt == "" && !allowEmptyPrompt && payload.FollowupPrompt == "") {
 		return stdinBootstrapPayload{}, errors.New("stdin bootstrap requires non-empty ticket_path and prompt")
 	}
 	return payload, nil
+}
+
+func sanitizeFollowupPrompt(raw string) string {
+	trimmed := strings.ToValidUTF8(strings.TrimSpace(raw), "")
+	if trimmed == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range trimmed {
+		if r == '\r' || r == '\n' || r == '\t' {
+			b.WriteByte(' ')
+			continue
+		}
+		if unicode.IsControl(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	clean := strings.Join(strings.Fields(b.String()), " ")
+	runes := []rune(clean)
+	if len(runes) > maxFollowupPromptRunes {
+		return strings.TrimSpace(string(runes[:maxFollowupPromptRunes]))
+	}
+	return clean
+}
+
+func boundCombinedResumePrompt(existing, followup string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	const (
+		marker        = "\n\n[User Follow-up]: "
+		ellipsis      = "\n...\n"
+		ellipsisRunes = 5
+	)
+	base := strings.TrimSpace(existing)
+	clean := sanitizeFollowupPrompt(followup)
+	if clean == "" {
+		return base
+	}
+	if base == "" {
+		return truncateRunesCompact(clean, maxRunes)
+	}
+	combined := base + marker + clean
+	if len([]rune(combined)) <= maxRunes {
+		return combined
+	}
+	tail := marker + clean
+	tailRunes := []rune(tail)
+	if maxRunes <= ellipsisRunes+16 {
+		return truncateRunesCompact(combined, maxRunes)
+	}
+	maxTailBudget := (maxRunes * 3) / 4
+	if len(tailRunes) > maxTailBudget {
+		cleanRunes := []rune(clean)
+		keepClean := maxTailBudget - len([]rune(marker))
+		if keepClean < 1 {
+			keepClean = 1
+		}
+		tail = marker + string(cleanRunes[len(cleanRunes)-keepClean:])
+		tailRunes = []rune(tail)
+	}
+	headBudget := maxRunes - len(tailRunes) - ellipsisRunes
+	if headBudget < 1 {
+		start := len(tailRunes) - maxRunes
+		if start < 0 {
+			start = 0
+		}
+		return string(tailRunes[start:])
+	}
+	baseRunes := []rune(base)
+	if headBudget > len(baseRunes) {
+		headBudget = len(baseRunes)
+	}
+	head := strings.TrimSpace(string(baseRunes[:headBudget]))
+	return head + ellipsis + strings.TrimPrefix(tail, "\n\n")
+}
+
+// applyResumeFollowupPrompt validates cp fail-closed FIRST before appending an optional
+// user follow-up / correction phrase to the resumed task prompt context, bounding the
+// cumulative prompt length to maxFollowupPromptRunes.
+func applyResumeFollowupPrompt(cp *classic.CheckpointState, followup string) error {
+	if cp == nil {
+		return errors.New("classic: nil checkpoint")
+	}
+	if err := cp.ValidateForResume(); err != nil {
+		return err
+	}
+	clean := sanitizeFollowupPrompt(followup)
+	if clean == "" {
+		return nil
+	}
+	cp.Prompt = boundCombinedResumePrompt(cp.Prompt, clean, maxFollowupPromptRunes)
+	return nil
+}
+
+func prepareClassicResumeCheckpoint(resumeCheckpointFile, followupPrompt string) (classic.CheckpointState, error) {
+	rawCP, rErr := os.ReadFile(resumeCheckpointFile)
+	if rErr != nil {
+		return classic.CheckpointState{}, fmt.Errorf("read classic checkpoint file failed: %w", rErr)
+	}
+	var cp classic.CheckpointState
+	if uErr := json.Unmarshal(rawCP, &cp); uErr != nil {
+		return classic.CheckpointState{}, fmt.Errorf("invalid classic checkpoint JSON: %w", uErr)
+	}
+	if vErr := cp.ValidateForResume(); vErr != nil {
+		return classic.CheckpointState{}, fmt.Errorf("checkpoint validation failed before resume: %w", vErr)
+	}
+	if strings.TrimSpace(followupPrompt) != "" {
+		if fErr := applyResumeFollowupPrompt(&cp, followupPrompt); fErr != nil {
+			return classic.CheckpointState{}, fmt.Errorf("apply followup_prompt to checkpoint failed: %w", fErr)
+		}
+	}
+	return cp, nil
+}
+
+func truncateRunesCompact(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return strings.TrimSpace(string(runes[:maxRunes-3])) + "..."
+}
+
+func sanitizeSkillLine(raw string) string {
+	clean := telemetry.RedactString(strings.ToValidUTF8(strings.TrimSpace(raw), ""))
+	var b strings.Builder
+	for _, r := range clean {
+		if r == '\r' || r == '\n' || r == '\t' {
+			b.WriteByte(' ')
+			continue
+		}
+		if unicode.IsControl(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+// matchBuiltinSkillGuidance matches ONLY embedded verified starter skills against OS, active
+// window, and prompt, returning a concise bounded (<=800 rune) reference string or "".
+func matchBuiltinSkillGuidance(docs []*skills.SkillDocument, goos string, activeWin domain.WindowIdentity, prompt string) string {
+	if len(docs) == 0 || strings.TrimSpace(prompt) == "" {
+		return ""
+	}
+	hasWin := strings.TrimSpace(activeWin.AppID) != "" || strings.TrimSpace(activeWin.Title) != ""
+	cands := skills.MatchSkills(docs, skills.MatchContext{
+		OS:               goos,
+		ActiveWindow:     activeWin,
+		Query:            prompt,
+		IncludeOtherApps: false,
+		MaxResults:       3,
+	})
+	var chosen *skills.MatchCandidate
+	for i := range cands {
+		c := &cands[i]
+		if c.Document == nil || !c.AutoEligible || c.Trust != skills.TrustBuiltinVerified {
+			continue
+		}
+		if hasWin {
+			if !c.AppMatched || c.Score <= minSkillAppMatchScore {
+				continue
+			}
+		} else if c.Score < minSkillQueryOnlyScore {
+			continue
+		}
+		chosen = c
+		break
+	}
+	if chosen == nil {
+		return ""
+	}
+	doc := chosen.Document
+	header := fmt.Sprintf("Skill: %s — %s", sanitizeSkillLine(doc.Name), truncateRunesCompact(sanitizeSkillLine(doc.Description), 140))
+	var b strings.Builder
+	b.WriteString(header)
+	if len(doc.Desktop.Steps) > 0 {
+		b.WriteString("\nSteps:")
+		for idx, st := range doc.Desktop.Steps {
+			title := sanitizeSkillLine(st.Title)
+			instr := sanitizeSkillLine(st.Instruction)
+			if title == "" && instr == "" {
+				continue
+			}
+			line := fmt.Sprintf("\n%d. %s: %s", idx+1, title, instr)
+			if title == "" {
+				line = fmt.Sprintf("\n%d. %s", idx+1, instr)
+			} else if instr == "" {
+				line = fmt.Sprintf("\n%d. %s", idx+1, title)
+			}
+			if len([]rune(b.String()))+len([]rune(line)) > maxSkillGuidanceRunes {
+				break
+			}
+			b.WriteString(line)
+		}
+	}
+	return truncateRunesCompact(b.String(), maxSkillGuidanceRunes)
 }
 
 func parseExcludePIDs(single int, csv string) ([]int, error) {
@@ -310,7 +547,7 @@ func emitProgressLine(w io.Writer, mu *sync.Mutex, stage string, step int, detai
 		return
 	}
 	switch stage {
-	case "planning", "awaiting_approval", "executing":
+	case "planning", "awaiting_approval", "executing", "verifying":
 	default:
 		return
 	}
@@ -396,13 +633,26 @@ func waitApprovalActionResult(ctx context.Context, client *ipc.Client, actionID 
 	}
 }
 
+func resolveClassicUILanguage(flagLang, cfgLang string) string {
+	raw := strings.TrimSpace(flagLang)
+	if raw == "" {
+		raw = strings.TrimSpace(cfgLang)
+	}
+	norm := config.NormalizeLanguageCode(raw)
+	if norm == "" || norm == "system" || norm == "auto" {
+		return ""
+	}
+	return norm
+}
+
 func runClassicTask(
 	logger *slog.Logger,
-	configPath, ticketFile, taskID, prompt, provider, endpoint, model, apiKeyEnv, shareModeStr, displayIDsCSV string,
+	configPath, ticketFile, taskID, prompt, followupPrompt, provider, endpoint, model, apiKeyEnv, shareModeStr, displayIDsCSV string,
 	excludePIDs []int,
 	maxSteps int,
 	approvalWait time.Duration,
-	resumeCheckpointFile string,
+	resumeCheckpointFile, uiLang string,
+	userPointer *domain.Point,
 ) int {
 	shareMode, err := parseShareMode(shareModeStr)
 	if err != nil {
@@ -417,6 +667,28 @@ func runClassicTask(
 	}
 	if (shareMode == domain.SharePinnedDisplay || shareMode == domain.ShareExplicitDisplays) && len(authDisplays) == 0 {
 		logger.Error("fail-closed: -classic-display-ids is required for pinned_display/explicit_displays")
+		return 1
+	}
+
+	var (
+		resumeCP        classic.CheckpointState
+		hasResumeCP     bool
+		effectivePrompt = prompt
+	)
+	if strings.TrimSpace(resumeCheckpointFile) != "" {
+		loadedCP, cpErr := prepareClassicResumeCheckpoint(resumeCheckpointFile, followupPrompt)
+		if cpErr != nil {
+			logger.Error("fail-closed: classic resume checkpoint rejected", "err", cpErr)
+			return 1
+		}
+		if strings.TrimSpace(followupPrompt) != "" {
+			logger.Info("applied sanitized followup_prompt to validated checkpoint resume context")
+		}
+		resumeCP = loadedCP
+		effectivePrompt = resumeCP.Prompt
+		hasResumeCP = true
+	} else if strings.TrimSpace(effectivePrompt) == "" {
+		logger.Error("fail-closed: classic prompt is required when not resuming a checkpoint")
 		return 1
 	}
 
@@ -465,13 +737,13 @@ func runClassicTask(
 	}
 
 	if strings.TrimSpace(taskID) == "" {
-		taskID = fmt.Sprintf("task_rt_%d", time.Now().Unix())
+		taskID = fmt.Sprintf("task_rt_%d", time.Now().UnixNano())
 	}
 	// Fail-closed task creation & fenced ClaimTask (Codex P1-3, ZCode P2-3).
 	if err := client.Call(ctx, ipc.MsgTaskCreate, ipc.TaskCreateRequest{
 		ID:     taskID,
 		Title:  taskID,
-		Prompt: prompt,
+		Prompt: effectivePrompt,
 	}, nil); err != nil {
 		logger.Error("fail-closed: durable task creation failed", "task_id", taskID, "err", err)
 		return 1
@@ -727,11 +999,45 @@ func runClassicTask(
 	}
 
 	// Wire read-only AXSnapshotFn (including ParentTitle + Truncated propagation — Pi Shard 2 P1-1 & P2-9).
-	axRunner := observe.NewBoundedAXRunner(2, 400*time.Millisecond)
+	// Cache the non-sensitive FocusedElement/SelectedText from the exact same AX snapshot call so
+	// FocusedContextFn reuses it without performing a duplicate cross-process AX IPC query per turn.
+	axRunner := observe.NewBoundedAXRunner(2, defaultAXQueryTimeoutForOS(runtime.GOOS))
+	var (
+		focusedCacheMu  sync.Mutex
+		focusedCachePID int
+		focusedCacheAt  time.Time
+		focusedCacheVal *classic.FocusedContext
+	)
 	axSnapshotFn := func(callCtx context.Context, pid int) ([]grounding.Element, bool) {
+		focusedCacheMu.Lock()
+		focusedCachePID = 0
+		focusedCacheAt = time.Time{}
+		focusedCacheVal = nil
+		focusedCacheMu.Unlock()
+
 		snap, axErr := observe.SnapshotUIElements(callCtx, axRunner, pid)
 		if axErr != nil {
 			return nil, false
+		}
+		if snap.FocusedElement != nil && !snap.FocusedElement.Sensitive {
+			fc := &classic.FocusedContext{
+				Role:         snap.FocusedElement.Role,
+				Name:         snap.FocusedElement.Name,
+				Bounds:       snap.FocusedElement.Bounds,
+				SelectedText: snap.SelectedText,
+			}
+			focusedCacheMu.Lock()
+			focusedCachePID = pid
+			focusedCacheAt = time.Now()
+			focusedCacheVal = fc
+			focusedCacheMu.Unlock()
+		} else if snap.FocusedElement == nil && snap.SelectedText != "" {
+			fc := &classic.FocusedContext{SelectedText: snap.SelectedText}
+			focusedCacheMu.Lock()
+			focusedCachePID = pid
+			focusedCacheAt = time.Now()
+			focusedCacheVal = fc
+			focusedCacheMu.Unlock()
 		}
 		out := make([]grounding.Element, 0, len(snap.Elements))
 		for _, el := range snap.Elements {
@@ -749,6 +1055,29 @@ func runClassicTask(
 		}
 		return out, snap.Truncated
 	}
+	focusedContextFn := func(_ context.Context, pid int) *classic.FocusedContext {
+		focusedCacheMu.Lock()
+		defer focusedCacheMu.Unlock()
+		fc := focusedCacheVal
+		match := fc != nil && focusedCachePID == pid && time.Since(focusedCacheAt) <= 2*time.Second
+		focusedCachePID = 0
+		focusedCacheAt = time.Time{}
+		focusedCacheVal = nil
+		if !match {
+			return nil
+		}
+		return fc
+	}
+
+	// Load ONLY embedded verified starter skills (never scans untrusted workspace directories).
+	var builtinSkills []*skills.SkillDocument
+	if loadedSkills, skErr := skills.LoadBuiltinStarterSkills(); skErr != nil {
+		logger.Warn("failed to load builtin starter skills; continuing without skill guidance", "err", skErr)
+	} else {
+		builtinSkills = loadedSkills
+	}
+
+	effectiveUILang := resolveClassicUILanguage(uiLang, persistedCfg.UI.Language)
 
 	var progressMu sync.Mutex
 	eng, err := classic.NewEngine(classic.Config{
@@ -768,13 +1097,20 @@ func runClassicTask(
 		GroundingMode:         groundingMode,
 		VLMGrounder:           vlmGrounder,
 		AXSnapshotFn:          axSnapshotFn,
+		FocusedContextFn:      focusedContextFn,
+		CursorPointFn:         observe.CurrentCursorPoint,
 		MaxImagesPerTask:      plannerMaxImages,
 		MaxImageBytesPerTask:  plannerMaxImageBytes,
+		Language:              effectiveUILang,
 		AllowSensitiveTargets: fullAutoVM,
+		UserPointer:           userPointer,
+		SkillGuidanceFn: func(activeWin domain.WindowIdentity, curPrompt string) string {
+			return matchBuiltinSkillGuidance(builtinSkills, runtime.GOOS, activeWin, curPrompt)
+		},
 		WaitApproval: func(wctx context.Context, actionID string, expectedEpoch uint64) (domain.ActionResult, error) {
 			return waitApprovalActionResult(wctx, client, actionID, expectedEpoch, approvalWait)
 		},
-		OnProgress: func(stage string, step int, detail string) {
+		OnStage: func(stage string, step int, detail string) {
 			emitProgressLine(os.Stderr, &progressMu, stage, step, detail)
 		},
 		// Multi-signal PostVerifierEx: rejects self-polluted frames and missing post-action screenshots,
@@ -809,20 +1145,13 @@ func runClassicTask(
 
 	var res classic.RunResult
 	var runErr error
-	if strings.TrimSpace(resumeCheckpointFile) != "" {
-		rawCP, rErr := os.ReadFile(resumeCheckpointFile)
-		if rErr != nil {
-			logger.Error("read classic checkpoint file failed", "err", rErr)
-			return 1
-		}
-		var cp classic.CheckpointState
-		if uErr := json.Unmarshal(rawCP, &cp); uErr != nil {
-			logger.Error("invalid classic checkpoint JSON", "err", uErr)
-			return 1
-		}
-		res, runErr = eng.ResumeFromCheckpoint(ctx, cp, lease.Epoch)
+	if hasResumeCP {
+		// Align checkpoint TaskID with the newly allocated durable taskID so new steps and
+		// emitted checkpoints stay bound to the current task record.
+		resumeCP.TaskID = taskID
+		res, runErr = eng.ResumeFromCheckpoint(ctx, resumeCP, lease.Epoch)
 	} else {
-		res, runErr = eng.Run(ctx, taskID, prompt, lease.Epoch)
+		res, runErr = eng.Run(ctx, taskID, effectivePrompt, lease.Epoch)
 	}
 
 	// Codex P1-4: On RunPausedApproval, keep the authenticated IPC connection + write lease + heartbeat
@@ -917,9 +1246,10 @@ func main() {
 	classicExcludePID := flag.Int("classic-exclude-pid", 0, "Optional companion GUI PID to exclude from Classic capture")
 	classicExcludePIDs := flag.String("classic-exclude-pids", "", "Optional comma-separated companion PIDs to exclude from Classic capture")
 	stdinBootstrap := flag.Bool("stdin-bootstrap", false, "Read bounded JSON {\"ticket_path\":\"...\",\"prompt\":\"...\"} once from stdin (mutually exclusive with -ticket-file, -classic-prompt-stdin, -proposal-file -)")
-	classicMaxSteps := flag.Int("classic-max-steps", 8, "Maximum discrete Classic Engine iterations")
+	classicMaxSteps := flag.Int("classic-max-steps", 15, "Maximum discrete Classic Engine iterations")
 	classicApprovalWait := flag.Duration("classic-approval-wait", defaultApprovalWait, "Keep IPC lease alive while awaiting isolated approval decision")
 	classicResumeCheckpoint := flag.String("classic-resume-checkpoint", "", "Optional CheckpointState JSON file for fail-closed Classic Engine resume")
+	classicUILang := flag.String("classic-ui-lang", "", "Optional explicit UI output language code (e.g. en, zh, zh-TW, ja, de, ko, es, fr); falls back to config ui.language when empty")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(platform.NewSafeStderrWriter(os.Stderr), nil))
@@ -942,12 +1272,16 @@ func main() {
 			logger.Error("parse exclude PIDs failed", "err", pErr)
 			os.Exit(1)
 		}
-		boot, bErr := readStdinBootstrap(os.Stdin)
+		boot, bErr := readStdinBootstrapForMode(os.Stdin, strings.TrimSpace(*classicResumeCheckpoint) != "")
 		if bErr != nil {
 			logger.Error("read stdin bootstrap failed", "err", bErr)
 			os.Exit(1)
 		}
-		os.Exit(runClassicTask(logger, *configPath, boot.TicketPath, *classicTaskID, boot.Prompt, *classicProvider, *classicEndpoint, *classicModel, *classicKeyEnv, *classicShareMode, *classicDisplayIDs, excludePIDs, *classicMaxSteps, *classicApprovalWait, *classicResumeCheckpoint))
+		effectiveMaxSteps := *classicMaxSteps
+		if boot.MaxSteps > 0 {
+			effectiveMaxSteps = boot.MaxSteps
+		}
+		os.Exit(runClassicTask(logger, *configPath, boot.TicketPath, *classicTaskID, boot.Prompt, boot.FollowupPrompt, *classicProvider, *classicEndpoint, *classicModel, *classicKeyEnv, *classicShareMode, *classicDisplayIDs, excludePIDs, effectiveMaxSteps, *classicApprovalWait, *classicResumeCheckpoint, *classicUILang, extractBootstrapUserPointer(boot)))
 	}
 
 	if *readonlyBridge {
@@ -975,7 +1309,7 @@ func main() {
 			logger.Error("load classic prompt failed: empty task goal")
 			os.Exit(1)
 		}
-		os.Exit(runClassicTask(logger, *configPath, *ticketFile, *classicTaskID, resolvedPrompt, *classicProvider, *classicEndpoint, *classicModel, *classicKeyEnv, *classicShareMode, *classicDisplayIDs, excludePIDs, *classicMaxSteps, *classicApprovalWait, *classicResumeCheckpoint))
+		os.Exit(runClassicTask(logger, *configPath, *ticketFile, *classicTaskID, resolvedPrompt, "", *classicProvider, *classicEndpoint, *classicModel, *classicKeyEnv, *classicShareMode, *classicDisplayIDs, excludePIDs, *classicMaxSteps, *classicApprovalWait, *classicResumeCheckpoint, *classicUILang, nil))
 	}
 
 	if *ticketFile != "" {

@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -60,6 +61,19 @@ func TestClearScopeErasesContentFromDisk(t *testing.T) {
 			scope: ScopeSessionHistory,
 			seed: func(t *testing.T, s *Store) int64 {
 				fillTasks(t, s)
+				// Mark tasks terminal because ScopeSessionHistory preserves active/paused/queued tasks.
+				for i := range 20 {
+					status := TaskCompleted
+					switch i % 3 {
+					case 1:
+						status = TaskCancelled
+					case 2:
+						status = TaskFailed
+					}
+					if err := s.UpdateTaskStatus(ctx, fmt.Sprintf("t%d", i), 0, status, "done", ""); err != nil {
+						t.Fatal(err)
+					}
+				}
 				if _, err := s.WriteVFS(ctx, userAccess, "taskt0/notes.md", eraseMarker+"-tasknote "+payload); err != nil {
 					t.Fatal(err)
 				}
@@ -186,5 +200,125 @@ func TestClearScopeErasesLeftoversFromOlderVersions(t *testing.T) {
 	}
 	if got := countOnDisk(t, dbPath, eraseMarker); got != 0 {
 		t.Fatalf("%d leftovers still on disk after Close", got)
+	}
+}
+
+func TestClearScopeSessionHistoryPreservesUnfinishedTasksAndErasesTerminal(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "dive.db")
+	s, err := Open(dbPath, "inst-w1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	userAccess := VFSAccess{
+		PrincipalID:               "ui-user",
+		Role:                      domain.RoleUI,
+		AllowPermanentMemoryWrite: true,
+		Origin:                    OriginUser,
+	}
+	payload := string(bytes.Repeat([]byte("z"), 3000))
+
+	// Unfinished tasks (active, paused, queued) MUST survive along with their notes.
+	// Note: ParseVFSPath maps "task<suffix>/notes.md" to taskID="task<suffix>".
+	for _, spec := range []struct {
+		id     string
+		status TaskStatus
+	}{
+		{"task_active", TaskActive},
+		{"task_paused", TaskPaused},
+		{"task_queued", TaskQueued},
+	} {
+		if _, err := s.CreateTask(ctx, spec.id, spec.id, "KEEP-ME-"+spec.id+" "+payload, "ui-user"); err != nil {
+			t.Fatal(err)
+		}
+		if spec.status != TaskQueued {
+			if err := s.UpdateTaskStatus(ctx, spec.id, 0, spec.status, "", ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := s.WriteVFS(ctx, userAccess, spec.id+"/notes.md", "KEEP-NOTE-"+spec.id+" "+payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Terminal tasks (completed, cancelled, failed) MUST be deleted and physically erased.
+	for _, spec := range []struct {
+		id     string
+		status TaskStatus
+	}{
+		{"task_done", TaskCompleted},
+		{"task_cancel", TaskCancelled},
+		{"task_fail", TaskFailed},
+	} {
+		if _, err := s.CreateTask(ctx, spec.id, spec.id, eraseMarker+"-"+spec.id+" "+payload, "ui-user"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.UpdateTaskStatus(ctx, spec.id, 0, spec.status, "finished", ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.WriteVFS(ctx, userAccess, spec.id+"/notes.md", eraseMarker+"-note-"+spec.id+" "+payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Orphaned task notes (no row in tasks) must also be removed.
+	if _, err := s.WriteVFS(ctx, userAccess, "task_orphan/notes.md", eraseMarker+"-orphan "+payload); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.WriteVFS(ctx, userAccess, "memory.md", "KEEP-MEM "+payload); err != nil {
+		t.Fatal(err)
+	}
+
+	if countOnDisk(t, dbPath, eraseMarker) == 0 {
+		t.Fatal("setup: terminal marker never reached disk")
+	}
+
+	n, err := s.ClearScope(ctx, ScopeSessionHistory)
+	if err != nil || n != 3 {
+		t.Fatalf("ClearScope(ScopeSessionHistory) = %d, %v (want 3)", n, err)
+	}
+
+	// Verify terminal tasks & notes are gone and physically erased while open.
+	for _, id := range []string{"task_done", "task_cancel", "task_fail"} {
+		if _, err := s.GetTask(ctx, id); !errors.Is(err, ErrTaskNotFound) {
+			t.Fatalf("terminal task %s should be deleted, got err=%v", id, err)
+		}
+		if _, err := s.ReadVFS(ctx, userAccess, id+"/notes.md"); !errors.Is(err, ErrVFSNotFound) {
+			t.Fatalf("terminal task note %s should be deleted, got err=%v", id, err)
+		}
+	}
+	if _, err := s.ReadVFS(ctx, userAccess, "task_orphan/notes.md"); !errors.Is(err, ErrVFSNotFound) {
+		t.Fatalf("orphaned task note should be deleted, got err=%v", err)
+	}
+	if got := countOnDisk(t, dbPath, eraseMarker); got != 0 {
+		t.Fatalf("%d copies of erased terminal content still on disk while open", got)
+	}
+
+	// Verify active, paused, queued tasks & their notes AND permanent memory are intact.
+	for _, spec := range []struct {
+		id     string
+		status TaskStatus
+	}{
+		{"task_active", TaskActive},
+		{"task_paused", TaskPaused},
+		{"task_queued", TaskQueued},
+	} {
+		gotTask, err := s.GetTask(ctx, spec.id)
+		if err != nil || gotTask.Status != spec.status {
+			t.Fatalf("unfinished task %s lost or corrupted: task=%+v err=%v", spec.id, gotTask, err)
+		}
+		note, err := s.ReadVFS(ctx, userAccess, spec.id+"/notes.md")
+		if err != nil || !bytes.Contains([]byte(note.Content), []byte("KEEP-NOTE-"+spec.id)) {
+			t.Fatalf("unfinished task note %s lost or corrupted: err=%v", spec.id, err)
+		}
+	}
+	if mem, err := s.ReadVFS(ctx, userAccess, "memory.md"); err != nil || !bytes.Contains([]byte(mem.Content), []byte("KEEP-MEM")) {
+		t.Fatalf("permanent memory lost: err=%v", err)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := countOnDisk(t, dbPath, eraseMarker); got != 0 {
+		t.Fatalf("%d copies of erased terminal content still on disk after Close", got)
 	}
 }

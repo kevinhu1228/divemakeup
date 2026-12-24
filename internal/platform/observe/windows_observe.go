@@ -350,6 +350,21 @@ func (b *windowsBackend) Close() error {
 	return nil
 }
 
+// ResetAfterSleepWake clears cached DXGI duplication sessions, frame caches, and
+// black-fallback streaks so post-wake captures rebuild fresh desktop sessions.
+func (b *windowsBackend) ResetAfterSleepWake() {
+	if b == nil {
+		return
+	}
+	if b.dxgi != nil {
+		b.dxgi.resetAll()
+	}
+	b.mu.Lock()
+	clear(b.dxgiBlackFallback)
+	clear(b.dxgiBlackConsecutive)
+	b.mu.Unlock()
+}
+
 func (b *windowsBackend) Displays(ctx context.Context) ([]domain.DisplayInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -571,7 +586,9 @@ func (b *windowsBackend) CaptureDisplays(
 			dxgiErr   error
 		)
 		if !forceGDI {
-			img, err := b.dxgi.captureDisplay(ctx, disp.ID)
+			expectedW := int(math.Round(disp.PhysicalBounds.Width))
+			expectedH := int(math.Round(disp.PhysicalBounds.Height))
+			img, err := b.dxgi.captureDisplay(ctx, disp.ID, expectedW, expectedH)
 			dxgiErr = err
 			if dxgiErr == nil && img != nil {
 				chosenImg = img

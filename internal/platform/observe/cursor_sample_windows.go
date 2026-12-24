@@ -164,3 +164,11 @@ func samplePlatformSystemCursor() (SystemCursorSample, bool) {
 		YieldToNative: yield,
 	}, true
 }
+
+func currentPlatformCursorPoint() (domain.Point, bool) {
+	x, y, ok := ReadCursorPos()
+	if !ok {
+		return domain.Point{}, false
+	}
+	return domain.Point{X: float64(x), Y: float64(y)}, true
+}

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -727,11 +728,17 @@ func TestSetApprovalTierCancelsVerifyAndBlocksExecute(t *testing.T) {
 				t.Fatal("timed out waiting for verifier to block inside dispatch")
 			}
 
+			var closeReleaseOnce sync.Once
+			closeRelease := func() { closeReleaseOnce.Do(func() { close(release) }) }
+			defer closeRelease()
+
 			if err := sb.SetApprovalTier(broker.ApprovalTierStrict); err != nil {
-				close(release)
+				closeRelease()
 				t.Fatalf("SetApprovalTier(strict): %v", err)
 			}
-			close(release)
+			if !tc.respectCtxDone {
+				closeRelease()
+			}
 
 			select {
 			case pErr := <-errCh:

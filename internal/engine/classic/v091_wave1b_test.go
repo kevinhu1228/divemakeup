@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -239,7 +240,7 @@ func (p *w1bSeqPlanner) Plan(_ context.Context, _ PlanRequest) (PlanDecision, er
 }
 
 func TestDynamicStepExtensionOnVerifiedProgress(t *testing.T) {
-	// (a) Steady verified progress extends past MaxSteps=4 up to hard cap 4+6=10.
+	// (a) Steady verified progress extends past MaxSteps=4 up to hard cap 4+10=14.
 	eng, err := NewEngine(Config{
 		SessionID:            "s-ext-ok",
 		ShareMode:            domain.ShareFollowActive,
@@ -257,11 +258,11 @@ func TestDynamicStepExtensionOnVerifiedProgress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if res.Status != RunPausedMaxSteps || res.StepsRun != 10 {
-		t.Fatalf("expected extended hard cap StepsRun=10 with RunPausedMaxSteps, got status=%s steps=%d detail=%q", res.Status, res.StepsRun, res.Detail)
+	if res.Status != RunPausedMaxSteps || res.StepsRun != 14 {
+		t.Fatalf("expected extended hard cap StepsRun=14 with RunPausedMaxSteps, got status=%s steps=%d detail=%q", res.Status, res.StepsRun, res.Detail)
 	}
-	if !strings.Contains(res.Detail, "(10)") {
-		t.Fatalf("RunPausedMaxSteps detail must report actual stepCeiling (10), got %q", res.Detail)
+	if !strings.Contains(res.Detail, "(14)") {
+		t.Fatalf("RunPausedMaxSteps detail must report actual stepCeiling (14), got %q", res.Detail)
 	}
 
 	// (b) Unchanged screen does NOT extend past MaxSteps.
@@ -407,7 +408,7 @@ func (p *w1bInspectAfterProgressPlanner) Plan(_ context.Context, _ PlanRequest) 
 }
 
 func TestDynamicStepExtensionSubmittedPostVerifierExAndSoftUnchanged(t *testing.T) {
-	// (a) Real OutcomeSubmitted + PostVerifierEx(OK) with genuine frame/digest changes MUST extend MaxSteps=4 -> 10.
+	// (a) Real OutcomeSubmitted + PostVerifierEx(OK) with genuine frame/digest changes MUST extend MaxSteps=4 -> 14.
 	eng, err := NewEngine(Config{
 		SessionID:            "s-ext-submitted-ok",
 		ShareMode:            domain.ShareFollowActive,
@@ -428,8 +429,8 @@ func TestDynamicStepExtensionSubmittedPostVerifierExAndSoftUnchanged(t *testing.
 	if err != nil {
 		t.Fatalf("Run submitted ok: %v", err)
 	}
-	if res.Status != RunPausedMaxSteps || res.StepsRun != 10 {
-		t.Fatalf("OutcomeSubmitted + PostVerifierEx(OK) must extend MaxSteps=4 to 10, got status=%s steps=%d detail=%q", res.Status, res.StepsRun, res.Detail)
+	if res.Status != RunPausedMaxSteps || res.StepsRun != 14 {
+		t.Fatalf("OutcomeSubmitted + PostVerifierEx(OK) must extend MaxSteps=4 to 14, got status=%s steps=%d detail=%q", res.Status, res.StepsRun, res.Detail)
 	}
 
 	// (b) Non-click SoftUnchanged (ActionScroll) must NOT mark Verified=true or extend stepCeiling,
@@ -461,6 +462,30 @@ func TestDynamicStepExtensionSubmittedPostVerifierExAndSoftUnchanged(t *testing.
 		if entry.Verified {
 			t.Fatalf("soft-unchanged scroll step %d must NOT be marked Verified=true: %+v", entry.Seq, entry)
 		}
+		if entry.Outcome == outcomeSubmittedNoVisualDelta {
+			t.Fatalf("soft-unchanged scroll step %d must NOT emit click-only %q: %+v", entry.Seq, outcomeSubmittedNoVisualDelta, entry)
+		}
+		if entry.Outcome != outcomeSubmittedSoftUnchanged {
+			t.Fatalf("soft-unchanged scroll step %d outcome = %q, want %q", entry.Seq, entry.Outcome, outcomeSubmittedSoftUnchanged)
+		}
+	}
+	if err := resScroll.Checkpoint.ValidateForResume(); err != nil {
+		t.Fatalf("soft-unchanged scroll checkpoint must pass ValidateForResume, got %v", err)
+	}
+	badSoftVerified := resScroll.Checkpoint
+	badSoftVerified.Transcript = []StepTranscript{{Seq: 1, ActionID: "s1", ActionKind: "scroll", Outcome: outcomeSubmittedSoftUnchanged, Verified: true}}
+	if !errors.Is(badSoftVerified.ValidateForResume(), ErrCheckpointAmbiguousPending) {
+		t.Fatal("submitted_soft_unchanged with Verified=true MUST fail closed")
+	}
+	badSoftClick := resScroll.Checkpoint
+	badSoftClick.Transcript = []StepTranscript{{Seq: 1, ActionID: "s1", ActionKind: "click", Outcome: outcomeSubmittedSoftUnchanged, Verified: false}}
+	if !errors.Is(badSoftClick.ValidateForResume(), ErrCheckpointAmbiguousPending) {
+		t.Fatal("submitted_soft_unchanged with non-scroll ActionKind MUST fail closed")
+	}
+	badSoftZeroCount := resScroll.Checkpoint
+	badSoftZeroCount.ConsecutiveUnchanged = 0
+	if !errors.Is(badSoftZeroCount.ValidateForResume(), ErrCheckpointAmbiguousPending) {
+		t.Fatal("submitted_soft_unchanged tail with ConsecutiveUnchanged=0 MUST fail closed")
 	}
 
 	// (c) Read-only inspect step on step 2 (final base step) MUST clear lastStepWasVerifiedProgress

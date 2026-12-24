@@ -29,6 +29,7 @@ const (
 	fluidGlideDuration          = 155 * time.Millisecond
 	fluidGlideMinDistDIP        = 28.0
 	thinkingSpinDegPerSec       = 220.0
+	verifyingAnimMaxDuration    = 15 * time.Second
 	completedFadeDuration       = 350 * time.Millisecond
 	deniedHoldDuration          = 800 * time.Millisecond
 	deniedFadeDuration          = 250 * time.Millisecond
@@ -1023,7 +1024,7 @@ func (m *OverlayManager) ApplyExecutionVisual(brokerEpoch uint64, displayID stri
 	switch cloned.Phase {
 	case "takeover", "idle":
 		m.resetLastExecPosLocked()
-	case "thinking", "pending_approval", "executing":
+	case "thinking", "pending_approval", "executing", "verifying":
 		if cloned.Target.Valid() {
 			if cloned.Phase == "executing" && effMotion == "full" &&
 				cloned.ActionKind != "drag" &&
@@ -1057,7 +1058,7 @@ func (m *OverlayManager) ApplyExecutionVisual(brokerEpoch uint64, displayID stri
 		launchAnim     func()
 		animCancelFunc context.CancelFunc
 	)
-	if effMotion == "full" && (cloned.Phase == "thinking" || cloned.Phase == "executing" || cloned.Phase == "completed" || cloned.Phase == "denied") {
+	if effMotion == "full" && (cloned.Phase == "thinking" || cloned.Phase == "executing" || cloned.Phase == "verifying" || cloned.Phase == "completed" || cloned.Phase == "denied") {
 		if ctx, cancel, gen, started := m.startAnimLocked(); started {
 			execEp, execTok, dID := m.execEpoch, tok, targetID
 			baseFB := cloneActionFeedback(cloned)
@@ -1628,6 +1629,28 @@ func (m *OverlayManager) runActionFeedbackAnim(ctx context.Context, gen, execEpo
 					frame.MorphFactor = 0
 				}
 				frame.Progress = t
+				if !m.applyExecFrame(gen, execEpoch, execToken, displayID, frame) {
+					return
+				}
+			}
+		}
+
+	case "verifying":
+		ticker := time.NewTicker(overlayAnimTickInterval)
+		defer ticker.Stop()
+		start := time.Now()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				elapsed := now.Sub(start)
+				if elapsed >= verifyingAnimMaxDuration {
+					m.applyExecFrame(gen, execEpoch, execToken, displayID, nil)
+					return
+				}
+				frame := cloneActionFeedback(base)
+				frame.Progress = math.Mod(elapsed.Seconds()*1.1, 1.0)
 				if !m.applyExecFrame(gen, execEpoch, execToken, displayID, frame) {
 					return
 				}

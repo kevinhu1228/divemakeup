@@ -44,7 +44,7 @@ func TestIsKnownActionKeyToken(t *testing.T) {
 		"f1", "f9", "f10", "f12", "f13", "F24",
 		"enter", "return", "tab", "space", "esc", "escape", "backspace", "delete", "del",
 		"insert", "home", "end", "pageup", "pagedown", "pgup", "pgdn",
-		"up", "down", "left", "right", "capslock", "printscreen", "pause", "menu",
+		"up", "down", "left", "right", "capslock", "numlock", "scrolllock", "printscreen", "pause", "menu",
 		"plus", "minus", "comma", "period", "slash", "backslash", "semicolon", "quote",
 		"backtick", "bracketleft", "bracketright", "equal",
 	}
@@ -62,6 +62,70 @@ func TestIsKnownActionKeyToken(t *testing.T) {
 	for _, tok := range rejected {
 		if IsKnownActionKeyToken(tok) {
 			t.Errorf("IsKnownActionKeyToken(%q) = true, want false", tok)
+		}
+	}
+}
+
+func TestV092CanonicalKeyAliasesAndToken(t *testing.T) {
+	aliases := map[string]string{
+		"page_down":    "pagedown",
+		"Page_Down":    "pagedown",
+		"pgdn":         "pagedown",
+		"next":         "pagedown",
+		"page_up":      "pageup",
+		"Page_Up":      "pageup",
+		"pgup":         "pageup",
+		"prior":        "pageup",
+		"arrow_up":     "up",
+		"arrowup":      "up",
+		"arrow_down":   "down",
+		"Arrow_Down":   "down",
+		"arrowdown":    "down",
+		"arrow_left":   "left",
+		"arrowleft":    "left",
+		"arrow_right":  "right",
+		"arrowright":   "right",
+		"caps_lock":    "capslock",
+		"Caps_Lock":    "capslock",
+		"back_space":   "backspace",
+		"Back_Space":   "backspace",
+		"bksp":         "backspace",
+		"num_lock":     "numlock",
+		"print_screen": "printscreen",
+		"prtsc":        "printscreen",
+		"prtscr":       "printscreen",
+		"scroll_lock":  "scrolllock",
+		"ins":          "insert",
+		"Insert":       "insert",
+		"spacebar":     "space",
+		"space_bar":    "space",
+		"  Esc  ":      "escape",
+		"":             "",
+		"   ":          "",
+	}
+	for in, want := range aliases {
+		if got := CanonicalKeyToken(in); got != want {
+			t.Errorf("CanonicalKeyToken(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for _, tc := range []struct {
+		keys []string
+		want []string
+	}{
+		{[]string{"Page_Down"}, []string{"pagedown"}},
+		{[]string{"Page_Up"}, []string{"pageup"}},
+		{[]string{"Arrow_Down"}, []string{"down"}},
+		{[]string{"Caps_Lock"}, []string{"capslock"}},
+		{[]string{"Back_Space"}, []string{"backspace"}},
+		{[]string{"Insert"}, []string{"insert"}},
+		{[]string{"ctrl", "Page_Down"}, []string{"ctrl", "pagedown"}},
+		{[]string{"Num_Lock"}, []string{"numlock"}},
+		{[]string{"Scroll_Lock"}, []string{"scrolllock"}},
+		{[]string{"Print_Screen"}, []string{"printscreen"}},
+	} {
+		got := CanonicalizeActionKeys(tc.keys, "windows")
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("CanonicalizeActionKeys(%v) = %v, want %v", tc.keys, got, tc.want)
 		}
 	}
 }

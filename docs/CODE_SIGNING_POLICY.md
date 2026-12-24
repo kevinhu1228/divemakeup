@@ -1,8 +1,8 @@
 # Code Signing Policy — Dive Makeup
 
-> **Current Status (v0.4.1)**:
+> **Current Status (v0.9.2+)**:
 > - **macOS**: Release builds (`v0.2.2+`) are signed with an **Apple Developer ID Application** certificate (Hardened Runtime), notarized via Apple Notary Service, and stapled in GitHub Actions.
-> - **Windows**: Dive Makeup is licensed under **`Apache-2.0`** (OSI-approved **Open Source**), so it is eligible for **SignPath Foundation** free open-source signing alongside **commercial/organization Authenticode** or **Microsoft Store signing**. **Current Windows `.msix` and `-portable.zip` releases remain unsigned; always verify release checksums against `SHA256SUMS.txt`.**
+> - **Windows**: Dive Makeup (`Apache-2.0`) is accepted into the **SignPath Foundation** free open-source code signing program. `.github/workflows/release.yml` submits all 7 Windows executables (`dive.exe`, `dive-approval.exe`, `dive-launcher.exe`, `dive-broker.exe`, `dive-supervisor.exe`, `dive-runtime.exe`, `dive-mcp.exe`) to SignPath (`project=divemakeup`, `artifact-configuration=initial`), verifies Authenticode signatures fail-closed, packages the signed executables into `-portable.zip`, and computes `SHA256SUMS.txt` strictly after signing (using `test-signing` during onboarding verification and `release-signing` for official tagged releases once production certificate issuance completes). Note: the outer `.msix` container remains explicitly labeled `-unsigned.msix` until the production SignPath certificate Subject is bound to `AppxManifest.xml` Publisher and MSIX signing is enabled. Always verify release checksums against `SHA256SUMS.txt`.
 
 ---
 

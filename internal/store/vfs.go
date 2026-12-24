@@ -382,10 +382,21 @@ func deleteScopeRows(ctx context.Context, conn *sql.Conn, scope ClearScope) (int
 			return 0, err
 		}
 		defer func() { _ = tx.Rollback() }()
-		if _, err := tx.ExecContext(ctx, `DELETE FROM vfs_files WHERE task_id != ''`); err != nil {
+		// Only remove terminal tasks (completed/cancelled/failed); preserve active, paused,
+		// and queued tasks along with their task-scoped VFS notes. Also drop orphaned task notes.
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM vfs_files
+			WHERE task_id != '' AND (
+				task_id IN (SELECT id FROM tasks WHERE status NOT IN (?, ?, ?))
+				OR task_id NOT IN (SELECT id FROM tasks)
+			)
+		`, string(TaskActive), string(TaskPaused), string(TaskQueued)); err != nil {
 			return 0, err
 		}
-		res, err := tx.ExecContext(ctx, `DELETE FROM tasks`)
+		res, err := tx.ExecContext(ctx, `
+			DELETE FROM tasks
+			WHERE status NOT IN (?, ?, ?)
+		`, string(TaskActive), string(TaskPaused), string(TaskQueued))
 		if err != nil {
 			return 0, err
 		}

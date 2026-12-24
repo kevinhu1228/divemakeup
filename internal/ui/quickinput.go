@@ -88,6 +88,8 @@ type QuickInputState struct {
 	ExecPermNeeded         *ui.Signal[string]
 	ExecTaskActive         *ui.Signal[bool]
 	ExecStepNumber         *ui.Signal[int]
+	ExecCanResume          *ui.Signal[bool]
+	ExecResumableTaskID    *ui.Signal[string]
 	CompletedSteps         *ui.Signal[[]string]
 	CurrentStepText        *ui.Signal[string]
 	RecentTasks            *ui.Signal[[]TaskPanelRecentItem]
@@ -104,6 +106,7 @@ type QuickInputState struct {
 	OnStop                 func()
 	OnToggleMic            func()
 	OnCancelMic            func()
+	OnResumeExecTask       func(resumeTaskID string)
 	OnQuickToggleExec      func()
 	OnOpenExecPermSettings func(target string)
 	OnRetryEnableExec      func()
@@ -158,6 +161,8 @@ func NewQuickInputStateWithLang(langSig *ui.Signal[Language]) *QuickInputState {
 		ExecPermNeeded:      ui.NewSignal(""),
 		ExecTaskActive:      ui.NewSignal(false),
 		ExecStepNumber:      ui.NewSignal(0),
+		ExecCanResume:       ui.NewSignal(false),
+		ExecResumableTaskID: ui.NewSignal(""),
 		CompletedSteps:      ui.NewSignalFunc[[]string](nil, slices.Equal),
 		CurrentStepText:     ui.NewSignal(""),
 		RecentTasks:         ui.NewSignalFunc[[]TaskPanelRecentItem](nil, slices.Equal),
@@ -1206,7 +1211,11 @@ func RenderQuickInput(state *QuickInputState) {
 				actLbl = strings.TrimSpace(state.ActionHintLabel.Get())
 			}
 			retryVoice := state.HasRetryableVoice != nil && state.HasRetryableVoice.Get()
-			if hint == "" && actLbl == "" && !retryVoice {
+			canResume := !buildflags.DisableControlledExecution &&
+				state.ExecCanResume != nil && state.ExecCanResume.Get() &&
+				state.ExecResumableTaskID != nil && strings.TrimSpace(state.ExecResumableTaskID.Get()) != "" &&
+				(state.ExecTaskActive == nil || !state.ExecTaskActive.Get())
+			if hint == "" && actLbl == "" && !retryVoice && !canResume {
 				return
 			}
 			ui.Row().Style(
@@ -1225,6 +1234,17 @@ func RenderQuickInput(state *QuickInputState) {
 						s.Grow(1),
 						s.MinWidth(0),
 					)
+				}
+				if canResume {
+					rid := strings.TrimSpace(state.ExecResumableTaskID.Get())
+					resumeLbl := v092Label(state.Lang.Get(), "resume_continue_btn")
+					ui.Row().Style(stylePrimaryPillBtn, s.Padding(s.Pad(5, 10)), s.NoShrink(true)).Label(resumeLbl).OnClick(func() {
+						if state.OnResumeExecTask != nil {
+							state.OnResumeExecTask(rid)
+						}
+					}).Children(func() {
+						ui.Text(resumeLbl).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
+					})
 				}
 				if retryVoice {
 					retryLbl := v0715Label(state.Lang.Get(), "voice_retry_last_btn")

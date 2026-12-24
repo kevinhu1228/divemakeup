@@ -133,7 +133,7 @@ func resolveEffectiveActionMotion(mode config.ActionMotionMode, reduceMotion boo
 
 func isActiveActionPhase(phase string) bool {
 	switch phase {
-	case "thinking", "pending_approval", "executing", "completed", "denied", "takeover":
+	case "thinking", "pending_approval", "executing", "verifying", "completed", "denied", "takeover":
 		return true
 	default:
 		return false
@@ -940,6 +940,8 @@ func actionFeedbackDefaultLabel(phase string, lang Language) string {
 		return c.ActionBadgePending
 	case "executing":
 		return c.ActionBadgeClick
+	case "verifying":
+		return v092Label(lang, "verifying")
 	case "denied":
 		return c.ActionBadgeNotApproved
 	case "takeover":
@@ -1203,6 +1205,18 @@ func paintActionFeedback(p *ui.Painter, bounds ui.Rect, fb *ActionFeedbackVisual
 				strokeDualContrastPolyline(p, pts, ringCol, pal)
 			}
 		}
+		// Anticipation converging ring during the early low-progress segment of executing actions.
+		if effMotion == "full" && prog < 0.28 {
+			u := prog / 0.28
+			inv := 1.0 - u
+			eased := 1.0 - inv*inv*inv
+			anticR := float32(28.0 - 14.0*eased)
+			anticAlpha := float32(0.82 * (0.35 + 0.65*eased))
+			if anticArc := (&ui.Path{}).Circle(tx, ty, anticR); anticArc != nil {
+				p.StrokePath(anticArc, 3.4, s.RGBA(255, 255, 255, anticAlpha*0.55))
+				p.StrokePath(anticArc, 2.0, ringStart.Alpha(anticAlpha))
+			}
+		}
 		// Strictly NO overlapping cursor dart at target: draw 270-degree open guidance ring halo only.
 		if halo := BuildLogoGuidanceArcPath(tx, ty, 14, 48); halo != nil {
 			p.StrokePath(halo, 5.5, pal.darkRim)
@@ -1247,6 +1261,41 @@ func paintActionFeedback(p *ui.Painter, bounds ui.Rect, fb *ActionFeedbackVisual
 			}
 		}
 		paintActionBadgePill(p, bounds, tx+20, ty+18, badge, ringCol, pal, pillAlpha, true, s.Hex(LogoCursorMidHex))
+
+	case "verifying":
+		emerald := s.Hex("#10B981")
+		cobalt := s.Hex(LogoRingMidHex)
+		cx, cy := tx, ty
+		pillX, pillY := tx, ty+22
+		centered := true
+		if fb.CursorFollow {
+			cx = tx + 10
+			cy = ty + 10
+			pillX = cx + 16
+			pillY = cy + 16
+			centered = false
+		}
+		pulseR := float32(15.0)
+		glowAlpha := float32(0.24)
+		if effMotion == "full" {
+			wave := math.Sin(prog * 2.0 * math.Pi)
+			pulseR = float32(15.5 + 3.0*wave)
+			glowAlpha = float32(0.20 + 0.14*(0.5+0.5*wave))
+			if outer := (&ui.Path{}).Circle(cx, cy, pulseR+5.5); outer != nil {
+				p.StrokePath(outer, 5.0, cobalt.Alpha(glowAlpha*0.75))
+				p.StrokePath(outer, 2.2, emerald.Alpha(glowAlpha*1.35))
+			}
+		}
+		if ring := (&ui.Path{}).Circle(cx, cy, pulseR); ring != nil {
+			p.StrokePath(ring, 5.0, pal.darkRim)
+			p.StrokePath(ring, 3.4, pal.whiteHalo)
+			p.StrokePath(ring, 2.2, emerald.Alpha(0.95))
+		}
+		if centered {
+			paintActionBadgePillCentered(p, bounds, pillX, pillY, badge, emerald, pal, pillAlpha, false, cobalt)
+		} else {
+			paintActionBadgePill(p, bounds, pillX, pillY, badge, emerald, pal, pillAlpha, false, cobalt)
+		}
 
 	case "completed":
 		cx, cy := tx, ty

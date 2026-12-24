@@ -518,6 +518,7 @@ type UIConfig struct {
 	LiveBarAnchorEdge             string           `json:"livebar_anchor_edge,omitempty"`
 	LiveBarCollapsed              bool             `json:"livebar_collapsed,omitempty"`
 	EarconsEnabled                *bool            `json:"earcons_enabled,omitempty"`
+	VoiceAckCue                   bool             `json:"voice_ack_cue,omitempty"`
 	CustomInstructions            string           `json:"custom_instructions,omitempty"`
 	ShowInMode                    string           `json:"show_in_mode,omitempty"`
 	ExperimentalSystemFluidCursor bool             `json:"experimental_system_fluid_cursor,omitempty"`

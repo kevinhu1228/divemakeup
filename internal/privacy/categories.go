@@ -284,6 +284,30 @@ var browserAuthPaymentKeywords = []string{
 	"登录", "登陆", "收银台", "支付确认", "验证码", "银行卡", "信用卡", "安全验证",
 }
 
+// Multi-language browser incognito/private-browsing window title signals.
+// Matched strictly when AppID is a known browser (or empty/unknown) to avoid false positives on docs/notes.
+var browserPrivateBrowsingKeywords = []string{
+	"incognito",
+	"inprivate",
+	"private browsing",
+	"private window",
+	"无痕",
+	"無痕",
+	"隐私浏览",
+	"隱私瀏覽",
+	"プライベートブラウジング",
+	"プライベートウィンドウ",
+	"シークレット",
+	"inkognito",
+	"privates fenster",
+	"privates surfen",
+	"navegación privada",
+	"incógnito",
+	"navigation privée",
+	"시크릿",
+	"사생활 보호",
+}
+
 // Exact macOS CGWindowOwnerName / executable basenames for terminal apps (avoids false positives
 // on browser tabs mentioning "warp" or "kitty" in titles while accurately catching darwin AppIDs).
 var terminalExactApps = map[string]struct{}{
@@ -361,7 +385,8 @@ func (p Policy) ClassifyWindow(win domain.WindowIdentity) SensitiveClassificatio
 		}
 	}
 
-	if containsAnyKeyword(haystack, browserAuthPaymentKeywords) {
+	if containsAnyKeyword(haystack, browserAuthPaymentKeywords) ||
+		((isMajorBrowserApp(appLower) || appLower == "") && containsAnyKeyword(titleLower, browserPrivateBrowsingKeywords)) {
 		return SensitiveClassification{
 			Matched:    true,
 			Category:   CategoryBrowserAuthPayment,

@@ -3,6 +3,7 @@ package takeover
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"sync"
@@ -108,13 +109,17 @@ const (
 )
 
 type rawInputEvent struct {
-	kind       rawInputKind
-	sourceTag  uint64
-	isRepeat   bool
-	hasPoint   bool
-	point      domain.Point
-	detail     string
-	observedAt time.Time
+	kind            rawInputKind
+	sourceTag       uint64
+	injected        bool
+	lowerILInjected bool
+	winFlags        uint32
+	extraZero       bool
+	isRepeat        bool
+	hasPoint        bool
+	point           domain.Point
+	detail          string
+	observedAt      time.Time
 }
 
 type watcherLifecycle uint8
@@ -906,12 +911,20 @@ func (w *Watcher) processRawEvent(ev rawInputEvent) (ports.TakeoverSignal, bool)
 		}, true
 	}
 
-	// Correlate ExpectedSourceTag while automation injection is active or within the 250ms post-injection OS EventTap drain window.
-	if w.opts.ExpectedSourceTag != 0 && ev.sourceTag == w.opts.ExpectedSourceTag && w.isExpectedSourceTagArmed(now) {
-		if ev.hasPoint && ev.point.Valid() {
-			w.RecordPointerBaseline(ev.point)
+	// Correlate ExpectedSourceTag while automation injection is active or within the 650ms post-injection OS EventTap drain window.
+	// On Windows, OS/driver re-dispatched same-IL synthetic input may strip dwExtraInfo to 0 while preserving
+	// LLMHF_INJECTED/LLKHF_INJECTED and leaving LOWER_IL_INJECTED clear; never exempt idle windows, lower-IL
+	// injection, non-zero mismatched sourceTag, or Escape (handled above).
+	armed := w.isExpectedSourceTagArmed(now)
+	if w.opts.ExpectedSourceTag != 0 && armed {
+		tagMatch := ev.sourceTag == w.opts.ExpectedSourceTag
+		strippedSameILInject := ev.injected && !ev.lowerILInjected && ev.extraZero && ev.sourceTag == 0
+		if tagMatch || strippedSameILInject {
+			if ev.hasPoint && ev.point.Valid() {
+				w.RecordPointerBaseline(ev.point)
+			}
+			return ports.TakeoverSignal{}, false
 		}
-		return ports.TakeoverSignal{}, false
 	}
 	switch ev.kind {
 	case rawMouseButtonUp:
@@ -944,6 +957,13 @@ func (w *Watcher) processRawEvent(ev rawInputEvent) (ports.TakeoverSignal, bool)
 	detail := ev.detail
 	if detail == "" {
 		detail = "physical human input observed"
+	}
+	if ev.winFlags != 0 || ev.extraZero || ev.injected || ev.lowerILInjected {
+		extraLabel := "nonzero"
+		if ev.extraZero {
+			extraLabel = "zero"
+		}
+		detail = fmt.Sprintf("%s (flags=0x%x extra=%s armed=%t)", detail, ev.winFlags, extraLabel, armed)
 	}
 	return ports.TakeoverSignal{
 		Reason:     domain.RevokeHumanTakeover,

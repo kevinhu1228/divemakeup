@@ -974,6 +974,7 @@ func NewSafeRegistryHTTPClientWithPrefix(allowedHost, allowedPathPrefix string, 
 		Jar:     nil, // Zero cookies stored or sent.
 		Timeout: timeout,
 		Transport: &http.Transport{
+			Proxy: http.ProxyFromEnvironment,
 			TLSClientConfig: &tls.Config{
 				MinVersion: tls.VersionTLS12,
 			},

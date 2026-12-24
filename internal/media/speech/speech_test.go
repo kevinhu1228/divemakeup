@@ -1,6 +1,7 @@
 package speech
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -119,6 +120,101 @@ func TestSpeculativeSTTReuseAndAbortOnResume(t *testing.T) {
 	reused, aborted := spec.Stats()
 	if reused != 1 || aborted != 0 {
 		t.Fatalf("unexpected stats: reused=%d aborted=%d", reused, aborted)
+	}
+}
+
+type payloadEchoTranscriber struct {
+	calls     atomic.Int32
+	cancelled atomic.Int32
+	delay     time.Duration
+}
+
+func (p *payloadEchoTranscriber) Transcribe(ctx context.Context, pcm16 []byte, _ int) (string, error) {
+	p.calls.Add(1)
+	tag := "empty"
+	if len(pcm16) > 0 {
+		tag = string(pcm16[:1])
+	}
+	if p.delay > 0 {
+		select {
+		case <-time.After(p.delay):
+		case <-ctx.Done():
+			p.cancelled.Add(1)
+			return "", ctx.Err()
+		}
+	}
+	return "tag:" + tag, nil
+}
+
+func TestSpeculativeSTTRejectsPrefixMismatchSameLength(t *testing.T) {
+	tr := &payloadEchoTranscriber{delay: 25 * time.Millisecond}
+	spec := NewSpeculativeSTT(tr, 16000)
+
+	turnA := bytes.Repeat([]byte{'A'}, 6400)
+	turnB := bytes.Repeat([]byte{'B'}, 6400)
+	turnBWithTail := append(bytes.Clone(turnB), bytes.Repeat([]byte{0}, 1600)...)
+
+	// 1. Cross-turn same-length + trailing-silence audio with mismatched prefix must NOT reuse.
+	spec.Prestart(context.Background(), turnA)
+	time.Sleep(5 * time.Millisecond)
+	txt, err := spec.Commit(context.Background(), turnBWithTail)
+	if err != nil {
+		t.Fatalf("Commit mismatch: %v", err)
+	}
+	if txt != "tag:B" {
+		t.Fatalf("Commit reused mismatched cross-turn audio: got %q, want %q", txt, "tag:B")
+	}
+	if tr.calls.Load() != 2 {
+		t.Fatalf("expected 2 Transcribe calls (stale + fresh), got %d", tr.calls.Load())
+	}
+	reused, aborted := spec.Stats()
+	if reused != 0 || aborted != 1 {
+		t.Fatalf("unexpected stats after mismatch: reused=%d aborted=%d", reused, aborted)
+	}
+	time.Sleep(10 * time.Millisecond)
+	if tr.cancelled.Load() != 1 {
+		t.Fatalf("expected mismatched speculative call to be cancelled, got %d", tr.cancelled.Load())
+	}
+
+	// 2. Prestart with a different same-length buffer replaces the stale speculative attempt.
+	tr2 := &payloadEchoTranscriber{delay: 30 * time.Millisecond}
+	spec2 := NewSpeculativeSTT(tr2, 16000)
+	spec2.Prestart(context.Background(), turnA)
+	time.Sleep(5 * time.Millisecond)
+	spec2.Prestart(context.Background(), turnB)
+	txt2, err := spec2.Commit(context.Background(), turnBWithTail)
+	if err != nil || txt2 != "tag:B" {
+		t.Fatalf("Commit after same-length Prestart replacement failed: txt=%q err=%v", txt2, err)
+	}
+	reused2, aborted2 := spec2.Stats()
+	if reused2 != 1 || aborted2 != 1 {
+		t.Fatalf("expected (reused=1, aborted=1) after replacement, got (%d, %d)", reused2, aborted2)
+	}
+
+	// 3. Matching prefix with single flipped interior byte must still reject reuse.
+	tr3 := &payloadEchoTranscriber{delay: 20 * time.Millisecond}
+	spec3 := NewSpeculativeSTT(tr3, 16000)
+	orig := bytes.Repeat([]byte{'C'}, 6400)
+	mutated := bytes.Clone(orig)
+	mutated[3200] = 'D'
+	spec3.Prestart(context.Background(), orig)
+	time.Sleep(5 * time.Millisecond)
+	if _, err := spec3.Commit(context.Background(), mutated); err != nil {
+		t.Fatalf("Commit interior mutation: %v", err)
+	}
+	reused3, aborted3 := spec3.Stats()
+	if reused3 != 0 || aborted3 != 1 || tr3.calls.Load() != 2 {
+		t.Fatalf("interior mutation must reject reuse: reused=%d aborted=%d calls=%d", reused3, aborted3, tr3.calls.Load())
+	}
+
+	// 4. Already-cancelled parent context must not launch a speculative request.
+	tr4 := &payloadEchoTranscriber{}
+	spec4 := NewSpeculativeSTT(tr4, 16000)
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	spec4.Prestart(canceledCtx, orig)
+	if tr4.calls.Load() != 0 {
+		t.Fatalf("expected 0 calls for cancelled parent context, got %d", tr4.calls.Load())
 	}
 }
 

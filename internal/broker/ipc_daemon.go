@@ -410,7 +410,7 @@ func (d *Daemon) handleIPC(ctx context.Context, vp ipc.VerifiedPrincipal, msgTyp
 			}
 		}
 		filterOwner := vp.PrincipalID
-		if vp.Role == domain.RoleUI {
+		if vp.Role == domain.RoleUI || vp.Role == domain.RoleLauncher {
 			filterOwner = ""
 		}
 		tasks, err := d.store.ListTasks(ctx, filterOwner, req.Limit)

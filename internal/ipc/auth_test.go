@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -559,6 +561,55 @@ func TestAuthenticatorBrokerObserveRoleMCPRuntimeOnlyMatrix(t *testing.T) {
 	for _, unknown := range []domain.PrincipalRole{"", "broker", "admin", "unknown"} {
 		if roleAllowsMessage(unknown, MsgBrokerObserve) {
 			t.Fatalf("unknown role %q MUST NOT be allowed MsgBrokerObserve", unknown)
+		}
+	}
+}
+
+func TestSamePeerPathFileIdentityFallback(t *testing.T) {
+	dir := t.TempDir()
+	binA := filepath.Join(dir, "dive-real.exe")
+	binB := filepath.Join(dir, "dive-other.exe")
+	if err := os.WriteFile(binA, []byte("binary-a"), 0o700); err != nil {
+		t.Fatalf("write binA: %v", err)
+	}
+	if err := os.WriteFile(binB, []byte("binary-b"), 0o700); err != nil {
+		t.Fatalf("write binB: %v", err)
+	}
+	linkA := filepath.Join(dir, "dive-alias.exe")
+	if err := os.Symlink(binA, linkA); err != nil {
+		t.Fatalf("symlink binA: %v", err)
+	}
+
+	if !samePeerPath(binA, linkA) {
+		t.Fatalf("expected symlink alias %q to match target %q via os.SameFile", linkA, binA)
+	}
+	if samePeerPath(binA, binB) {
+		t.Fatalf("expected distinct binaries %q and %q to fail samePeerPath", binA, binB)
+	}
+	if samePeerPath(binA, filepath.Join(dir, "missing.exe")) {
+		t.Fatal("expected non-existent path to fail closed")
+	}
+	if !peersMatch(
+		PeerIdentity{PID: 42, BinaryPath: binA, CodeSignID: "TEAM.a"},
+		PeerIdentity{PID: 42, BinaryPath: linkA, CodeSignID: "TEAM.a"},
+	) {
+		t.Fatal("expected peersMatch to accept file-identity-equivalent peer binary")
+	}
+	if peersMatch(
+		PeerIdentity{PID: 42, BinaryPath: binA, CodeSignID: "TEAM.a"},
+		PeerIdentity{PID: 42, BinaryPath: binB, CodeSignID: "TEAM.a"},
+	) {
+		t.Fatal("expected peersMatch to reject distinct binary file")
+	}
+}
+
+func TestRoleLauncherTaskListLeastPrivilege(t *testing.T) {
+	if !roleAllowsMessage(domain.RoleLauncher, MsgTaskList) {
+		t.Fatal("RoleLauncher must be allowed MsgTaskList to protect durable unfinished checkpoints during pruning")
+	}
+	for _, forbidden := range []string{MsgTaskSteps, MsgVFSRead, MsgTaskCreate, MsgTaskClaim, MsgTaskUpdateStatus, MsgVFSPatch} {
+		if roleAllowsMessage(domain.RoleLauncher, forbidden) {
+			t.Fatalf("RoleLauncher must NOT be allowed %s", forbidden)
 		}
 	}
 }

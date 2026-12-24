@@ -5,6 +5,8 @@ package executor
 import (
 	"fmt"
 	"strings"
+
+	"github.com/web-casa/divemakeup/internal/domain"
 )
 
 const (
@@ -36,12 +38,16 @@ var linuxEvdevKeyMap = map[string]uint32{
 	"space": 57, "capslock": 58,
 	"f1": 59, "f2": 60, "f3": 61, "f4": 62, "f5": 63, "f6": 64, "f7": 65, "f8": 66, "f9": 67, "f10": 68,
 	"f11": 87, "f12": 88,
+	"numlock": 69, "scrolllock": 70,
 	"rctrl": 97, "controlright": 97,
-	"ralt": 100, "altright": 100,
+	"printscreen": 99,
+	"ralt":        100, "altright": 100,
 	"home": 102, "up": 103, "pageup": 104, "left": 105, "right": 106,
-	"end": 107, "down": 108, "pagedown": 109, "delete": 111, "del": 111,
-	"cmd": 125, "command": 125, "meta": 125, "super": 125, "win": 125, "lcmd": 125, "metaleft": 125,
+	"end": 107, "down": 108, "pagedown": 109, "insert": 110, "delete": 111, "del": 111,
+	"pause": 119,
+	"cmd":   125, "command": 125, "meta": 125, "super": 125, "win": 125, "lcmd": 125, "metaleft": 125,
 	"rcmd": 126, "metaright": 126,
+	"menu": 127, // KEY_COMPOSE -> XKB <COMP> (Menu)
 }
 
 var linuxSpecialKeysyms = map[string]uint32{
@@ -51,16 +57,22 @@ var linuxSpecialKeysyms = map[string]uint32{
 	"enter":     0xFF0D, "return": 0xFF0D,
 	"space":  0x0020,
 	"delete": 0xFFFF, "del": 0xFFFF,
-	"home":     0xFF50,
-	"left":     0xFF51,
-	"up":       0xFF52,
-	"right":    0xFF53,
-	"down":     0xFF54,
-	"pageup":   0xFF55,
-	"pagedown": 0xFF56,
-	"end":      0xFF57,
-	"capslock": 0xFFE5,
-	"shift":    0xFFE1, "lshift": 0xFFE1, "shiftleft": 0xFFE1, "rshift": 0xFFE2, "shiftright": 0xFFE2,
+	"home":        0xFF50,
+	"left":        0xFF51,
+	"up":          0xFF52,
+	"right":       0xFF53,
+	"down":        0xFF54,
+	"pageup":      0xFF55,
+	"pagedown":    0xFF56,
+	"end":         0xFF57,
+	"printscreen": 0xFF61,
+	"insert":      0xFF63,
+	"menu":        0xFF67,
+	"numlock":     0xFF7F,
+	"scrolllock":  0xFF14,
+	"pause":       0xFF13,
+	"capslock":    0xFFE5,
+	"shift":       0xFFE1, "lshift": 0xFFE1, "shiftleft": 0xFFE1, "rshift": 0xFFE2, "shiftright": 0xFFE2,
 	"ctrl": 0xFFE3, "control": 0xFFE3, "lctrl": 0xFFE3, "controlleft": 0xFFE3, "rctrl": 0xFFE4, "controlright": 0xFFE4,
 	"alt": 0xFFE9, "option": 0xFFE9, "lalt": 0xFFE9, "altleft": 0xFFE9, "ralt": 0xFFEA, "altright": 0xFFEA,
 	"cmd": 0xFFEB, "command": 0xFFEB, "meta": 0xFFEB, "super": 0xFFEB, "win": 0xFFEB, "lcmd": 0xFFEB, "metaleft": 0xFFEB,
@@ -70,12 +82,12 @@ var linuxSpecialKeysyms = map[string]uint32{
 }
 
 func linuxEvdevCode(token string) (uint32, bool) {
-	code, ok := linuxEvdevKeyMap[strings.ToLower(strings.TrimSpace(token))]
+	code, ok := linuxEvdevKeyMap[domain.CanonicalKeyToken(token)]
 	return code, ok
 }
 
 func linuxModifierBit(token string) uint32 {
-	switch strings.ToLower(strings.TrimSpace(token)) {
+	switch domain.CanonicalKeyToken(token) {
 	case "shift", "lshift", "rshift", "shiftleft", "shiftright":
 		return xkbModShift
 	case "capslock":
@@ -92,7 +104,7 @@ func linuxModifierBit(token string) uint32 {
 }
 
 func linuxTokenToKeysym(token string) (uint32, bool) {
-	norm := strings.ToLower(strings.TrimSpace(token))
+	norm := domain.CanonicalKeyToken(token)
 	if ks, ok := linuxSpecialKeysyms[norm]; ok {
 		return ks, true
 	}
@@ -177,9 +189,10 @@ const xkbStandardUSKeycodes = `xkb_keycodes "dive" {
 	<FK01> = 67; <FK02> = 68; <FK03> = 69; <FK04> = 70; <FK05> = 71;
 	<FK06> = 72; <FK07> = 73; <FK08> = 74; <FK09> = 75; <FK10> = 76;
 	<FK11> = 95; <FK12> = 96;
-	<RCTL> = 105; <RALT> = 108; <HOME> = 110; <UP> = 111; <PGUP> = 112;
+	<NMLK> = 77; <SCLK> = 78;
+	<RCTL> = 105; <PRSC> = 107; <RALT> = 108; <HOME> = 110; <UP> = 111; <PGUP> = 112;
 	<LEFT> = 113; <RGHT> = 114; <END> = 115; <DOWN> = 116; <PGDN> = 117;
-	<DELE> = 119; <LWIN> = 133; <RWIN> = 134;
+	<INS> = 118; <DELE> = 119; <PAUS> = 127; <LWIN> = 133; <RWIN> = 134; <COMP> = 135;
 };
 `
 
@@ -253,7 +266,10 @@ const xkbStandardUSSymbols = `xkb_symbols "dive" {
 	key <FK10> { [ F10 ] };
 	key <FK11> { [ F11 ] };
 	key <FK12> { [ F12 ] };
+	key <NMLK> { [ Num_Lock ] };
+	key <SCLK> { [ Scroll_Lock ] };
 	key <RCTL> { [ Control_R ] };
+	key <PRSC> { [ Print ] };
 	key <RALT> { [ Alt_R ] };
 	key <HOME> { [ Home ] };
 	key <UP>   { [ Up ] };
@@ -263,9 +279,12 @@ const xkbStandardUSSymbols = `xkb_symbols "dive" {
 	key <END>  { [ End ] };
 	key <DOWN> { [ Down ] };
 	key <PGDN> { [ Next ] };
+	key <INS>  { [ Insert ] };
 	key <DELE> { [ Delete ] };
+	key <PAUS> { [ Pause ] };
 	key <LWIN> { [ Super_L ] };
 	key <RWIN> { [ Super_R ] };
+	key <COMP> { [ Menu ] };
 	modifier_map Shift { <LFSH>, <RTSH> };
 	modifier_map Lock { <CAPS> };
 	modifier_map Control { <LCTL>, <RCTL> };

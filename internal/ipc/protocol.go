@@ -473,11 +473,14 @@ type ExecTaskStatusPayload struct {
 	TaskID           string `json:"task_id,omitempty"`
 	JobID            string `json:"job_id,omitempty"`
 	State            string `json:"state"`
+	Stage            string `json:"stage,omitempty"` // "planning" | "executing" | "verifying" | "awaiting_approval"
 	StepCount        int    `json:"step_count,omitempty"`
 	MaxSteps         int    `json:"max_steps,omitempty"`
 	Summary          string `json:"summary,omitempty"`
 	ClarifyQuestion  string `json:"clarify_question,omitempty"`
 	Detail           string `json:"detail,omitempty"`
+	CanResume        bool   `json:"can_resume,omitempty"`
+	ResumableTaskID  string `json:"resumable_task_id,omitempty"`
 	CostNanoUSD      int64  `json:"cost_nano_usd,omitempty"`
 	CostTokens       int64  `json:"cost_tokens,omitempty"`
 	CostPricedReqs   int64  `json:"cost_priced_reqs,omitempty"`
@@ -514,6 +517,10 @@ type UserIntentRequest struct {
 	DisplayIDs          []string `json:"display_ids,omitempty"`
 	MaxSteps            int      `json:"max_steps,omitempty"`
 	JobID               string   `json:"job_id,omitempty"`
+	ResumeTaskID        string   `json:"resume_task_id,omitempty"`
+	HasPointer          bool     `json:"has_pointer,omitempty"`
+	PointerX            float64  `json:"pointer_x,omitempty"`
+	PointerY            float64  `json:"pointer_y,omitempty"`
 }
 
 // UserIntentResponse reports launcher mode, optional freshly provisioned RoleUI broker ticket,

@@ -572,7 +572,7 @@ func (d *darwinExecSyms) currentLayoutTable() ([128]rune, bool) {
 // (AZERTY, QWERTZ, Dvorak, Colemak, CJK IME -> ASCII-capable fallback) and keeps non-character keys
 // on static physical virtual keycodes.
 func darwinKeycodeForCurrentLayout(token string) (uint16, bool) {
-	norm := strings.ToLower(strings.TrimSpace(token))
+	norm := domain.CanonicalKeyToken(token)
 	if _, isPrintable := isDarwinPrintableLayoutToken(norm); !isPrintable {
 		return darwinKeycode(norm)
 	}

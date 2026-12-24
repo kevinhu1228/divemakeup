@@ -42,6 +42,11 @@ const (
 
 	vkEscape = 0x1B
 
+	llkhfLowerILInjected uint32 = 0x02
+	llkhfInjected        uint32 = 0x10
+	llmhfInjected        uint32 = 0x01
+	llmhfLowerILInjected uint32 = 0x02
+
 	// Threshold stays comfortably below Windows LowLevelHooksTimeout (300ms default) while avoiding
 	// false degraded latches on single Windows thread scheduler preemptions (~15.6ms quanta).
 	maxSafeHookCallbackDur = 200 * time.Millisecond
@@ -139,12 +144,31 @@ func winKbdHookThunk(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 		winHookRegMu.RUnlock()
 		if st != nil {
 			kb := (*kbdLLHookStruct)(unsafe.Pointer(lParam))
+			injected := (kb.Flags & llkhfInjected) != 0
+			lowerILInjected := (kb.Flags & llkhfLowerILInjected) != 0
+			extraZero := kb.ExtraInfo == 0
 			switch wParam {
 			case wmKeyDown, wmSysKeyDown:
 				if kb.VKCode == vkEscape {
-					st.emit(rawInputEvent{kind: rawEscapeDown, sourceTag: uint64(kb.ExtraInfo), detail: "windows Esc key"})
+					st.emit(rawInputEvent{
+						kind:            rawEscapeDown,
+						sourceTag:       uint64(kb.ExtraInfo),
+						injected:        injected,
+						lowerILInjected: lowerILInjected,
+						winFlags:        kb.Flags,
+						extraZero:       extraZero,
+						detail:          "windows Esc key",
+					})
 				} else {
-					st.emit(rawInputEvent{kind: rawKeyDown, sourceTag: uint64(kb.ExtraInfo), detail: "windows physical key"})
+					st.emit(rawInputEvent{
+						kind:            rawKeyDown,
+						sourceTag:       uint64(kb.ExtraInfo),
+						injected:        injected,
+						lowerILInjected: lowerILInjected,
+						winFlags:        kb.Flags,
+						extraZero:       extraZero,
+						detail:          "windows physical key",
+					})
 				}
 			case wmKeyUp, wmSysKeyUp:
 				if kb.VKCode == vkEscape {
@@ -169,29 +193,52 @@ func winMouseHookThunk(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 		winHookRegMu.RUnlock()
 		if st != nil {
 			ms := (*msLLHookStruct)(unsafe.Pointer(lParam))
+			injected := (ms.Flags & llmhfInjected) != 0
+			lowerILInjected := (ms.Flags & llmhfLowerILInjected) != 0
+			extraZero := ms.ExtraInfo == 0
 			switch wParam {
 			case wmLButtonDown, wmRButtonDown, wmMButtonDown, wmXButtonDown:
 				st.emit(rawInputEvent{
-					kind:      rawMouseClick,
-					sourceTag: uint64(ms.ExtraInfo),
-					hasPoint:  true,
-					point:     domain.Point{X: float64(ms.Pt.X), Y: float64(ms.Pt.Y)},
-					detail:    "windows physical mouse click",
+					kind:            rawMouseClick,
+					sourceTag:       uint64(ms.ExtraInfo),
+					injected:        injected,
+					lowerILInjected: lowerILInjected,
+					winFlags:        ms.Flags,
+					extraZero:       extraZero,
+					hasPoint:        true,
+					point:           domain.Point{X: float64(ms.Pt.X), Y: float64(ms.Pt.Y)},
+					detail:          "windows physical mouse click",
 				})
 			case wmLButtonUp, wmRButtonUp, wmMButtonUp, wmXButtonUp:
 				st.emit(rawInputEvent{
-					kind:      rawMouseButtonUp,
-					sourceTag: uint64(ms.ExtraInfo),
+					kind:            rawMouseButtonUp,
+					sourceTag:       uint64(ms.ExtraInfo),
+					injected:        injected,
+					lowerILInjected: lowerILInjected,
+					winFlags:        ms.Flags,
+					extraZero:       extraZero,
 				})
 			case wmMouseWheel, wmMouseHWheel:
-				st.emit(rawInputEvent{kind: rawMouseWheel, sourceTag: uint64(ms.ExtraInfo), detail: "windows physical scroll wheel"})
+				st.emit(rawInputEvent{
+					kind:            rawMouseWheel,
+					sourceTag:       uint64(ms.ExtraInfo),
+					injected:        injected,
+					lowerILInjected: lowerILInjected,
+					winFlags:        ms.Flags,
+					extraZero:       extraZero,
+					detail:          "windows physical scroll wheel",
+				})
 			case wmMouseMove:
 				st.emit(rawInputEvent{
-					kind:      rawPointerMove,
-					sourceTag: uint64(ms.ExtraInfo),
-					hasPoint:  true,
-					point:     domain.Point{X: float64(ms.Pt.X), Y: float64(ms.Pt.Y)},
-					detail:    "windows physical pointer movement",
+					kind:            rawPointerMove,
+					sourceTag:       uint64(ms.ExtraInfo),
+					injected:        injected,
+					lowerILInjected: lowerILInjected,
+					winFlags:        ms.Flags,
+					extraZero:       extraZero,
+					hasPoint:        true,
+					point:           domain.Point{X: float64(ms.Pt.X), Y: float64(ms.Pt.Y)},
+					detail:          "windows physical pointer movement",
 				})
 			}
 			if time.Since(start) > maxSafeHookCallbackDur {

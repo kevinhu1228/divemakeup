@@ -29,6 +29,7 @@ const (
 	liveBarPermBannerH      = 196 // Fits macOS permission banner title + 2-line desc + up to 2 wrapped button rows + shadow
 	liveBarAIConsentH       = 264 // Fits Third-Party AI Consent title + provider + data list + body + privacy link + Agree/Cancel at >=13px
 	liveBarTranscriptH      = 54
+	liveBarResumeH          = 44
 	liveBarSkillGuideH      = 52 // 44px compact active skill strip + 8px container gap
 	liveBarDragThresholdDIP = 4.0
 )
@@ -225,6 +226,9 @@ type LiveBarState struct {
 	Speaking                 *ui.Signal[bool]
 	OrbOverride              *ui.Signal[OrbState]
 	MicRMS                   *ui.Signal[float32]
+	MicBands                 *ui.Signal[SeaBands]
+	MicHasBands              *ui.Signal[bool]
+	SlowConnection           *ui.Signal[bool]
 	Hovered                  *ui.Signal[bool]
 	Listening                *ui.Signal[bool]
 	VoiceConnecting          *ui.Signal[bool]
@@ -244,6 +248,8 @@ type LiveBarState struct {
 	ExecTaskActive           *ui.Signal[bool]
 	ExecTaskStage            *ui.Signal[string]
 	ExecStepNumber           *ui.Signal[int]
+	ExecCanResume            *ui.Signal[bool]
+	ExecResumableTaskID      *ui.Signal[string]
 	ConsentPending           *ui.Signal[bool]
 	AIConsentPending         *ui.Signal[*[]ThirdPartyAIProviderInfo]
 	ExecStatusHint           *ui.Signal[string]
@@ -277,6 +283,7 @@ type LiveBarState struct {
 	OnConfirmEnableExec      func()
 	OnRequestEnableExec      func()
 	OnCancelExecTask         func()
+	OnResumeExecTask         func(resumeTaskID string)
 	OnDisableExec            func()
 	OnAgreeAIConsent         func(providerIDs []string)
 	OnCancelAIConsent        func()
@@ -335,42 +342,47 @@ func NewLiveBarStateWithLang(langSig *ui.Signal[Language], initialEpoch uint64) 
 	}
 	c := copyFor(langSig.Get())
 	st := &LiveBarState{
-		Lang:              langSig,
-		Theme:             ui.NewSignal(ThemeLight),
-		ReduceMotion:      ui.NewSignal(false),
-		CompactIsland:     ui.NewSignal(false),
-		CollapsedMini:     ui.NewSignal(false),
-		Busy:              ui.NewSignal(false),
-		Speaking:          ui.NewSignal(false),
-		OrbOverride:       ui.NewSignal(OrbIdle),
-		MicRMS:            ui.NewSignal(float32(0)),
-		Hovered:           ui.NewSignal(false),
-		Listening:         ui.NewSignal(false),
-		VoiceConnecting:   ui.NewSignal(false),
-		VoiceTranscribing: ui.NewSignal(false),
-		SingleWin:         ui.NewSignal(false),
-		LockedAppLabel:    ui.NewSignal(""),
-		MenuOpen:          ui.NewSignal(false),
-		StatusText:        ui.NewSignal(c.ModeTutor),
-		Phase:             ui.NewSignal(control.SessionPhaseActive),
-		Epoch:             ui.NewSignal(initialEpoch),
-		ActiveIssue:       ui.NewSignal[*control.Issue](nil),
-		LauncherConnected: ui.NewSignal(false),
-		ExecMode:          ui.NewSignal(false),
-		ApprovalTier:      ui.NewSignal("relaxed_safe"),
-		ExecPermNeeded:    ui.NewSignal(""),
-		ExecStarting:      ui.NewSignal(false),
-		ExecTaskActive:    ui.NewSignal(false),
-		ExecTaskStage:     ui.NewSignal(""),
-		ExecStepNumber:    ui.NewSignal(0),
-		ConsentPending:    ui.NewSignal(false),
-		AIConsentPending:  ui.NewSignal[*[]ThirdPartyAIProviderInfo](nil),
-		ExecStatusHint:    ui.NewSignal(""),
-		HasRetryableVoice: ui.NewSignal(false),
-		TranscriptText:    ui.NewSignal(""),
-		HeardText:         ui.NewSignal(""),
-		AwaitingReply:     ui.NewSignal(false),
-		ActiveSkill:       ui.NewSignal[*SkillRunStatus](nil),
+		Lang:                langSig,
+		Theme:               ui.NewSignal(ThemeLight),
+		ReduceMotion:        ui.NewSignal(false),
+		CompactIsland:       ui.NewSignal(false),
+		CollapsedMini:       ui.NewSignal(false),
+		Busy:                ui.NewSignal(false),
+		Speaking:            ui.NewSignal(false),
+		OrbOverride:         ui.NewSignal(OrbIdle),
+		MicRMS:              ui.NewSignal(float32(0)),
+		MicBands:            ui.NewSignal(SeaBands{}),
+		MicHasBands:         ui.NewSignal(false),
+		SlowConnection:      ui.NewSignal(false),
+		Hovered:             ui.NewSignal(false),
+		Listening:           ui.NewSignal(false),
+		VoiceConnecting:     ui.NewSignal(false),
+		VoiceTranscribing:   ui.NewSignal(false),
+		SingleWin:           ui.NewSignal(false),
+		LockedAppLabel:      ui.NewSignal(""),
+		MenuOpen:            ui.NewSignal(false),
+		StatusText:          ui.NewSignal(c.ModeTutor),
+		Phase:               ui.NewSignal(control.SessionPhaseActive),
+		Epoch:               ui.NewSignal(initialEpoch),
+		ActiveIssue:         ui.NewSignal[*control.Issue](nil),
+		LauncherConnected:   ui.NewSignal(false),
+		ExecMode:            ui.NewSignal(false),
+		ApprovalTier:        ui.NewSignal("relaxed_safe"),
+		ExecPermNeeded:      ui.NewSignal(""),
+		ExecStarting:        ui.NewSignal(false),
+		ExecTaskActive:      ui.NewSignal(false),
+		ExecTaskStage:       ui.NewSignal(""),
+		ExecStepNumber:      ui.NewSignal(0),
+		ExecCanResume:       ui.NewSignal(false),
+		ExecResumableTaskID: ui.NewSignal(""),
+		ConsentPending:      ui.NewSignal(false),
+		AIConsentPending:    ui.NewSignal[*[]ThirdPartyAIProviderInfo](nil),
+		ExecStatusHint:      ui.NewSignal(""),
+		HasRetryableVoice:   ui.NewSignal(false),
+		TranscriptText:      ui.NewSignal(""),
+		HeardText:           ui.NewSignal(""),
+		AwaitingReply:       ui.NewSignal(false),
+		ActiveSkill:         ui.NewSignal[*SkillRunStatus](nil),
 	}
 	st.dragSession = newPointerWindowDragSession(st)
 	return st
@@ -744,6 +756,22 @@ func (st *LiveBarState) subtitleText() string {
 	return txt
 }
 
+func (st *LiveBarState) hasResumableExec() bool {
+	if st == nil || buildflags.DisableControlledExecution {
+		return false
+	}
+	if st.ExecTaskActive != nil && st.ExecTaskActive.Get() {
+		return false
+	}
+	if st.ExecCanResume == nil || !st.ExecCanResume.Get() {
+		return false
+	}
+	if st.ExecResumableTaskID == nil || strings.TrimSpace(st.ExecResumableTaskID.Get()) == "" {
+		return false
+	}
+	return true
+}
+
 func (st *LiveBarState) extraLayersHeight() int {
 	h := 0
 	if st.ActiveSkill != nil && st.ActiveSkill.Get() != nil {
@@ -751,6 +779,9 @@ func (st *LiveBarState) extraLayersHeight() int {
 	}
 	if st.subtitleText() != "" {
 		h += liveBarTranscriptH
+	}
+	if st.hasResumableExec() {
+		h += liveBarResumeH
 	}
 	if st.AIConsentPending != nil {
 		if ptr := st.AIConsentPending.Get(); ptr != nil && len(*ptr) > 0 {
@@ -1073,6 +1104,12 @@ func RenderLiveBar(state *LiveBarState) {
 		}
 		return state.MicRMS.Get()
 	}
+	micBandsFn := func() (SeaBands, bool) {
+		if state.MicBands == nil || state.MicHasBands == nil || !state.MicHasBands.Get() {
+			return SeaBands{}, false
+		}
+		return state.MicBands.Get(), true
+	}
 	openURL := func(target string) {
 		if state.OnOpenURL != nil {
 			state.OnOpenURL(target)
@@ -1137,6 +1174,15 @@ func RenderLiveBar(state *LiveBarState) {
 			return seaThinking
 		}
 		return seaIdle
+	}
+	slowWaitingFn := func() bool {
+		if state.SlowConnection == nil || !state.SlowConnection.Get() {
+			return false
+		}
+		if voiceActiveFn() || (state.ExecTaskActive != nil && state.ExecTaskActive.Get()) || (state.Speaking != nil && state.Speaking.Get()) {
+			return false
+		}
+		return thinkingFn() || (state.Busy != nil && state.Busy.Get())
 	}
 	compactBusyFn := func() bool {
 		if voiceActiveFn() {
@@ -1286,6 +1332,31 @@ func RenderLiveBar(state *LiveBarState) {
 						}
 						return copyFor(lang).PTTListening
 					}
+					if state.ExecTaskActive != nil && state.ExecTaskActive.Get() {
+						stage := ""
+						if state.ExecTaskStage != nil {
+							stage = strings.TrimSpace(state.ExecTaskStage.Get())
+						}
+						stepNum := 0
+						if state.ExecStepNumber != nil {
+							stepNum = state.ExecStepNumber.Get()
+						}
+						if stage != "" && stage != v078For(lang).ThinkingLiveBarStage {
+							return stage
+						}
+						if stepNum <= 0 && state.HeardText != nil {
+							if heard := strings.TrimSpace(state.HeardText.Get()); heard != "" {
+								return heardTail(heard, liveBarHeardUnits)
+							}
+						}
+						if stage != "" {
+							return stage
+						}
+						return v090Label(lang, "tp_working")
+					}
+					if slowWaitingFn() {
+						return v092Label(lang, "slow_connection_hint")
+					}
 					if thinkingFn() {
 						// Keep the user's own words in view: they prove what was heard.
 						if state.HeardText != nil {
@@ -1296,14 +1367,6 @@ func RenderLiveBar(state *LiveBarState) {
 						if voiceTranscribingFn() {
 							return v0711Label(lang, "voice_transcribing")
 						}
-					}
-					if state.ExecTaskActive != nil && state.ExecTaskActive.Get() {
-						if state.ExecTaskStage != nil {
-							if stage := strings.TrimSpace(state.ExecTaskStage.Get()); stage != "" {
-								return stage
-							}
-						}
-						return v090Label(lang, "tp_working")
 					}
 					phase := state.Phase.Get()
 					if phase == control.SessionPhasePaused || phase == control.SessionPhaseStopped || phase == control.SessionPhaseStoppedForSafety {
@@ -1330,7 +1393,7 @@ func RenderLiveBar(state *LiveBarState) {
 				// Nordic Sculpted Ceramic Executing Capsule: pearl/obsidian ceramic shell framed by a luminous
 				// 2px Klein Cobalt border + subtle outer cobalt halo, step numeral pill, and tactile Stop key.
 				if execBandActive {
-					ui.Row().DragWindow().Style(
+					execCapsule := ui.Row().DragWindow().Style(
 						s.Width(compactW),
 						s.Height(liveBarCompactHeight),
 						s.Padding(s.Pad(0, 6, 0, 6)),
@@ -1346,7 +1409,8 @@ func RenderLiveBar(state *LiveBarState) {
 						if state.Hovered != nil {
 							state.Hovered.Set(in)
 						}
-					}).Children(func() {
+					})
+					AttachExecAurora(execCapsule, barRadius, execBandFn, reduceFn).Children(func() {
 						ui.Box().Style(
 							s.Width(12), s.Height(28), s.NoShrink(true),
 							s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorGrab),
@@ -1451,7 +1515,12 @@ func RenderLiveBar(state *LiveBarState) {
 
 				capsuleBgFn := func() s.Color { return tokSkySurface }
 				capsuleBorderFn := func() s.Color { return tokSkyRim }
-				capsuleInkFn := func() s.Color { return tokSkyInk }
+				capsuleInkFn := func() s.Color {
+					if slowWaitingFn() {
+						return tokStatusWarnFg
+					}
+					return tokSkyInk
+				}
 				capsule := ui.Row().DragWindow().Style(
 					s.Width(compactW),
 					s.Height(liveBarCompactHeight),
@@ -1469,7 +1538,7 @@ func RenderLiveBar(state *LiveBarState) {
 						state.Hovered.Set(in)
 					}
 				})
-				AttachVoiceSea(capsule, barRadius, seaMoodFn, micRMSFn, reduceFn).Children(func() {
+				AttachVoiceSeaWithBands(capsule, barRadius, seaMoodFn, micRMSFn, micBandsFn, reduceFn).Children(func() {
 					// Subtle 6-dot native window drag handle (pure .DragWindow(), zero click/pointer).
 					var handleEl ui.Element
 					handleEl = ui.Box().Style(
@@ -1746,6 +1815,11 @@ func RenderLiveBar(state *LiveBarState) {
 						RenderVoiceWaveWithRMS(func() bool { return state.Listening.Get() && !voiceConnectingFn() }, micRMSFn, reduceFn)
 					})
 					ui.Text(state.StatusText).Style(liveBarStatusLabel)
+					ui.Show(slowWaitingFn, func() {
+						ui.Text(func() string {
+							return v092Label(state.Lang.Get(), "slow_connection_hint")
+						}).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(tokStatusWarnFg), s.NoWrap(true))
+					})
 					if state.SingleWin != nil && state.SingleWin.Get() {
 						renderWindowLockPillBadge(state.Lang, state.LockedAppLabel, func() {
 							openSheet(IslandModeSettings)
@@ -1992,6 +2066,26 @@ func RenderLiveBar(state *LiveBarState) {
 				}).Children(func() {
 					ui.Icon(iconX).Style(s.Width(12), s.Height(12), s.TextColor(tokInkMuted))
 				})
+			})
+		})
+
+		// 2a. Zero-popup inline resume pill for paused resumable execution tasks.
+		ui.Dynamic(func() {
+			if !state.hasResumableExec() {
+				return
+			}
+			rid := strings.TrimSpace(state.ExecResumableTaskID.Get())
+			resumeLbl := v092Label(state.Lang.Get(), "resume_continue_btn")
+			ui.Row().Style(liveBarSubtitlePill, s.Padding(s.Pad(6, 10)), s.Gap(8), s.Align(s.Center)).Material(glacierGlassMaterial(false)).Children(func() {
+				ui.Spacer()
+				ui.Row().Style(stylePrimaryPillBtn, s.Padding(s.Pad(5, 12)), s.Radius(999), s.NoShrink(true)).Label(resumeLbl).OnClick(func() {
+					if state.OnResumeExecTask != nil {
+						state.OnResumeExecTask(rid)
+					}
+				}).Children(func() {
+					ui.Text(resumeLbl).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
+				})
+				ui.Spacer()
 			})
 		})
 

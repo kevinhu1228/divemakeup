@@ -192,6 +192,61 @@ func SnapshotUIElements(ctx context.Context, runner *BoundedAXRunner, pid int) (
 			return pTitle, false
 		}
 
+		// Populate non-sensitive FocusedElement metadata only when the desktop is not secure
+		// and neither root, ancestor, nor focused control is sensitive/password-protected.
+		// NOTE: Reading SelectedText on Windows via UIA TextPattern/ValuePattern requires
+		// allowlisting ole32.dll/oleaut32.dll/UIAutomationCore.dll COM APIs in
+		// scripts/check_readonly_ast.go (SendMessageW is forbidden), so SelectedText stays empty here.
+		if focusedHWND != 0 && !rootSensitive {
+			if secure, _ := isSecureInputDesktop(); !secure {
+				var fRC winRect
+				if ok, _, _ := procGetWindowRect.Call(focusedHWND, uintptr(unsafe.Pointer(&fRC))); ok != 0 && fRC.Right > fRC.Left && fRC.Bottom > fRC.Top {
+					var fClsBuf [128]uint16
+					fClsLen, _, _ := procGetClassNameWPhase2.Call(focusedHWND, uintptr(unsafe.Pointer(&fClsBuf[0])), uintptr(len(fClsBuf)))
+					fCls := ""
+					if fClsLen > 0 {
+						fCls = windows.UTF16ToString(fClsBuf[:fClsLen])
+					}
+					fStyle, _, _ := procGetWindowLongWPhase2.Call(focusedHWND, winGWLStyle)
+					fLowerCls := strings.ToLower(fCls)
+					fIsEdit := strings.Contains(fLowerCls, "edit") || strings.Contains(fLowerCls, "richedit")
+					fAncParent, fAncSensitive := resolveNearestParent(focusedHWND)
+					if !fAncSensitive && !isWindowsPasswordClass(fCls, fStyle) {
+						fName := ""
+						fSensitive := false
+						if !fIsEdit {
+							var fTitleBuf [128]uint16
+							_, _, _ = procGetWindowTextW.Call(focusedHWND, uintptr(unsafe.Pointer(&fTitleBuf[0])), uintptr(len(fTitleBuf)))
+							rawFName := strings.TrimSpace(windows.UTF16ToString(fTitleBuf[:]))
+							if IsSensitiveAXContext(fCls, rawFName) {
+								fSensitive = true
+							} else {
+								fName = SanitizeAXLabelWithLimit(rawFName, MaxAXNameRunes)
+							}
+						}
+						if !fSensitive {
+							fEn, _, _ := procIsWindowEnabledPhase2.Call(focusedHWND)
+							snap.FocusedElement = &AXElement{
+								ID:          fmt.Sprintf("win-%x", uint64(focusedHWND)),
+								Role:        fCls,
+								Name:        fName,
+								ParentTitle: fAncParent,
+								Bounds: domain.Rect{
+									X:      float64(fRC.Left),
+									Y:      float64(fRC.Top),
+									Width:  float64(fRC.Right - fRC.Left),
+									Height: float64(fRC.Bottom - fRC.Top),
+								},
+								Enabled:   fEn != 0,
+								Focused:   true,
+								Sensitive: false,
+							}
+						}
+					}
+				}
+			}
+		}
+
 		runEnumChildWindows(targetRoot, func(child uintptr) bool {
 			if len(snap.Elements) >= winMaxChildElements {
 				snap.Truncated = true

@@ -48,6 +48,16 @@ func TestM15SecurityAndFaultMatrixS17ToS28(t *testing.T) {
 		if ok || maxD < 100 || ratio <= DefaultPatchMaxDriftRatio {
 			t.Fatalf("drifted patch MUST fail closed, got ok=%v maxD=%d ratio=%v", ok, maxD, ratio)
 		}
+		// Bounds mismatch preserves (false, 255, 1.0) while reporting distinct mismatchDetail.
+		resized := solidRGBA(640, 400, color.RGBA{R: 120, G: 120, B: 120, A: 255})
+		ok, maxD, ratio = PatchMatches(before, resized, image.Pt(300, 200), 24)
+		if ok || maxD != 255 || ratio != 1.0 {
+			t.Fatalf("bounds mismatch PatchMatches must return (false,255,1.0), got ok=%v maxD=%d ratio=%v", ok, maxD, ratio)
+		}
+		ok, maxD, ratio, detail := patchMatchesWithDetail(before, resized, image.Pt(300, 200), 24)
+		if ok || maxD != 255 || ratio != 1.0 || !strings.Contains(detail, "bounds mismatch") {
+			t.Fatalf("expected bounds mismatch detail, got ok=%v maxD=%d ratio=%v detail=%q", ok, maxD, ratio, detail)
+		}
 	})
 
 	t.Run("S18_PlanningWatchExcludes8PctMarginAndOwnPanels", func(t *testing.T) {

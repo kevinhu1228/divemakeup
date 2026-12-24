@@ -12,9 +12,10 @@ const (
 	SilenceVADOnsetMinDur       = 110 * time.Millisecond
 	SilenceVADClickPopMaxDur    = 40 * time.Millisecond
 	SilenceVADSilenceRMS        = 0.012
+	SilenceVADPrestartTail      = 120 * time.Millisecond
 	SilenceVADShortUtteranceMax = 1150 * time.Millisecond
 	SilenceVADShortTail         = 340 * time.Millisecond
-	SilenceVADLongTail          = 920 * time.Millisecond
+	SilenceVADLongTail          = 640 * time.Millisecond
 	SilenceVADNoSpeechTimeout   = 8 * time.Second
 	SilenceVADMaxListenTimeout  = 25 * time.Second
 )
@@ -26,6 +27,7 @@ const (
 	EndpointActionNone EndpointAction = iota
 	EndpointActionCommit
 	EndpointActionIdleTimeout
+	EndpointActionPrestart
 )
 
 // SilenceEndpointTracker performs pure-Go, lock-protected adaptive silence auto-endpointing
@@ -34,8 +36,10 @@ const (
 // Rules:
 //   - Speech onset requires >= SilenceVADOnsetMinDur (110ms) of speech frames (rms >= 0.022),
 //     discarding isolated click pops shorter than SilenceVADClickPopMaxDur (40ms).
-//   - Once speech onset is confirmed, short micro-commands (speech <= 1150ms) auto-commit after
-//     340ms of continuous silence (rms < 0.012); longer utterances wait 920ms.
+//   - Once speech onset is confirmed, crossing 120ms of silence emits EndpointActionPrestart
+//     exactly once to trigger speculative STT; resuming speech resets prestart cleanly.
+//   - Short micro-commands (speech <= 1150ms) auto-commit after 340ms of continuous silence
+//     (rms < 0.012); longer utterances wait 640ms.
 //   - If no speech onset occurs within 8s after summon, emits EndpointActionIdleTimeout so the
 //     bar gently returns to idle prompt without submitting empty audio or showing an error.
 type SilenceEndpointTracker struct {
@@ -44,6 +48,7 @@ type SilenceEndpointTracker struct {
 	startedAt      time.Time
 	onsetConfirmed bool
 	inOnsetBurst   bool
+	prestarted     bool
 	burstStartAt   time.Time
 	burstLastAt    time.Time
 	firstSpeechAt  time.Time
@@ -66,6 +71,7 @@ func (t *SilenceEndpointTracker) Start(now time.Time) {
 	t.startedAt = now
 	t.onsetConfirmed = false
 	t.inOnsetBurst = false
+	t.prestarted = false
 	t.burstStartAt = time.Time{}
 	t.burstLastAt = time.Time{}
 	t.firstSpeechAt = time.Time{}
@@ -86,6 +92,7 @@ func (t *SilenceEndpointTracker) Reset() {
 	t.startedAt = time.Time{}
 	t.onsetConfirmed = false
 	t.inOnsetBurst = false
+	t.prestarted = false
 	t.burstStartAt = time.Time{}
 	t.burstLastAt = time.Time{}
 	t.firstSpeechAt = time.Time{}
@@ -192,6 +199,7 @@ func (t *SilenceEndpointTracker) Observe(rms float64, now time.Time) EndpointAct
 			t.lastSpeechAt = now
 		}
 		t.silenceStartAt = time.Time{}
+		t.prestarted = false
 		return EndpointActionNone
 	}
 
@@ -207,9 +215,15 @@ func (t *SilenceEndpointTracker) Observe(rms float64, now time.Time) EndpointAct
 	if speechDur <= SilenceVADShortUtteranceMax {
 		tail = SilenceVADShortTail
 	}
-	if now.Sub(t.silenceStartAt) >= tail {
+	silDur := now.Sub(t.silenceStartAt)
+	if silDur >= tail {
 		t.active = false
+		t.prestarted = false
 		return EndpointActionCommit
+	}
+	if !t.prestarted && silDur >= SilenceVADPrestartTail {
+		t.prestarted = true
+		return EndpointActionPrestart
 	}
 	return EndpointActionNone
 }

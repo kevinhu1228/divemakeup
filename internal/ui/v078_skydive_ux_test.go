@@ -347,6 +347,10 @@ func (c *blockingCancelStubExecClient) RunExecTask(ctx context.Context, prompt, 
 	return c.base.RunExecTask(ctx, prompt, shareMode, displayIDs, maxSteps)
 }
 
+func (c *blockingCancelStubExecClient) ResumeExecTask(ctx context.Context, resumeTaskID, followupPrompt, shareMode string, displayIDs []string, maxSteps int) (uiclient.ExecTaskStatus, error) {
+	return c.base.ResumeExecTask(ctx, resumeTaskID, followupPrompt, shareMode, displayIDs, maxSteps)
+}
+
 func (c *blockingCancelStubExecClient) ExecTaskStatus(ctx context.Context, jobID string) (uiclient.ExecTaskStatus, error) {
 	return c.base.ExecTaskStatus(ctx, jobID)
 }

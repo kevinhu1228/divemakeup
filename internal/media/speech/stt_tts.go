@@ -6,6 +6,7 @@ package speech
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
@@ -218,6 +219,7 @@ type SpeculativeSTT struct {
 	mu         sync.Mutex
 	inFlight   bool
 	snapBytes  int
+	snapSum    [sha256.Size]byte
 	cancel     context.CancelFunc
 	attempt    *specAttempt
 	reusedCnt  int
@@ -232,14 +234,21 @@ func NewSpeculativeSTT(tr Transcriber, sampleRate int) *SpeculativeSTT {
 	return &SpeculativeSTT{tr: tr, sampleRate: sampleRate}
 }
 
-// Prestart begins a speculative transcription of pcmSnapshot if none is running for this size.
+// Prestart begins a speculative transcription of pcmSnapshot if none is running for this exact snapshot.
 func (s *SpeculativeSTT) Prestart(parent context.Context, pcmSnapshot []byte) {
 	if s == nil || s.tr == nil || len(pcmSnapshot) == 0 {
 		return
 	}
+	if parent == nil {
+		parent = context.Background()
+	}
+	if parent.Err() != nil {
+		return
+	}
 	cp := bytes.Clone(pcmSnapshot)
+	sum := sha256.Sum256(cp)
 	s.mu.Lock()
-	if s.inFlight && s.snapBytes == len(cp) {
+	if s.inFlight && s.snapBytes == len(cp) && s.snapSum == sum {
 		s.mu.Unlock()
 		return
 	}
@@ -251,6 +260,7 @@ func (s *SpeculativeSTT) Prestart(parent context.Context, pcmSnapshot []byte) {
 	att := &specAttempt{done: make(chan struct{})}
 	s.inFlight = true
 	s.snapBytes = len(cp)
+	s.snapSum = sum
 	s.cancel = cancel
 	s.attempt = att
 	s.mu.Unlock()
@@ -273,6 +283,7 @@ func (s *SpeculativeSTT) Abort() {
 	}
 	s.inFlight = false
 	s.snapBytes = 0
+	s.snapSum = [sha256.Size]byte{}
 	s.cancel = nil
 	s.attempt = nil
 	s.mu.Unlock()
@@ -281,8 +292,8 @@ func (s *SpeculativeSTT) Abort() {
 	}
 }
 
-// Commit returns the final transcript, reusing an existing speculative call when the final audio
-// did not grow significantly beyond the speculative snapshot (<= 450ms trailing silence).
+// Commit returns the final transcript, reusing an existing speculative call only when the final audio
+// preserves the exact speculative PCM prefix and did not grow beyond trailing silence (<= 450ms).
 func (s *SpeculativeSTT) Commit(ctx context.Context, finalPCM []byte) (string, error) {
 	if s == nil || s.tr == nil {
 		return "", errors.New("speech: transcriber unavailable")
@@ -290,18 +301,22 @@ func (s *SpeculativeSTT) Commit(ctx context.Context, finalPCM []byte) (string, e
 	maxTrailingSilenceBytes := (s.sampleRate * 2 * 450) / 1000
 	s.mu.Lock()
 	att := s.attempt
-	canReuse := s.inFlight && att != nil && len(finalPCM) >= s.snapBytes && (len(finalPCM)-s.snapBytes) <= maxTrailingSilenceBytes
+	snapBytes := s.snapBytes
+	snapSum := s.snapSum
+	lengthOK := s.inFlight && att != nil && snapBytes > 0 && len(finalPCM) >= snapBytes && (len(finalPCM)-snapBytes) <= maxTrailingSilenceBytes
 	cancel := s.cancel
 	s.inFlight = false
 	s.snapBytes = 0
+	s.snapSum = [sha256.Size]byte{}
 	s.cancel = nil
 	s.attempt = nil
-	if canReuse {
-		s.reusedCnt++
-	}
 	s.mu.Unlock()
 
+	canReuse := lengthOK && sha256.Sum256(finalPCM[:snapBytes]) == snapSum
 	if canReuse {
+		s.mu.Lock()
+		s.reusedCnt++
+		s.mu.Unlock()
 		defer func() {
 			if cancel != nil {
 				cancel()
@@ -316,6 +331,9 @@ func (s *SpeculativeSTT) Commit(ctx context.Context, finalPCM []byte) (string, e
 			return "", ctx.Err()
 		}
 	} else if cancel != nil {
+		s.mu.Lock()
+		s.abortedCnt++
+		s.mu.Unlock()
 		cancel()
 	}
 	return s.tr.Transcribe(ctx, finalPCM, s.sampleRate)

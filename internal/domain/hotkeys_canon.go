@@ -11,25 +11,66 @@ import (
 var ErrMalformedKeyCombo = errors.New("domain: malformed key combination")
 
 var canonicalKeyAliases = map[string]string{
-	"command":  "cmd",
-	"super":    "cmd",
-	"meta":     "cmd",
-	"control":  "ctrl",
-	"ctl":      "ctrl",
-	"option":   "alt",
-	"opt":      "alt",
-	"return":   "enter",
-	"ret":      "enter",
-	"kp_enter": "enter",
-	"↵":        "enter",
-	"esc":      "escape",
-	"del":      "delete",
+	"command":      "cmd",
+	"super":        "cmd",
+	"meta":         "cmd",
+	"control":      "ctrl",
+	"ctl":          "ctrl",
+	"option":       "alt",
+	"opt":          "alt",
+	"return":       "enter",
+	"ret":          "enter",
+	"kp_enter":     "enter",
+	"↵":            "enter",
+	"esc":          "escape",
+	"del":          "delete",
+	"page_down":    "pagedown",
+	"pgdn":         "pagedown",
+	"next":         "pagedown",
+	"page_up":      "pageup",
+	"pgup":         "pageup",
+	"prior":        "pageup",
+	"arrow_up":     "up",
+	"arrowup":      "up",
+	"arrow_down":   "down",
+	"arrowdown":    "down",
+	"arrow_left":   "left",
+	"arrowleft":    "left",
+	"arrow_right":  "right",
+	"arrowright":   "right",
+	"caps_lock":    "capslock",
+	"back_space":   "backspace",
+	"bksp":         "backspace",
+	"num_lock":     "numlock",
+	"print_screen": "printscreen",
+	"prtsc":        "printscreen",
+	"prtscr":       "printscreen",
+	"scroll_lock":  "scrolllock",
+	"ins":          "insert",
+	"spacebar":     "space",
+	"space_bar":    "space",
+}
+
+// CanonicalKeyToken trims, lowercases, and resolves platform-independent key aliases
+// (e.g. "Page_Down" -> "pagedown", "Arrow_Down" -> "down", "Back_Space" -> "backspace",
+// "Esc" -> "escape"). Returns "" for empty or whitespace-only tokens.
+func CanonicalKeyToken(token string) string {
+	t := strings.ToLower(strings.TrimSpace(token))
+	if t == "" {
+		return ""
+	}
+	if alias, ok := canonicalKeyAliases[t]; ok {
+		return alias
+	}
+	return t
 }
 
 var canonicalLowerKeys = map[string]bool{
 	"cmd": true, "ctrl": true, "alt": true, "shift": true, "win": true,
 	"enter": true, "escape": true, "delete": true, "backspace": true,
 	"tab": true, "space": true, "capslock": true,
+	"insert": true, "printscreen": true, "pause": true, "menu": true,
+	"numlock": true, "scrolllock": true,
 	"home": true, "end": true, "pageup": true, "pagedown": true,
 	"left": true, "right": true, "up": true, "down": true,
 	"f1": true, "f2": true, "f3": true, "f4": true, "f5": true, "f6": true,
@@ -47,7 +88,8 @@ var knownActionKeyTokens = map[string]bool{
 	"insert": true, "home": true, "end": true,
 	"pageup": true, "pagedown": true, "pgup": true, "pgdn": true,
 	"up": true, "down": true, "left": true, "right": true,
-	"capslock": true, "printscreen": true, "pause": true, "menu": true,
+	"capslock": true, "numlock": true, "scrolllock": true,
+	"printscreen": true, "pause": true, "menu": true,
 	"plus": true, "minus": true, "comma": true, "period": true,
 	"slash": true, "backslash": true, "semicolon": true, "quote": true,
 	"backtick": true, "bracketleft": true, "bracketright": true, "equal": true,
@@ -135,10 +177,7 @@ func CanonicalizeActionKeys(keys []string, goos string) []string {
 	if isDarwin {
 		for _, raw := range keys {
 			for _, tok := range strings.Split(raw, "+") {
-				t := strings.ToLower(strings.TrimSpace(tok))
-				if alias, ok := canonicalKeyAliases[t]; ok {
-					t = alias
-				}
+				t := CanonicalKeyToken(tok)
 				if t == "tab" {
 					hasTabPrimary = true
 				}

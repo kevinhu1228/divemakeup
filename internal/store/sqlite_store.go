@@ -23,15 +23,20 @@ const (
 	// ResumeUserRequestNote is written to crashed/abandoned active tasks on recovery;
 	// Dive Makeup NEVER auto-resumes write execution unattended after a crash.
 	ResumeUserRequestNote = "Paused automatically after unexpected exit; explicit user confirmation is required to resume"
+
+	// supportedSchemaVersion is persisted in SQLite PRAGMA user_version so older builds
+	// fail closed rather than silently corrupting a newer database schema after downgrade.
+	supportedSchemaVersion = 1
 )
 
 var (
-	ErrStoreClosed       = errors.New("store: database is closed")
-	ErrInvalidTaskID     = errors.New("store: invalid task ID (must match ^[A-Za-z0-9_-]{1,52}$)")
-	ErrTaskNotFound      = errors.New("store: task not found")
-	ErrDuplicateActionID = errors.New("store: duplicate step action_id or logical step sequence already persisted")
-	ErrClaimConflict     = errors.New("store: task fencing generation or owner mismatch")
-	ErrAccessDenied      = errors.New("store: principal lacks authorization for requested task or VFS scope")
+	ErrStoreClosed              = errors.New("store: database is closed")
+	ErrUnsupportedSchemaVersion = errors.New("store: unsupported database schema version")
+	ErrInvalidTaskID            = errors.New("store: invalid task ID (must match ^[A-Za-z0-9_-]{1,52}$)")
+	ErrTaskNotFound             = errors.New("store: task not found")
+	ErrDuplicateActionID        = errors.New("store: duplicate step action_id or logical step sequence already persisted")
+	ErrClaimConflict            = errors.New("store: task fencing generation or owner mismatch")
+	ErrAccessDenied             = errors.New("store: principal lacks authorization for requested task or VFS scope")
 
 	validTaskIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,52}$`)
 )
@@ -290,6 +295,13 @@ func (s *Store) migrateLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var curVer int
+	if err := conn.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&curVer); err != nil {
+		return fmt.Errorf("store: read PRAGMA user_version: %w", err)
+	}
+	if curVer > supportedSchemaVersion {
+		return fmt.Errorf("%w: database user_version=%d exceeds supported version %d (upgrade Dive Makeup before opening)", ErrUnsupportedSchemaVersion, curVer, supportedSchemaVersion)
+	}
 	const ddl = `
 CREATE TABLE IF NOT EXISTS tasks (
 	id TEXT PRIMARY KEY,
@@ -353,6 +365,15 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 	}
 	// Idempotent schema evolution for databases created before owner_principal_id existed on vfs_files.
 	_, _ = conn.ExecContext(ctx, `ALTER TABLE vfs_files ADD COLUMN owner_principal_id TEXT NOT NULL DEFAULT ''`)
+	if curVer < supportedSchemaVersion {
+		if _, err := conn.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, supportedSchemaVersion)); err != nil {
+			return fmt.Errorf("store: set PRAGMA user_version=%d: %w", supportedSchemaVersion, err)
+		}
+		var verifyVer int
+		if err := conn.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&verifyVer); err != nil || verifyVer != supportedSchemaVersion {
+			return fmt.Errorf("store: verify PRAGMA user_version=%d failed (got %d, err=%v)", supportedSchemaVersion, verifyVer, err)
+		}
+	}
 	return nil
 }
 

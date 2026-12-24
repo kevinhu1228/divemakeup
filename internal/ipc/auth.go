@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -417,9 +418,24 @@ func samePeerPath(a, b string) bool {
 	ca := filepath.Clean(a)
 	cb := filepath.Clean(b)
 	if runtime.GOOS == "windows" {
-		return strings.EqualFold(ca, cb)
+		if strings.EqualFold(ca, cb) {
+			return true
+		}
+	} else if ca == cb {
+		return true
 	}
-	return ca == cb
+	// File-identity fallback (volume serial + FileID on Windows via GetFileInformationByHandle;
+	// dev + inode on Unix) handles 8.3 short paths, symlinks/hardlinks, and MSIX virtual aliases
+	// while failing closed whenever either path does not exist or points to a different file.
+	fiA, errA := os.Stat(ca)
+	if errA != nil {
+		return false
+	}
+	fiB, errB := os.Stat(cb)
+	if errB != nil {
+		return false
+	}
+	return os.SameFile(fiA, fiB)
 }
 
 func peersMatch(registered, actual PeerIdentity) bool {
@@ -545,8 +561,11 @@ func roleAllowsMessage(role domain.PrincipalRole, msgType string) bool {
 	case MsgActionProposal, MsgActionResult, MsgCancelAction, MsgLeaseAcquire, MsgLeaseRelease:
 		// Strict ADR-0003/0004 separation: ONLY RoleRuntime and RoleMCP may hold write leases, propose, poll action results, or cancel.
 		return role == domain.RoleRuntime || role == domain.RoleMCP
-	case MsgTaskList, MsgTaskSteps, MsgVFSRead:
-		// Read-only task & VFS inspection permitted for RoleUI (Replay), RoleRuntime, and RoleMCP (with server ACLs).
+	case MsgTaskList:
+		// Read-only task listing permitted for RoleRuntime, RoleMCP, RoleUI (Replay), and RoleLauncher (checkpoint prune guard).
+		return role == domain.RoleRuntime || role == domain.RoleMCP || role == domain.RoleUI || role == domain.RoleLauncher
+	case MsgTaskSteps, MsgVFSRead:
+		// Read-only task step & VFS inspection permitted for RoleUI (Replay), RoleRuntime, and RoleMCP (with server ACLs).
 		return role == domain.RoleRuntime || role == domain.RoleMCP || role == domain.RoleUI
 	case MsgTaskCreate, MsgTaskClaim, MsgTaskUpdateStatus, MsgVFSPatch, MsgStepRecordPending, MsgStepFinalize:
 		// Codex P0-3: RoleUI NEVER holds durable task or VFS write authority!

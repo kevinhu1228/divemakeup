@@ -9,7 +9,7 @@ on:
       version:
         description: "Release version (strict semver X.Y.Z or X.Y.Z-rc.1)"
         required: true
-        default: "0.7.14"
+        default: "0.9.2"
       require_macos_signing:
         description: "Fail closed if Apple Developer ID signing or notarization is unavailable"
         required: false
@@ -23,6 +23,19 @@ on:
         options:
           - thin
           - bundled
+      windows_signing_policy:
+        description: "SignPath Windows signing policy for manual runs (tag releases always use release-signing)"
+        required: false
+        type: choice
+        default: "test-signing"
+        options:
+          - test-signing
+          - release-signing
+      windows_only:
+        description: "Manual dispatch only: run Windows build & SignPath signing without macOS/Linux jobs"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -89,6 +102,7 @@ jobs:
   package-macos:
     name: Native Tests & Package macOS (${{ matrix.arch }})
     needs: verify-gates
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || !inputs.windows_only }}
     runs-on: ${{ matrix.runner }}
     environment: release
     env:
@@ -229,6 +243,9 @@ jobs:
     needs: verify-gates
     runs-on: windows-latest
     environment: release
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -251,7 +268,41 @@ jobs:
           CGO_ENABLED: "0"
         run: go test -count=1 ./...
 
-      - name: Decode Windows signing certificate (if configured)
+      - name: Resolve SignPath Foundation signing configuration
+        id: signpath_cfg
+        shell: pwsh
+        env:
+          SIGNPATH_ORG_ID: ${{ secrets.SIGNPATH_ORG_ID }}
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          GITHUB_REF: ${{ github.ref }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_POLICY: ${{ inputs.windows_signing_policy }}
+        run: |
+          $hasOrg = -not [string]::IsNullOrWhiteSpace($env:SIGNPATH_ORG_ID)
+          $hasTok = -not [string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN)
+          if ($hasOrg -xor $hasTok) {
+            throw "FAIL: incomplete SignPath Foundation secrets; both SIGNPATH_ORG_ID and SIGNPATH_API_TOKEN must be configured."
+          }
+          if (-not $hasOrg -and -not $hasTok) {
+            Write-Host "SignPath Foundation credentials not configured; falling back to local PFX or unsigned Windows packaging."
+            Add-Content -Path $env:GITHUB_OUTPUT -Value "enabled=false"
+            Add-Content -Path $env:GITHUB_OUTPUT -Value "policy="
+            exit 0
+          }
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $policy = "release-signing"
+          } else {
+            $policy = if ([string]::IsNullOrWhiteSpace($env:INPUT_POLICY)) { "test-signing" } else { $env:INPUT_POLICY }
+            if ($policy -notin @("test-signing", "release-signing")) {
+              throw "FAIL: invalid windows_signing_policy '$policy'"
+            }
+          }
+          Write-Host "SignPath Foundation enabled (project=divemakeup, artifactConfig=initial, policy=$policy)"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "enabled=true"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "policy=$policy"
+
+      - name: Decode Windows signing certificate (if configured and SignPath inactive)
+        if: ${{ steps.signpath_cfg.outputs.enabled != 'true' }}
         shell: pwsh
         env:
           PFX_B64: ${{ secrets.WINDOWS_SIGN_PFX_B64 }}
@@ -264,7 +315,106 @@ jobs:
           [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:PFX_B64))
           Add-Content -Path $env:GITHUB_ENV -Value "WINDOWS_SIGN_PFX=$pfxPath"
 
-      - name: Build & package Windows Portable ZIP + MSIX
+      - name: Build unsigned Windows binaries for SignPath Foundation signing
+        if: ${{ steps.signpath_cfg.outputs.enabled == 'true' }}
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.verify-gates.outputs.version }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          BUNDLE_MODE: ${{ needs.verify-gates.outputs.bundle_mode }}
+        run: |
+          ./scripts/package_windows.ps1 `
+            -Version $env:RELEASE_VERSION `
+            -Arch $env:TARGET_ARCH `
+            -BundleMode "thin" `
+            -OutDir "dist-release" `
+            -UnsignedBinOutDir "dist-unsigned-exes" `
+            -BuildOnly `
+            -GoBin "go"
+
+      - name: Upload unsigned Windows binaries for SignPath
+        id: upload_unsigned_exes
+        if: ${{ steps.signpath_cfg.outputs.enabled == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: signpath-input-windows-${{ matrix.arch }}
+          path: dist-unsigned-exes/*.exe
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Submit Windows binaries to SignPath Foundation
+        id: signpath_submit
+        if: ${{ steps.signpath_cfg.outputs.enabled == 'true' }}
+        uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORG_ID }}
+          project-slug: divemakeup
+          artifact-configuration-slug: initial
+          signing-policy-slug: ${{ steps.signpath_cfg.outputs.policy }}
+          github-artifact-id: ${{ steps.upload_unsigned_exes.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: dist-signed-exes
+          skip-decompress: false
+
+      - name: Verify SignPath Authenticode signatures & package Windows Portable ZIP + MSIX
+        if: ${{ steps.signpath_cfg.outputs.enabled == 'true' }}
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.verify-gates.outputs.version }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          BUNDLE_MODE: ${{ needs.verify-gates.outputs.bundle_mode }}
+          SIGNING_POLICY: ${{ steps.signpath_cfg.outputs.policy }}
+          SIGNING_WEB_URL: ${{ steps.signpath_submit.outputs.signing-request-web-url }}
+        run: |
+          Write-Host "SignPath signing request URL: $env:SIGNING_WEB_URL"
+          $expectedBins = @("dive.exe", "dive-approval.exe", "dive-launcher.exe", "dive-broker.exe", "dive-supervisor.exe", "dive-runtime.exe", "dive-mcp.exe")
+          $verifiedDir = Join-Path $env:RUNNER_TEMP "verified-signed-exes"
+          if (Test-Path $verifiedDir) { Remove-Item -Recurse -Force $verifiedDir }
+          New-Item -ItemType Directory -Force -Path $verifiedDir | Out-Null
+
+          foreach ($bin in $expectedBins) {
+            $matches = @(Get-ChildItem -Path "dist-signed-exes" -Recurse -File -Filter $bin)
+            if ($matches.Count -ne 1) {
+              throw "FAIL: expected exactly 1 signed '$bin' in dist-signed-exes, found $($matches.Count)"
+            }
+            $exePath = $matches[0].FullName
+            $sig = Get-AuthenticodeSignature -FilePath $exePath
+            if ($null -eq $sig -or $null -eq $sig.SignerCertificate) {
+              throw "FAIL: '$bin' has no Authenticode SignerCertificate (Status=$($sig.Status))"
+            }
+            $allowedStatuses = if ($env:SIGNING_POLICY -eq "release-signing") {
+              @("Valid")
+            } else {
+              @("Valid", "UnknownError", "NotTrusted")
+            }
+            if ($sig.Status.ToString() -notin $allowedStatuses) {
+              throw "FAIL: '$bin' failed Authenticode verification for policy '$env:SIGNING_POLICY' (Status=$($sig.Status), Allowed=$($allowedStatuses -join ','), Message=$($sig.StatusMessage))"
+            }
+            $tsSubject = if ($sig.TimeStamperCertificate) { $sig.TimeStamperCertificate.Subject } else { "none" }
+            Write-Host "  [OK] $bin -> Status=$($sig.Status), Subject=$($sig.SignerCertificate.Subject), Issuer=$($sig.SignerCertificate.Issuer), Thumbprint=$($sig.SignerCertificate.Thumbprint), Timestamp=$tsSubject"
+            Copy-Item $exePath (Join-Path $verifiedDir $bin) -Force
+          }
+
+          $localLlmDir = ""
+          if ($env:BUNDLE_MODE -eq "bundled") {
+            $localLlmDir = Join-Path $env:RUNNER_TEMP "local-llm"
+            $localLlmDirUnix = ($localLlmDir -replace '\\', '/')
+            bash -lc "OS=windows ARCH='$env:TARGET_ARCH' OUT_DIR='$localLlmDirUnix' ./scripts/fetch_local_llm_bundle.sh"
+            if ($LASTEXITCODE -ne 0) { throw "fetch_local_llm_bundle.sh failed" }
+          }
+          ./scripts/package_windows.ps1 `
+            -Version $env:RELEASE_VERSION `
+            -Arch $env:TARGET_ARCH `
+            -BundleMode $env:BUNDLE_MODE `
+            -LocalLLMDir $localLlmDir `
+            -SignedBinDir $verifiedDir `
+            -OutDir "dist-release" `
+            -GoBin "go" `
+            -RequireMsix
+
+      - name: Build & package Windows Portable ZIP + MSIX (non-SignPath path)
+        if: ${{ steps.signpath_cfg.outputs.enabled != 'true' }}
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ needs.verify-gates.outputs.version }}
@@ -295,19 +445,6 @@ jobs:
           $pfxPath = Join-Path $env:RUNNER_TEMP "divemakeup-sign.pfx"
           if (Test-Path $pfxPath) { Remove-Item -Force $pfxPath }
 
-      - name: Fail-closed guard for future SignPath Foundation Windows signing
-        shell: pwsh
-        env:
-          SIGNPATH_ORG_ID: ${{ secrets.SIGNPATH_ORG_ID }}
-          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
-        run: |
-          if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN) -and [string]::IsNullOrWhiteSpace($env:SIGNPATH_ORG_ID)) {
-            Write-Host "SignPath Foundation credentials not configured; keeping unsigned Windows packages (see docs/CODE_SIGNING_POLICY.md)."
-            exit 0
-          }
-          # Fail-closed (Pi Shard 3 P1-4): NEVER silently emit unsigned artifacts while claiming SignPath signing succeeded.
-          throw "SignPath Foundation secrets are configured, but SignPath submission + Authenticode verification is not wired yet; refusing to publish unsigned packages as signed."
-
       - name: Upload Windows release artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -318,6 +455,7 @@ jobs:
   package-linux:
     name: Package Linux Preview (${{ matrix.arch }})
     needs: verify-gates
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || !inputs.windows_only }}
     runs-on: ubuntu-24.04
     env:
       TMPDIR: /tmp
@@ -412,6 +550,7 @@ jobs:
       - name: Download all artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
+          pattern: divemakeup-*
           path: release-assets
           merge-multiple: true
 
@@ -421,6 +560,10 @@ jobs:
           TAG: ${{ needs.verify-gates.outputs.tag }}
           VER: ${{ needs.verify-gates.outputs.version }}
         run: |
+          if compgen -G "*.exe" >/dev/null; then
+            echo "FAIL: unexpected loose .exe files found in release-assets (SignPath intermediate artifact leaked)" >&2
+            exit 1
+          fi
           cat SHA256SUMS-*.txt | sort -u > SHA256SUMS.txt
           rm -f SHA256SUMS-*.txt
           cat SHA256SUMS.txt
@@ -435,7 +578,7 @@ jobs:
             echo "FAIL: missing required release notes file docs/releases/${TAG}.md for stable release ${TAG}" >&2
             exit 1
           else
-            printf '# Dive Makeup %s\n\nOpen-source, clean-room, 100%% Go + MyGo Native GPU real-time AI Computer Use Companion & Agent Harness (MITNC-1.0 / `LicenseRef-MITNC-1.0`).\n\nPrerelease build `%s`. See the repository history and attached artifacts for details.\n\n' "$TAG" "$TAG" > ../release-notes.md
+            printf '# Dive Makeup %s\n\nOpen-source, clean-room, 100%% Go + MyGo Native GPU real-time AI Computer Use Companion & Agent Harness (Apache-2.0).\n\nPrerelease build `%s`. See the repository history and attached artifacts for details.\n\n' "$TAG" "$TAG" > ../release-notes.md
             cat >> ../release-notes.md <<'EOF'
           ## Downloads
 

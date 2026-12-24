@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file path="dive.exe">
+      <authenticode-sign />
+    </pe-file>
+    <pe-file path="dive-approval.exe">
+      <authenticode-sign />
+    </pe-file>
+    <pe-file path="dive-launcher.exe">
+      <authenticode-sign />
+    </pe-file>
+    <pe-file path="dive-broker.exe">
+      <authenticode-sign />
+    </pe-file>
+    <pe-file path="dive-supervisor.exe">
+      <authenticode-sign />
+    </pe-file>
+    <pe-file path="dive-runtime.exe">
+      <authenticode-sign />
+    </pe-file>
+    <pe-file path="dive-mcp.exe">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

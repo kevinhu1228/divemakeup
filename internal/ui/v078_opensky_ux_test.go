@@ -175,6 +175,9 @@ func TestV078Opensky_SilenceEndpointTracker(t *testing.T) {
 	if act := tr.Observe(0.005, silStart); act != EndpointActionNone {
 		t.Fatalf("should not commit immediately on silence start: %v", act)
 	}
+	if act := tr.Observe(0.005, silStart.Add(120*time.Millisecond)); act != EndpointActionPrestart {
+		t.Fatalf("expected EndpointActionPrestart at 120ms silence, got %v", act)
+	}
 	if act := tr.Observe(0.005, silStart.Add(300*time.Millisecond)); act != EndpointActionNone {
 		t.Fatalf("should not commit at 300ms silence (<340ms): %v", act)
 	}
@@ -185,7 +188,7 @@ func TestV078Opensky_SilenceEndpointTracker(t *testing.T) {
 		t.Fatal("tracker must disarm after commit")
 	}
 
-	// 3. Longer sentence (>1150ms speech) waits 920ms silence before committing.
+	// 3. Longer sentence (>1150ms speech) waits 640ms silence before committing (120ms triggers prestart).
 	tLong := t0.Add(2 * time.Second)
 	tr.Start(tLong)
 	for ms := 0; ms <= 1400; ms += 50 {
@@ -195,13 +198,16 @@ func TestV078Opensky_SilenceEndpointTracker(t *testing.T) {
 	}
 	longSil := tLong.Add(1450 * time.Millisecond)
 	if act := tr.Observe(0.003, longSil); act != EndpointActionNone {
-		t.Fatalf("unexpected commit at long silence start: %v", act)
+		t.Fatalf("unexpected action at long silence start: %v", act)
+	}
+	if act := tr.Observe(0.003, longSil.Add(120*time.Millisecond)); act != EndpointActionPrestart {
+		t.Fatalf("expected EndpointActionPrestart at 120ms silence, got %v", act)
 	}
 	if act := tr.Observe(0.003, longSil.Add(500*time.Millisecond)); act != EndpointActionNone {
-		t.Fatalf("long sentence must NOT commit at 500ms (<920ms): %v", act)
+		t.Fatalf("long sentence must NOT commit at 500ms (<640ms): %v", act)
 	}
-	if act := tr.Observe(0.003, longSil.Add(920*time.Millisecond)); act != EndpointActionCommit {
-		t.Fatalf("expected long-sentence commit at 920ms, got %v", act)
+	if act := tr.Observe(0.003, longSil.Add(640*time.Millisecond)); act != EndpointActionCommit {
+		t.Fatalf("expected long-sentence commit at 640ms, got %v", act)
 	}
 
 	// 4. Zero speech for 8s emits EndpointActionIdleTimeout.

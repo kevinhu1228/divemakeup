@@ -187,12 +187,16 @@ func TestStoreHardeningProcessLockCrossPrincipalAndLogicalStepDedup(t *testing.T
 		t.Fatalf("expected ErrDuplicateActionID on duplicate logical (task_id, seq) across epochs, got %v", err)
 	}
 
-	// 4. Clearing ScopeSessionHistory MUST cascade delete task-scoped VFS notes so another principal
-	// recreating the same task ID can NEVER read prior principal's notes (Codex P1-8).
+	// 4. Clearing ScopeSessionHistory MUST cascade delete terminal task-scoped VFS notes so another principal
+	// recreating the same task ID can NEVER read prior principal's notes (Codex P1-8), while leaving
+	// active/paused/queued tasks intact.
 	mcpA := VFSAccess{PrincipalID: "mcp-a", Role: domain.RoleMCP}
 	mcpB := VFSAccess{PrincipalID: "mcp-b", Role: domain.RoleMCP}
 	if _, err := s1.WriteVFS(ctx, mcpA, "task_a/notes.md", "confidential notes from A"); err != nil {
 		t.Fatalf("WriteVFS task_a/notes.md: %v", err)
+	}
+	if err := s1.UpdateTaskStatus(ctx, "task_a", claimed.ClaimGen, TaskCompleted, "finished", ""); err != nil {
+		t.Fatalf("UpdateTaskStatus completed: %v", err)
 	}
 	if _, err := s1.ClearScope(ctx, ScopeSessionHistory); err != nil {
 		t.Fatalf("ClearScope session history: %v", err)
@@ -213,5 +217,58 @@ func TestStoreHardeningProcessLockCrossPrincipalAndLogicalStepDedup(t *testing.T
 	}
 	if _, err := s1.ReadVFS(ctx, mcpB, "memory.md"); !errors.Is(err, ErrStoreClosed) {
 		t.Fatalf("expected ErrStoreClosed on ReadVFS after Close, got %v", err)
+	}
+}
+
+func TestStoreSchemaUserVersionGate(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "dive-version.db")
+
+	// 1. Fresh DB must stamp PRAGMA user_version = supportedSchemaVersion.
+	s, err := Open(dbPath, "inst-ver-1")
+	if err != nil {
+		t.Fatalf("Open fresh DB: %v", err)
+	}
+	var uv int
+	if err := s.conn.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&uv); err != nil {
+		t.Fatalf("read user_version: %v", err)
+	}
+	if uv != supportedSchemaVersion {
+		t.Fatalf("fresh DB user_version = %d, want %d", uv, supportedSchemaVersion)
+	}
+	if _, err := s.CreateTask(ctx, "task_ver_keep", "Keep Task", "keep me", "ui-1"); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	// 2. Legacy DB (user_version = 0) upgrades cleanly to supportedSchemaVersion without losing data.
+	if _, err := s.conn.ExecContext(ctx, `PRAGMA user_version = 0`); err != nil {
+		t.Fatalf("set legacy user_version=0: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close legacy DB: %v", err)
+	}
+	s2, err := Open(dbPath, "inst-ver-2")
+	if err != nil {
+		t.Fatalf("Open legacy DB failed: %v", err)
+	}
+	if err := s2.conn.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&uv); err != nil || uv != supportedSchemaVersion {
+		t.Fatalf("upgraded DB user_version = %d (err=%v), want %d", uv, err, supportedSchemaVersion)
+	}
+	if got, err := s2.GetTask(ctx, "task_ver_keep"); err != nil || got.Title != "Keep Task" {
+		t.Fatalf("expected preserved task after legacy upgrade, got %+v err=%v", got, err)
+	}
+
+	// 3. Future DB (user_version > supportedSchemaVersion) MUST fail closed on Open.
+	if _, err := s2.conn.ExecContext(ctx, `PRAGMA user_version = 99`); err != nil {
+		t.Fatalf("set future user_version=99: %v", err)
+	}
+	if err := s2.Close(); err != nil {
+		t.Fatalf("Close future DB: %v", err)
+	}
+	if s3, err := Open(dbPath, "inst-ver-3"); err == nil {
+		_ = s3.Close()
+		t.Fatal("expected Open to fail closed for future PRAGMA user_version=99")
+	} else if !errors.Is(err, ErrUnsupportedSchemaVersion) {
+		t.Fatalf("expected ErrUnsupportedSchemaVersion, got %v", err)
 	}
 }

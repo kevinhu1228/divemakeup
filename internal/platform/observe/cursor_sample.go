@@ -23,6 +23,17 @@ func (o *Observer) SampleSystemCursor() (SystemCursorSample, bool) {
 	return samplePlatformSystemCursor()
 }
 
+// CurrentCursorPoint returns the live read-only OS mouse cursor coordinates when supported
+// by the platform's allowlisted read-only APIs (Windows GetCursorPos; macOS/Linux gracefully
+// return false until read-only symbols are allowlisted in check_readonly_ast.go).
+func CurrentCursorPoint() (domain.Point, bool) {
+	pt, ok := currentPlatformCursorPoint()
+	if !ok || !pt.Valid() {
+		return domain.Point{}, false
+	}
+	return pt, true
+}
+
 type systemCursorHandles struct {
 	arrow       uintptr
 	ibeam       uintptr

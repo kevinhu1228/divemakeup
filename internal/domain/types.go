@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -210,6 +212,14 @@ const (
 	ActionFocusWindow ActionKind = "focus_window"
 	ActionOpenURL     ActionKind = "open_url"
 	ActionOpenApp     ActionKind = "open_app"
+	ActionWait        ActionKind = "wait"
+)
+
+const (
+	// DefaultActionWaitMS is the default read-only wait duration when Action.WaitMS is omitted (0).
+	DefaultActionWaitMS = 1000
+	// MaxActionWaitMS bounds read-only wait steps so planners cannot stall a run indefinitely.
+	MaxActionWaitMS = 5000
 )
 
 // SpeedPreset controls logarithmic pointer movement pacing.
@@ -250,9 +260,49 @@ type Action struct {
 	// TargetPID is strictly broker-authoritative (stamped by SafetyBroker after target verification
 	// and before approval digest minting); proposers MUST leave it 0 (validateActionSyntax rejects non-zero).
 	TargetPID    int
+	WaitMS       int `json:"wait_ms,omitempty"`
 	Summary      string
 	Irreversible bool
 	BaseRisk     ActionRisk
+}
+
+// EffectiveWaitMS validates and resolves WaitMS for ActionWait (default 1000ms, max 5000ms).
+func (a Action) EffectiveWaitMS() (int, error) {
+	if a.WaitMS < 0 || a.WaitMS > MaxActionWaitMS {
+		return 0, fmt.Errorf("domain: invalid wait_ms %d (must be 0..%d)", a.WaitMS, MaxActionWaitMS)
+	}
+	if a.WaitMS == 0 {
+		return DefaultActionWaitMS, nil
+	}
+	return a.WaitMS, nil
+}
+
+// Validate enforces kind-specific pure-Go action invariants, keeping ActionWait strictly read-only
+// and side-effect free (no pointer coordinates, scroll deltas, keys, text, app, or target window).
+func (a Action) Validate() error {
+	if a.Kind == ActionWait {
+		if _, err := a.EffectiveWaitMS(); err != nil {
+			return err
+		}
+		if a.TargetPoint.X != 0 || a.TargetPoint.Y != 0 || a.EndPoint.X != 0 || a.EndPoint.Y != 0 {
+			return errors.New("domain: wait action must not carry pointer coordinates")
+		}
+		if a.CoordinateLess || a.DeltaX != 0 || a.DeltaY != 0 {
+			return errors.New("domain: wait action must not carry scroll deltas or coordinate_less")
+		}
+		if len(a.Keys) > 0 || a.Text != "" || a.App != "" || a.DisableBrowserInheritance ||
+			a.MouseButton != "" || a.Hold || a.TargetWindowID != "" || a.TargetPID != 0 || a.Irreversible {
+			return errors.New("domain: wait action must be side-effect free (no keys, text, app, mouse button, hold, target window, pid, or irreversible flag)")
+		}
+		if a.BaseRisk != RiskL0ReadOnly {
+			return errors.New("domain: wait action must have RiskL0ReadOnly base risk")
+		}
+		return nil
+	}
+	if a.WaitMS != 0 {
+		return fmt.Errorf("domain: wait_ms is only allowed for action kind %q", ActionWait)
+	}
+	return nil
 }
 
 // ActionProposal wraps an Action with strict epoch, observation, and policy versioning.

@@ -22,6 +22,7 @@ const (
 	EarconListening EarconKind = iota
 	EarconDone
 	EarconStop
+	EarconAck
 )
 
 type earconSeg struct {
@@ -38,6 +39,7 @@ var (
 	earconListeningBuf []float32
 	earconDoneBuf      []float32
 	earconStopBuf      []float32
+	earconAckBuf       []float32
 )
 
 func synthEarcon(segs []earconSeg) []float32 {
@@ -103,6 +105,11 @@ func initEarcons() {
 			{freqHz: 440.00, overHz: 880.00, overMix: 0.10, dur: 42 * time.Millisecond, amp: 0.16, decayHz: 16.0},
 			{freqHz: 311.13, overHz: 622.25, overMix: 0.08, dur: 48 * time.Millisecond, amp: 0.15, decayHz: 18.0},
 		})
+		// Soft warm two-note acknowledgement tap (494Hz -> 587Hz, ~60ms).
+		earconAckBuf = synthEarcon([]earconSeg{
+			{freqHz: 493.88, overHz: 987.77, overMix: 0.12, dur: 28 * time.Millisecond, amp: 0.11, decayHz: 16.0},
+			{freqHz: 587.33, overHz: 1174.66, overMix: 0.14, dur: 32 * time.Millisecond, amp: 0.12, decayHz: 14.0},
+		})
 	})
 }
 
@@ -115,6 +122,8 @@ func earconReadOnlySlice(kind EarconKind) ([]float32, bool) {
 		return earconDoneBuf, true
 	case EarconStop:
 		return earconStopBuf, true
+	case EarconAck:
+		return earconAckBuf, true
 	default:
 		return nil, false
 	}

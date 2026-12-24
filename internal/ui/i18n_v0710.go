@@ -1,5 +1,7 @@
 package ui
 
+import "strings"
+
 // v0710I18nDict centralizes all v0.7.10 user-visible strings across all 8 supported concrete
 // languages (zh, zh-TW, en, ja, de, ko, es, fr). Registered directly into i18n_audit_gate_test.go.
 var v0710I18nDict = map[string]locale8{
@@ -1005,7 +1007,19 @@ func v0710Label(lang Language, key string) string {
 }
 
 func localizeLocalSTTError(lang Language, rawCode string) string {
-	code := rawCode
+	code := strings.TrimSpace(rawCode)
+	low := strings.ToLower(code)
+	if strings.HasPrefix(low, "disk_full:") ||
+		strings.Contains(low, "disk_full:") ||
+		strings.Contains(low, "local_stt_err:disk_full") ||
+		strings.Contains(low, "local_disk_full") ||
+		strings.Contains(low, "no space left on device") ||
+		strings.Contains(low, "not enough space") ||
+		strings.Contains(low, "disk full") ||
+		strings.Contains(low, "insufficient disk space") ||
+		strings.Contains(low, "insufficient free disk space") {
+		return v092Label(lang, "disk_full_err")
+	}
 	if len(code) > len("local_stt_err:http_status:") && code[:len("local_stt_err:http_status:")] == "local_stt_err:http_status:" {
 		return v0710Label(lang, "local_stt_err:http_status") + " (" + code[len("local_stt_err:http_status:"):] + ")"
 	}

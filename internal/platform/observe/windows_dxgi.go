@@ -216,12 +216,15 @@ func dxgiRotationToDegrees(rot uint32) int {
 type dxgiOutputSession struct {
 	deviceName  string
 	rotationDeg int
+	outputW     int
+	outputH     int
 	device      uintptr
 	context     uintptr
 	dupl        uintptr
 	staging     uintptr
 	stagingW    uint32
 	stagingH    uint32
+	frameCache  dxgiFrameCache
 }
 
 func (s *dxgiOutputSession) close() {
@@ -235,6 +238,9 @@ func (s *dxgiOutputSession) close() {
 	s.device = 0
 	s.stagingW = 0
 	s.stagingH = 0
+	s.outputW = 0
+	s.outputH = 0
+	s.frameCache.clear()
 }
 
 type dxgiCapturer struct {
@@ -289,7 +295,21 @@ func (c *dxgiCapturer) releaseDisplay(deviceName string) {
 	c.mu.Unlock()
 }
 
-func (c *dxgiCapturer) captureDisplay(ctx context.Context, deviceName string) (*image.RGBA, error) {
+// resetAll tears down all cached DXGI Desktop Duplication sessions and frame caches
+// without marking the capturer closed, allowing fresh post-sleep/wake reinitialization.
+func (c *dxgiCapturer) resetAll() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k, s := range c.sessions {
+		s.close()
+		delete(c.sessions, k)
+	}
+}
+
+func (c *dxgiCapturer) captureDisplay(ctx context.Context, deviceName string, expectedW, expectedH int) (*image.RGBA, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -311,6 +331,11 @@ func (c *dxgiCapturer) captureDisplay(ctx context.Context, deviceName string) (*
 
 	key := strings.ToLower(deviceName)
 	sess, ok := c.sessions[key]
+	if ok && expectedW > 0 && expectedH > 0 &&
+		((sess.outputW > 0 && sess.outputW != expectedW) || (sess.outputH > 0 && sess.outputH != expectedH)) {
+		c.resetSessionLocked(key)
+		ok = false
+	}
 	if !ok {
 		var err error
 		sess, err = openDXGIOutputSession(deviceName)
@@ -321,7 +346,7 @@ func (c *dxgiCapturer) captureDisplay(ctx context.Context, deviceName string) (*
 	}
 
 	timeoutMs := remainingDXGITimeoutMs(ctx, 50)
-	img, hr, resetNeeded, err := sess.acquireFrame(timeoutMs)
+	img, hr, resetNeeded, err := sess.acquireFrame(timeoutMs, expectedW, expectedH)
 	if resetNeeded || isRecoverableDXGIReset(hr) {
 		c.resetSessionLocked(key)
 		if err != nil && isRecoverableDXGIReset(hr) && ctx.Err() == nil {
@@ -332,7 +357,7 @@ func (c *dxgiCapturer) captureDisplay(ctx context.Context, deviceName string) (*
 			}
 			c.sessions[key] = rebuilt
 			retryTimeout := remainingDXGITimeoutMs(ctx, 50)
-			img, hr2, reset2, err2 := rebuilt.acquireFrame(retryTimeout)
+			img, hr2, reset2, err2 := rebuilt.acquireFrame(retryTimeout, expectedW, expectedH)
 			if reset2 || isRecoverableDXGIReset(hr2) {
 				c.resetSessionLocked(key)
 			}
@@ -449,6 +474,8 @@ func openDXGIOutputSession(targetDevice string) (*dxgiOutputSession, error) {
 			return &dxgiOutputSession{
 				deviceName:  devName,
 				rotationDeg: dxgiRotationToDegrees(desc.Rotation),
+				outputW:     int(desc.DesktopCoordinates.Right - desc.DesktopCoordinates.Left),
+				outputH:     int(desc.DesktopCoordinates.Bottom - desc.DesktopCoordinates.Top),
 				device:      device,
 				context:     immCtx,
 				dupl:        dupl,
@@ -459,9 +486,12 @@ func openDXGIOutputSession(targetDevice string) (*dxgiOutputSession, error) {
 	return nil, fmt.Errorf("dxgi: display %q not found on any DXGI adapter", targetDevice)
 }
 
-func (s *dxgiOutputSession) acquireFrame(timeoutMs uint32) (img *image.RGBA, hrOut uint32, resetSession bool, errOut error) {
+func (s *dxgiOutputSession) acquireFrame(timeoutMs uint32, expectedW, expectedH int) (img *image.RGBA, hrOut uint32, resetSession bool, errOut error) {
 	if timeoutMs == 0 {
 		timeoutMs = 150
+	}
+	if expectedW <= 0 || expectedH <= 0 {
+		expectedW, expectedH = s.outputW, s.outputH
 	}
 	var info dxgiOutDuplFrameInfo
 	var desktopRes uintptr
@@ -471,11 +501,18 @@ func (s *dxgiOutputSession) acquireFrame(timeoutMs uint32) (img *image.RGBA, hrO
 		uintptr(unsafe.Pointer(&desktopRes)),
 	))
 	if hr == dxgiErrorWaitTimeout {
+		if cached, ok := s.frameCache.getOnTimeout(expectedW, expectedH); ok {
+			return cached, hrOK, false, nil
+		}
 		return nil, hr, false, errDXGIWaitTimeout
 	}
 	if hr != hrOK || desktopRes == 0 {
 		return nil, hr, isRecoverableDXGIReset(hr), fmt.Errorf("dxgi: AcquireNextFrame failed (hr=0x%08x)", hr)
 	}
+	// A newer desktop frame has been acquired; invalidate any cached frame BEFORE fallible
+	// QueryInterface/GetDesc/format/copy steps so a failed read + GDI fallback can never resurrect
+	// a stale pre-change frame on a subsequent WAIT_TIMEOUT.
+	s.frameCache.clear()
 
 	// Strictly pair AcquireNextFrame with ReleaseFrame AND inspect ReleaseFrame HRESULT.
 	defer func() {
@@ -576,5 +613,10 @@ func (s *dxgiOutputSession) acquireFrame(timeoutMs uint32) (img *image.RGBA, hrO
 	if err != nil {
 		return nil, hrOK, false, err
 	}
+	ob := oriented.Bounds()
+	s.outputW = ob.Dx()
+	s.outputH = ob.Dy()
+	// Cache only non-black frames (deep copy) for static-desktop WAIT_TIMEOUT reuse.
+	s.frameCache.store(oriented)
 	return oriented, hrOK, false, nil
 }

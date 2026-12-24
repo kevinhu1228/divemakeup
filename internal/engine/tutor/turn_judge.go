@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -100,6 +101,7 @@ func NewOpenAICompatTurnJudge(opts OpenAICompatTurnJudgeOptions) (*OpenAICompatT
 				return http.ErrUseLastResponse
 			},
 			Transport: &http.Transport{
+				Proxy:           proxyFromEnvironmentExceptLocalLAN,
 				TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 				MaxIdleConns:    2,
 				IdleConnTimeout: 30 * time.Second,
@@ -130,6 +132,23 @@ func NewOpenAICompatTurnJudge(opts OpenAICompatTurnJudgeOptions) (*OpenAICompatT
 		client:                  cli,
 		nowFn:                   nowFn,
 	}, nil
+}
+
+func proxyFromEnvironmentExceptLocalLAN(req *http.Request) (*url.URL, error) {
+	if req != nil && req.URL != nil {
+		host := strings.TrimSpace(req.URL.Hostname())
+		lowerHost := strings.ToLower(host)
+		if lowerHost == "localhost" || strings.HasSuffix(lowerHost, ".localhost") {
+			return nil, nil
+		}
+		if addr, err := netip.ParseAddr(host); err == nil {
+			addr = addr.Unmap()
+			if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() {
+				return nil, nil
+			}
+		}
+	}
+	return http.ProxyFromEnvironment(req)
 }
 
 // Evaluate runs heuristic pre-screening first; only ambiguous dialogue turns invoke the bounded

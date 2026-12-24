@@ -147,6 +147,7 @@ type SessionCoreCallbacks struct {
 	OnHonestActionNotice           func(notice string)
 	OnVoiceRetryAvailable          func(available bool)
 	OnLocalSTTInFlight             func(inFlight bool)
+	OnPTTAudioCommitted            func(source PTTSource)
 }
 
 // SessionCoreOptions configures the pure-Go, zero-MyGo M1 Tutor session orchestrator.
@@ -274,6 +275,7 @@ type SessionCore struct {
 	localSTTBaseURL string
 	localSTTModelID string
 	localSTTToken   []byte
+	localSTTWrapper atomic.Pointer[localSTTProviderWrapper]
 	// Track cumulative TutorEngine usage deltas recorded into DefaultSessionCostTracker.
 	costDeltaMu sync.Mutex
 	costLastIn  int64
@@ -412,7 +414,7 @@ func defaultProviderBuilderWithSTTOverrideAndConfig(
 				}); err == nil {
 					sttClient = c
 				}
-			} else if strings.TrimSpace(spCfg.STTBaseURL) != "" {
+			} else if spCfg.EffectiveSTTProvider() != config.SpeechSTTLocalSenseVoice && strings.TrimSpace(spCfg.STTBaseURL) != "" {
 				sttHost := normalizedHostFromURL(spCfg.STTBaseURL)
 				if c, err := speech.NewSTTClient(speech.STTConfig{
 					BaseURL:               spCfg.STTBaseURL,
@@ -2403,6 +2405,7 @@ func (c *SessionCore) StartSandboxSession(ctx context.Context, sandboxID string)
 			prevStopGen = c.sharingStateGen.Add(1)
 		}
 		c.opMu.Unlock()
+		c.localSTTWrapper.Store(nil)
 		if prevStopGen != 0 {
 			c.applySharingOverlayIfLatest(prevStopGen, false, nil)
 		}
@@ -2694,6 +2697,7 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 			prevStopGen = c.sharingStateGen.Add(1)
 		}
 		c.opMu.Unlock()
+		c.localSTTWrapper.Store(nil)
 		if prevStopGen != 0 {
 			c.applySharingOverlayIfLatest(prevStopGen, false, nil)
 		}
@@ -2796,6 +2800,11 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 	c.activePolicy = &pol
 	c.activeResolvedSecretSlot = resolvedPrimarySlot
 	c.activeTranscriptCap = prov.Capabilities().UserTranscriptCap
+	if w, ok := prov.(*localSTTProviderWrapper); ok {
+		c.localSTTWrapper.Store(w)
+	} else {
+		c.localSTTWrapper.Store(nil)
+	}
 	c.activeSandboxID = ""
 	c.prevTargetRect = domain.Rect{}
 	c.prevTargetWin = domain.WindowIdentity{}
@@ -3751,13 +3760,26 @@ func (c *SessionCore) CommitPTT(ctx context.Context, source PTTSource, token uin
 	if len(frames) == 0 {
 		return "", false, nil
 	}
+	// Fire ack cue strictly AFTER StopAndCommit has stopped recording and released the mic
+	// so hardware without AEC never captures the 60ms chime into the utterance tail frame.
+	if c.cb.OnPTTAudioCommitted != nil {
+		c.cb.OnPTTAudioCommitted(source)
+	}
 	c.voiceRetry.RecordPending(frames, 16000)
 
 	var obsPtr *domain.ObservationSnapshot
 	var obsSrc tutor.ObservationSource
+	startedSpec := false
 	if sandbox == "" && pol.ScreenSharingAllowed() && c.observer != nil {
+		// Launch speculative STT concurrently with physical capture (never relaxing exclHealth).
+		if pcm, ok := flattenAudioFramesPCM16(frames, maxSpeculativePCMBytes); ok {
+			startedSpec = c.PrestartSpeculativeSTT(ctx, pcm)
+		}
 		obs, err := c.capturePhysicalForTurn(ctx, *pol, eng)
 		if err != nil {
+			if startedSpec {
+				c.AbortSpeculativeSTT()
+			}
 			c.voiceRetry.ClearPending()
 			return "", false, err
 		}
@@ -3777,6 +3799,9 @@ func (c *SessionCore) CommitPTT(ctx context.Context, source PTTSource, token uin
 		ObservationSource: obsSrc,
 	})
 	if err != nil {
+		if startedSpec {
+			c.AbortSpeculativeSTT()
+		}
 		if c.cb.OnLocalSTTInFlight != nil {
 			c.cb.OnLocalSTTInFlight(false)
 		}
@@ -3827,6 +3852,7 @@ func (c *SessionCore) AbortPTT(source PTTSource, token uint64, isWatchdogTimeout
 	if hfCancel != nil && (owner == PTTSourceHandsFree || source == PTTSourceAny) {
 		hfCancel()
 	}
+	c.AbortSpeculativeSTT()
 	if c.mic != nil {
 		c.mic.Abort()
 	}
@@ -3879,6 +3905,21 @@ func (c *SessionCore) SetPrivacyPaused(paused bool) {
 		}
 		c.hfMu.Unlock()
 	}
+}
+
+// IsPrivacyPaused reports whether the active session is currently paused for privacy
+// (sensitive window block, user privacy shield, or blocked screen-exclusion health).
+func (c *SessionCore) IsPrivacyPaused() bool {
+	if c == nil {
+		return true
+	}
+	if c.privacyPaused.Load() {
+		return true
+	}
+	c.opMu.Lock()
+	pol := c.activePolicy
+	c.opMu.Unlock()
+	return c.isPrivacyPaused(pol)
 }
 
 // isPrivacyPaused evaluates the authoritative privacy-shield state from SessionCore's
@@ -4470,9 +4511,17 @@ func (c *SessionCore) FeedHandsFreeFrame(ctx context.Context, epoch uint64, pcm1
 		}
 		var obsPtr *domain.ObservationSnapshot
 		var obsSrc tutor.ObservationSource
+		startedSpec := false
 		if sandbox == "" && pol.ScreenSharingAllowed() && c.observer != nil {
+			// Run speculative STT concurrently with physical capture (exclHealth gate stays strict).
+			if pcm, ok := flattenAudioFramesPCM16(frames, maxSpeculativePCMBytes); ok {
+				startedSpec = c.PrestartSpeculativeSTT(ctx, pcm)
+			}
 			obs, err := c.capturePhysicalForTurn(ctx, *pol, eng)
 			if err != nil {
+				if startedSpec {
+					c.AbortSpeculativeSTT()
+				}
 				return dec, "", err
 			}
 			obsPtr = &obs
@@ -4491,6 +4540,9 @@ func (c *SessionCore) FeedHandsFreeFrame(ctx context.Context, epoch uint64, pcm1
 			ObservationSource: obsSrc,
 		})
 		if err != nil {
+			if startedSpec {
+				c.AbortSpeculativeSTT()
+			}
 			if c.cb.OnLocalSTTInFlight != nil {
 				c.cb.OnLocalSTTInFlight(false)
 			}
@@ -4539,6 +4591,7 @@ func (c *SessionCore) resetHandsFreeBuffers(newEpoch uint64) {
 	if c.bargeInGuard != nil {
 		c.bargeInGuard.Reset()
 	}
+	c.AbortSpeculativeSTT()
 }
 
 // ResumePausedSession transitions an active paused session back to listening-ready
@@ -4637,6 +4690,8 @@ func (c *SessionCore) StopSession(source control.StopSource, detail string) cont
 	c.prevTargetWin = domain.WindowIdentity{}
 	stopGen := c.sharingStateGen.Add(1)
 	c.opMu.Unlock()
+	c.AbortSpeculativeSTT()
+	c.localSTTWrapper.Store(nil)
 	if startCancel != nil {
 		startCancel()
 	}
@@ -5034,6 +5089,7 @@ func (c *SessionCore) LocalSTTRuntimeURL() string {
 type localSTTProviderWrapper struct {
 	inner        realtime.Provider
 	stt          speech.Transcriber
+	spec         *speech.SpeculativeSTT
 	confirmShort bool
 	zeroTok      func()
 	events       chan realtime.Event
@@ -5044,11 +5100,18 @@ type localSTTProviderWrapper struct {
 	closeOnce    sync.Once
 }
 
+const maxSpeculativePCMBytes = 16000 * 2 * 30 // 30s @ 16kHz mono PCM16LE
+
 func newLocalSTTProviderWrapper(inner realtime.Provider, stt speech.Transcriber, confirmShort bool, zeroTok func()) *localSTTProviderWrapper {
 	ctx, cancel := context.WithCancel(context.Background())
+	var spec *speech.SpeculativeSTT
+	if stt != nil {
+		spec = speech.NewSpeculativeSTT(stt, 16000)
+	}
 	w := &localSTTProviderWrapper{
 		inner:        inner,
 		stt:          stt,
+		spec:         spec,
 		confirmShort: confirmShort,
 		zeroTok:      zeroTok,
 		events:       make(chan realtime.Event, 64),
@@ -5117,6 +5180,105 @@ func (w *localSTTProviderWrapper) Connect(ctx context.Context, policy config.Ses
 	return w.inner.Connect(ctx, policy)
 }
 
+// PrestartSpeculative launches a lock-free speculative transcription snapshot using an
+// independent cancellable context tied to w.ctx when ctx is nil.
+func (w *localSTTProviderWrapper) PrestartSpeculative(ctx context.Context, pcm []byte) {
+	if w == nil || w.spec == nil || len(pcm) == 0 {
+		return
+	}
+	parent := ctx
+	if parent == nil {
+		parent = w.ctx
+	}
+	if parent != nil && parent.Err() != nil {
+		return
+	}
+	w.spec.Prestart(parent, pcm)
+}
+
+// AbortSpeculative cancels any in-flight speculative transcription immediately.
+func (w *localSTTProviderWrapper) AbortSpeculative() {
+	if w == nil || w.spec == nil {
+		return
+	}
+	w.spec.Abort()
+}
+
+// PrestartSpeculativeSTT triggers speculative STT when exclusion health allows uploads and
+// privacy is not paused (never holds pttMu or eng.mu).
+// Returns true if an active localSTTProviderWrapper accepted the snapshot.
+func (c *SessionCore) PrestartSpeculativeSTT(ctx context.Context, pcm []byte) bool {
+	if c == nil || len(pcm) == 0 {
+		return false
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
+	if c.exclHealth == nil || !c.exclHealth.CanUpload() || c.IsPrivacyPaused() {
+		return false
+	}
+	w := c.localSTTWrapper.Load()
+	if w == nil {
+		return false
+	}
+	w.PrestartSpeculative(ctx, pcm)
+	return true
+}
+
+// AbortSpeculativeSTT cancels any active speculative STT lock-free.
+func (c *SessionCore) AbortSpeculativeSTT() {
+	if c == nil {
+		return
+	}
+	if w := c.localSTTWrapper.Load(); w != nil {
+		w.AbortSpeculative()
+	}
+}
+
+// NewConfiguredTTSClient builds a standalone TTSClient from the current config and SecretStore
+// without leaking credentials outside the callback. Returns (nil, nil) when TTS is disabled or unconfigured,
+// and ErrThirdPartyAIConsentRequired when a non-loopback endpoint lacks explicit user consent.
+func (c *SessionCore) NewConfiguredTTSClient() (*speech.TTSClient, error) {
+	if c == nil {
+		return nil, nil
+	}
+	cfg := c.Config()
+	spCfg := cfg.Speech
+	if !spCfg.TTSEnabled || spCfg.EffectiveTTSProvider() == config.SpeechTTSNone || strings.TrimSpace(spCfg.TTSBaseURL) == "" {
+		return nil, nil
+	}
+	if !hasTTSThirdPartyConsent(cfg) {
+		return nil, ErrThirdPartyAIConsentRequired
+	}
+	secrets := c.secrets
+	localCfg := cfg.LocalLLM
+	allowLAN := cfg.Privacy.AllowLANPlaintextHTTP
+	customHost := normalizedHostFromURL(cfg.Provider.CustomBaseURL)
+	ttsHost := normalizedHostFromURL(spCfg.TTSBaseURL)
+	return speech.NewTTSClient(speech.TTSConfig{
+		BaseURL:               spCfg.TTSBaseURL,
+		AllowLANPlaintextHTTP: allowLAN,
+		Model:                 spCfg.TTSModel,
+		Voice:                 spCfg.TTSVoice,
+		Speed:                 spCfg.TTSSpeed,
+		Timeout:               4 * time.Second,
+		APIKeyFunc: func() ([]byte, error) {
+			if config.IsLoopbackEndpoint(spCfg.TTSBaseURL) {
+				return resolveLoopbackToken(localCfg, spCfg.TTSBaseURL, secrets)
+			}
+			var fallbacks []config.SecretKey
+			if vf := config.VendorFallbackSecretKeyForURL(spCfg.TTSBaseURL); vf != "" {
+				fallbacks = append(fallbacks, vf)
+			}
+			if customHost != "" && ttsHost == customHost {
+				fallbacks = append(fallbacks, config.SecretKeyCustomAPIKey)
+			}
+			k, _, err := config.ResolveSecretWithFallback(secrets, config.SecretKeyTTSAPIKey, fallbacks...)
+			return k, err
+		},
+	})
+}
+
 func (w *localSTTProviderWrapper) SubmitTurn(ctx context.Context, in realtime.TurnInput) error {
 	if strings.TrimSpace(in.Text) == "" && len(in.AudioPCM16) > 0 && w.stt != nil {
 		var flat bytes.Buffer
@@ -5126,7 +5288,11 @@ func (w *localSTTProviderWrapper) SubmitTurn(ctx context.Context, in realtime.Tu
 		var transcribed string
 		if flat.Len() > 0 {
 			var err error
-			transcribed, err = w.stt.Transcribe(ctx, flat.Bytes(), 16000)
+			if w.spec != nil {
+				transcribed, err = w.spec.Commit(ctx, flat.Bytes())
+			} else {
+				transcribed, err = w.stt.Transcribe(ctx, flat.Bytes(), 16000)
+			}
 			if err != nil {
 				w.emit(realtime.Event{
 					Kind:       realtime.EventError,
@@ -5194,6 +5360,7 @@ func (w *localSTTProviderWrapper) SubmitTurn(ctx context.Context, in realtime.Tu
 }
 
 func (w *localSTTProviderWrapper) CancelTurn(ctx context.Context, prevEpoch, newEpoch uint64) error {
+	w.AbortSpeculative()
 	return w.inner.CancelTurn(ctx, prevEpoch, newEpoch)
 }
 
@@ -5209,6 +5376,7 @@ func (w *localSTTProviderWrapper) Events() <-chan realtime.Event { return w.even
 func (w *localSTTProviderWrapper) Close() error {
 	var err error
 	w.closeOnce.Do(func() {
+		w.AbortSpeculative()
 		w.cancel()
 		if w.inner != nil {
 			err = w.inner.Close()
@@ -5272,7 +5440,34 @@ func (c *SessionCore) buildProviderForPolicy(pol config.SessionPolicy, secrets c
 		}
 	}
 	if pol.Provider() == config.ProviderCustom {
-		return defaultProviderBuilderWithSTTOverrideAndConfig(pol, secrets, budget, cfgPath, baseURL, modelID, tokFn)
+		inner, err := defaultProviderBuilderWithSTTOverrideAndConfig(pol, secrets, budget, cfgPath, "", "", nil)
+		if err != nil {
+			if zeroTok != nil {
+				zeroTok()
+			}
+			return nil, err
+		}
+		model := strings.TrimSpace(modelID)
+		if model == "" {
+			model = pol.Speech().STTModel
+		}
+		if model == "" {
+			model = config.DefaultLocalSTTModelID
+		}
+		sttClient, sttErr := speech.NewSTTClient(speech.STTConfig{
+			BaseURL:               strings.TrimSpace(baseURL),
+			AllowLANPlaintextHTTP: false,
+			Model:                 model,
+			APIKeyFunc:            tokFn,
+		})
+		if sttErr != nil {
+			if zeroTok != nil {
+				zeroTok()
+			}
+			c.logger.Warn("managed local STT wrapper skipped due to client init error", "err", sttErr)
+			return inner, nil
+		}
+		return newLocalSTTProviderWrapper(inner, sttClient, pol.Speech().ConfirmShortUtterance, zeroTok), nil
 	}
 	if c.buildProv == nil && !c.useDefaultProv {
 		if zeroTok != nil {

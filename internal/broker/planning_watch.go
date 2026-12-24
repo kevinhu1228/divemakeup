@@ -3,6 +3,7 @@ package broker
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/draw"
 	"image/jpeg"
@@ -59,8 +60,22 @@ func VerifyTargetPatchStable(
 	maxChannelDelta int,
 	settleDelay time.Duration,
 ) (matched bool, maxObservedDelta int, changedRatio float64, err error) {
+	matched, maxObservedDelta, changedRatio, _, err = verifyTargetPatchStableWithReason(
+		ctx, before, sampleAfter, target, maxChannelDelta, settleDelay,
+	)
+	return matched, maxObservedDelta, changedRatio, err
+}
+
+func verifyTargetPatchStableWithReason(
+	ctx context.Context,
+	before *image.RGBA,
+	sampleAfter func(context.Context) (after *image.RGBA, identityValid bool),
+	target image.Point,
+	maxChannelDelta int,
+	settleDelay time.Duration,
+) (matched bool, maxObservedDelta int, changedRatio float64, mismatchDetail string, err error) {
 	if before == nil || sampleAfter == nil {
-		return false, 255, 1.0, nil
+		return false, 255, 1.0, "", nil
 	}
 	if settleDelay > MaxPreDispatchSettleDelay {
 		settleDelay = MaxPreDispatchSettleDelay
@@ -70,12 +85,12 @@ func VerifyTargetPatchStable(
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return false, 255, 1.0, ctx.Err()
+			return false, 255, 1.0, "", ctx.Err()
 		case <-timer.C:
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return false, 255, 1.0, err
+		return false, 255, 1.0, "", err
 	}
 	// Run sampleAfter under a bounded timeout and cancellable select so a slow/hung capture
 	// cannot block emergency takeover cleanup indefinitely (Pi Shard 1 P2-2).
@@ -93,28 +108,33 @@ func VerifyTargetPatchStable(
 	var sr sampleResult
 	select {
 	case <-sampleCtx.Done():
-		return false, 255, 1.0, sampleCtx.Err()
+		return false, 255, 1.0, "", sampleCtx.Err()
 	case sr = <-ch:
 	}
 	if !sr.identityOK || sr.after == nil {
-		return false, 255, 1.0, nil
+		return false, 255, 1.0, "", nil
 	}
 	// Reject pointer aliasing when caller passes the exact same buffer without cloning (Pi Shard 1 P2-1).
 	if sr.after == before {
-		return false, 255, 1.0, nil
+		return false, 255, 1.0, "", nil
 	}
-	matched, maxObservedDelta, changedRatio = PatchMatches(before, sr.after, target, maxChannelDelta)
-	return matched, maxObservedDelta, changedRatio, nil
+	matched, maxObservedDelta, changedRatio, mismatchDetail = patchMatchesWithDetail(before, sr.after, target, maxChannelDelta)
+	return matched, maxObservedDelta, changedRatio, mismatchDetail, nil
 }
 
 // PatchMatches compares a 240x108 RGB local patch centered at target between before and after frames.
 // Fails closed if either image is nil or dimensions mismatch.
 func PatchMatches(before, after *image.RGBA, target image.Point, maxChannelDelta int) (matched bool, maxObservedDelta int, changedRatio float64) {
+	matched, maxObservedDelta, changedRatio, _ = patchMatchesWithDetail(before, after, target, maxChannelDelta)
+	return matched, maxObservedDelta, changedRatio
+}
+
+func patchMatchesWithDetail(before, after *image.RGBA, target image.Point, maxChannelDelta int) (matched bool, maxObservedDelta int, changedRatio float64, mismatchDetail string) {
 	if before == nil || after == nil {
-		return false, 255, 1.0
+		return false, 255, 1.0, ""
 	}
 	if before.Bounds() != after.Bounds() {
-		return false, 255, 1.0
+		return false, 255, 1.0, fmt.Sprintf("bounds mismatch (%v != %v)", before.Bounds(), after.Bounds())
 	}
 	if maxChannelDelta <= 0 {
 		maxChannelDelta = DefaultPatchChannelDelta
@@ -124,7 +144,7 @@ func PatchMatches(before, after *image.RGBA, target image.Point, maxChannelDelta
 	halfH := DefaultPatchHeight / 2
 	patch := image.Rect(target.X-halfW, target.Y-halfH, target.X+halfW, target.Y+halfH).Intersect(b)
 	if patch.Empty() {
-		return false, 255, 1.0
+		return false, 255, 1.0, ""
 	}
 
 	total := 0
@@ -147,10 +167,10 @@ func PatchMatches(before, after *image.RGBA, target image.Point, maxChannelDelta
 		}
 	}
 	if total == 0 {
-		return false, 255, 1.0
+		return false, 255, 1.0, ""
 	}
 	changedRatio = float64(changed) / float64(total)
-	return changedRatio <= DefaultPatchMaxDriftRatio, maxObservedDelta, changedRatio
+	return changedRatio <= DefaultPatchMaxDriftRatio, maxObservedDelta, changedRatio, ""
 }
 
 // PlanningWatch detects unexpected popups/screen mutations during model planning by comparing against

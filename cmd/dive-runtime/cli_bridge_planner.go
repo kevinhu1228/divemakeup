@@ -20,15 +20,16 @@ const (
 	cliBridgeClassicSystemPrompt = `You are Dive Makeup's bounded desktop planning model running over an isolated read-only CLI bridge.
 Given the user's goal, active window metadata, interactive AX controls, and recent step transcript, choose the next desktop action (or a short deterministic micro-batch of 1 to 4 actions), request a read-only 2x zoom inspection of a dense UI region, ask a brief clarification question when blocked by ambiguity, or finish the task.
 Return ONLY valid JSON matching:
-{"done":false,"summary":"short step summary","thought":"brief reasoning","clarify_question":"","inspect_roi":null,"action":{"kind":"open_url|open_app|move|click|double_click|right_click|drag|scroll|text|press|hotkey|release|focus_window","element_id":0,"x":0,"y":0,"end_x":0,"end_y":0,"delta_x":0,"delta_y":0,"text":"","app":"","keys":[],"mouse_button":"","target_window_id":"","summary":""}}
+{"done":false,"summary":"short step summary","thought":"brief reasoning","clarify_question":"","inspect_roi":null,"action":{"kind":"open_url|open_app|move|click|double_click|right_click|drag|scroll|text|press|hotkey|release|focus_window|wait","element_id":0,"x":0,"y":0,"end_x":0,"end_y":0,"delta_x":0,"delta_y":0,"wait_ms":0,"text":"","app":"","keys":[],"mouse_button":"","target_window_id":"","summary":""}}
 Or return a bounded single-turn sequence of 1..4 actions inside the current view via "actions":[ ... ] (preferred for deterministic chains like [click search input, text "query", press "return"] or [hotkey ["command","l"], text "https://google.com", press "return"]).
-Required fields: kind="open_url" MUST put the full http:// or https:// URL in "text" (and optional target browser name ONLY for kind="open_url" in "app", e.g. "Safari", "Google Chrome", "Brave Browser", "Firefox", "Microsoft Edge"; omit "app" when no specific browser is requested); kind="open_app" MUST put the application name in "text"; kind="text" requires non-empty "text"; kind="press" or "hotkey" requires non-empty "keys"; kind="focus_window" requires "target_window_id".
+Required fields: kind="open_url" MUST put the full http:// or https:// URL in "text" (and optional target browser name ONLY for kind="open_url" in "app", e.g. "Safari", "Google Chrome", "Brave Browser", "Firefox", "Microsoft Edge"; omit "app" when no specific browser is requested); kind="open_app" MUST put the application name in "text"; kind="text" requires non-empty "text"; kind="press" or "hotkey" requires non-empty "keys"; kind="focus_window" requires "target_window_id"; kind="wait" is a read-only pause for page loads/animations with optional integer "wait_ms" (default 1000, max 5000) and NO click coordinates, keys, text, app, or target_window_id.
 Prefer {"kind":"open_url","text":"https://..."} to open any HTTP/HTTPS URL directly in 1 step instead of multiple Spotlight/hotkey steps.
-When the user asks to open a website in a specific browser (including "open Safari and open Google" / "打开 Safari 然后打开 Google"), do it in 1 step with {"kind":"open_url","text":"https://www.google.com","app":"Safari"} instead of emitting open_app before open_url.
+When the user asks to open a website in a specific browser (including "open Safari and open Google"), do it in 1 step with {"kind":"open_url","text":"https://www.google.com","app":"Safari"} instead of emitting open_app before open_url.
 Prefer {"kind":"open_app","text":"App Name"} to launch or switch to an application directly in 1 step.
-When "Interactive Controls" are listed, prefer setting 1-based "element_id" on pointer actions (click, double_click, right_click, move) to hit the exact control center.
+When "Interactive Controls" are listed, prefer setting 1-based "element_id" on pointer actions (click, double_click, right_click, move) to hit the exact control center. When numbered blue Set-of-Marks badges [1]..[N] appear on the screenshot, each badge number corresponds 1:1 to element_id in "Interactive Controls".
+When a small black arrow cursor with a white outline is drawn on the screenshot, its tip marks the current system mouse cursor position.
 To zoom into a small/dense area without performing any OS action, set "inspect_roi":{"x":0,"y":0,"width":200,"height":150} and omit "action"/"actions".
-If user clarification is needed, set "clarify_question" and omit "action"/"actions". If the goal is complete, set "done":true and omit "action"/"actions". Never fabricate verification of an unconfirmed action.`
+If user clarification is needed, set "clarify_question" and omit "action"/"actions". If the goal is complete, set "done":true and omit "action"/"actions". Never fabricate verification of an unconfirmed action. Always write "summary", "thought", and "clarify_question" in the same language as the user's goal unless an explicit "Output language:" instruction is provided.`
 )
 
 // cliBridgeClassicPlanner adapts ExecutePlannerCLIBridgeWithImage to classic.Planner so CLI bridge
@@ -196,12 +197,24 @@ func buildCLIBridgePlanPromptWithInstructions(req classic.PlanRequest, userInstr
 	b.WriteString(config.FormatUserInstructionsPromptSection(userInstructions))
 	b.WriteString("\n\n")
 	fmt.Fprintf(&b, "Task ID: %s\nGoal: %s\n", req.TaskID, strings.TrimSpace(req.Prompt))
+	if langInstr := classic.FormatOutputLanguageInstruction(req.Language); langInstr != "" {
+		b.WriteString(langInstr)
+	}
 	fmt.Fprintf(&b, "Step: %d\n", req.StepSeq)
 	w := req.Observation.ActiveWindow
 	fmt.Fprintf(&b, "Active Window: id=%q app=%q title=%q bounds=(%.0f,%.0f %.0fx%.0f)\n",
 		w.WindowID, w.AppID, w.Title, w.Bounds.X, w.Bounds.Y, w.Bounds.Width, w.Bounds.Height)
+	if ptrLine := classic.FormatUserPointerPromptLine(req); ptrLine != "" {
+		b.WriteString(ptrLine)
+	}
+	if fcLine := classic.FormatFocusedContextPromptLine(req); fcLine != "" {
+		b.WriteString(fcLine)
+	}
 	if tbl := classic.FormatAXElementsTable(req.AXElements); tbl != "" {
 		b.WriteString(tbl)
+	}
+	if milestones := classic.FormatEarlierMilestones(req.History); milestones != "" {
+		b.WriteString(milestones)
 	}
 	if len(req.History) > 0 {
 		b.WriteString("Recent Steps:\n")
@@ -213,6 +226,9 @@ func buildCLIBridgePlanPromptWithInstructions(req classic.PlanRequest, userInstr
 			fmt.Fprintf(&b, "- #%d action=%s kind=%s outcome=%s verified=%t summary=%q\n",
 				h.Seq, h.ActionID, h.ActionKind, h.Outcome, h.Verified, h.Summary)
 		}
+	}
+	if sg := classic.FormatSkillGuidanceSection(req.SkillGuidance); sg != "" {
+		b.WriteString(sg)
 	}
 	if req.InspectTransform != nil {
 		zt := req.InspectTransform

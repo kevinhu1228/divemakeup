@@ -503,7 +503,7 @@ func TestV0711CheckpointAndSoftUnchangedRecovery(t *testing.T) {
 		t.Fatalf("expected resumable checkpoint, got %v", err)
 	}
 
-	// 3. Second consecutive soft-unchanged click immediately pauses with RunPausedUnchangedScreen and valid checkpoint.
+	// 3. Consecutive distinct soft-unchanged clicks pause at defaultUnchangedScreenLimit (3) with valid checkpoint.
 	turn = 0
 	engPause, _ := NewEngine(Config{
 		SessionID:             "s-soft-pause",
@@ -521,8 +521,8 @@ func TestV0711CheckpointAndSoftUnchangedRecovery(t *testing.T) {
 		},
 	})
 	resPause, err := engPause.Run(context.Background(), "t-soft-pause", "click", 1)
-	if err != nil || resPause.Status != RunPausedUnchangedScreen || resPause.StepsRun != 2 {
-		t.Fatalf("expected RunPausedUnchangedScreen on 2nd soft-unchanged click, got res=%+v err=%v", resPause, err)
+	if err != nil || resPause.Status != RunPausedUnchangedScreen || resPause.StepsRun != defaultUnchangedScreenLimit {
+		t.Fatalf("expected RunPausedUnchangedScreen at %d consecutive soft-unchanged clicks, got res=%+v err=%v", defaultUnchangedScreenLimit, resPause, err)
 	}
 	if err := resPause.Checkpoint.ValidateForResume(); err != nil {
 		t.Fatalf("paused soft-unchanged checkpoint must remain resumable, got %v", err)

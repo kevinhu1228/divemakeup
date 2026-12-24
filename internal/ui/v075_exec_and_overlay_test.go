@@ -67,6 +67,10 @@ func (s *stubExecTaskClient) RunExecTask(ctx context.Context, prompt, shareMode 
 	return st, nil
 }
 
+func (s *stubExecTaskClient) ResumeExecTask(ctx context.Context, resumeTaskID, followupPrompt, shareMode string, displayIDs []string, maxSteps int) (uiclient.ExecTaskStatus, error) {
+	return s.RunExecTask(ctx, followupPrompt, shareMode, displayIDs, maxSteps)
+}
+
 func (s *stubExecTaskClient) ExecTaskStatus(_ context.Context, _ string) (uiclient.ExecTaskStatus, error) {
 	s.statusPolls.Add(1)
 	s.mu.Lock()
@@ -330,7 +334,7 @@ func TestV075_SubmitActivePromptExecModeLifecycleAndCancel(t *testing.T) {
 		t.Fatalf("taskID = %q, want t-42", taskID)
 	}
 	stub.mu.Lock()
-	if len(stub.runPrompts) != 1 || stub.runPrompts[0] != "enable Wi-Fi" || stub.runShareMode != domain.SharePinnedDisplay.String() || stub.runMaxSteps != 12 {
+	if len(stub.runPrompts) != 1 || stub.runPrompts[0] != "enable Wi-Fi" || stub.runShareMode != domain.SharePinnedDisplay.String() || stub.runMaxSteps != 15 {
 		t.Fatalf("unexpected RunExecTask args: prompts=%v share=%q max=%d", stub.runPrompts, stub.runShareMode, stub.runMaxSteps)
 	}
 	if len(stub.runDisplays) != 1 || stub.runDisplays[0] != "disp-main" {

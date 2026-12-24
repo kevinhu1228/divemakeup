@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -58,12 +59,20 @@ var (
 	errLocalSTTDownloadActive    = errors.New("local_stt: download already active")
 	errLocalSTTClosed            = errors.New("local_stt: manager closed")
 	errLocalSTTDiskIO            = errors.New("local_stt: disk io error")
+	errLocalSTTDiskFull          = errors.New("disk_full: local_stt insufficient free disk space")
 	errLocalSTTRunnerFailed      = errors.New("local_stt: runner failed")
 	errLocalSTTBadOutput         = errors.New("local_stt: invalid transcription output")
 )
 
 type localSTTHTTPStatusError struct {
 	Code int
+}
+
+func wrapLocalSTTDiskIO(op string, err error) error {
+	if isDiskFullError(err) {
+		return fmt.Errorf("%w: %s", errLocalSTTDiskFull, op)
+	}
+	return fmt.Errorf("%w: %s", errLocalSTTDiskIO, op)
 }
 
 func (e localSTTHTTPStatusError) Error() string {
@@ -107,6 +116,8 @@ func classifyLocalSTTError(err error) string {
 		return "local_stt_err:download_in_progress"
 	case errors.Is(err, errLocalSTTClosed):
 		return "local_stt_err:manager_closed"
+	case errors.Is(err, errLocalSTTDiskFull), isDiskFullError(err):
+		return diskFullErrPrefix + "local_stt insufficient free disk space"
 	case errors.Is(err, errLocalSTTDiskIO):
 		return "local_stt_err:disk_io"
 	case errors.Is(err, errLocalSTTRunnerFailed):
@@ -146,13 +157,14 @@ type localSTTRunnerFunc func(ctx context.Context, req localSTTRunRequest) (strin
 // backed by verified, SHA-256-pinned sherpa-onnx-offline + SenseVoice-Small int8 artifacts.
 // It uses port 0 on 127.0.0.1 and a per-start 256-bit Bearer token (never logged).
 type LocalSTTManager struct {
-	cacheDir string
-	guard    *ChildGuard
-	logger   *slog.Logger
-	httpCli  *http.Client
-	runner   localSTTRunnerFunc
-	goos     string
-	goarch   string
+	cacheDir   string
+	guard      *ChildGuard
+	logger     *slog.Logger
+	httpCli    *http.Client
+	runner     localSTTRunnerFunc
+	diskFreeFn func(dir string) (uint64, bool)
+	goos       string
+	goarch     string
 
 	lifecycleMu sync.Mutex
 
@@ -588,7 +600,7 @@ func ensureSafePrivateDir(dir string) error {
 		return fmt.Errorf("%w: cache directory unavailable", errLocalSTTDiskIO)
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("%w: mkdir", errLocalSTTDiskIO)
+		return wrapLocalSTTDiskIO("mkdir", err)
 	}
 	fi, err := os.Lstat(dir)
 	if err != nil {
@@ -598,7 +610,7 @@ func ensureSafePrivateDir(dir string) error {
 		return err
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
-		return fmt.Errorf("%w: chmod dir", errLocalSTTDiskIO)
+		return wrapLocalSTTDiskIO("chmod dir", err)
 	}
 	fi, err = os.Lstat(dir)
 	if err != nil {
@@ -680,6 +692,29 @@ func (m *LocalSTTManager) CancelDownload() ipc.LocalSTTStatusPayload {
 	return m.StatusPayload()
 }
 
+func (m *LocalSTTManager) checkDiskSpace(destDir string, neededBytes int64) error {
+	if neededBytes < 0 {
+		neededBytes = 0
+	}
+	need := uint64(neededBytes)
+	if need > math.MaxUint64-localDiskHeadroomBytes {
+		return errLocalSTTDiskFull
+	}
+	totalNeeded := need + localDiskHeadroomBytes
+	fn := m.diskFreeFn
+	if fn == nil {
+		fn = freeDiskBytes
+	}
+	avail, ok := fn(destDir)
+	if !ok {
+		return nil
+	}
+	if avail < totalNeeded {
+		return errLocalSTTDiskFull
+	}
+	return nil
+}
+
 func (m *LocalSTTManager) downloadAndExtractArchive(
 	ctx context.Context,
 	rawURL, wantSHA string,
@@ -721,9 +756,12 @@ func (m *LocalSTTManager) downloadAndExtractArchive(
 		return localSTTHTTPStatusError{Code: resp.StatusCode}
 	}
 
+	if err := m.checkDiskSpace(parentDir, wantSize); err != nil {
+		return err
+	}
 	tmpArchive, err := os.CreateTemp(parentDir, ".download-*.tar.bz2")
 	if err != nil {
-		return fmt.Errorf("%w: create temp archive", errLocalSTTDiskIO)
+		return wrapLocalSTTDiskIO("create temp archive", err)
 	}
 	tmpArchivePath := tmpArchive.Name()
 	defer func() {
@@ -731,7 +769,7 @@ func (m *LocalSTTManager) downloadAndExtractArchive(
 	}()
 	if err := tmpArchive.Chmod(0o600); err != nil {
 		_ = tmpArchive.Close()
-		return fmt.Errorf("%w: chmod temp archive", errLocalSTTDiskIO)
+		return wrapLocalSTTDiskIO("chmod temp archive", err)
 	}
 
 	hasher := sha256.New()
@@ -753,7 +791,7 @@ func (m *LocalSTTManager) downloadAndExtractArchive(
 			hasher.Write(buf[:n])
 			if _, wErr := tmpArchive.Write(buf[:n]); wErr != nil {
 				_ = tmpArchive.Close()
-				return fmt.Errorf("%w: write temp archive", errLocalSTTDiskIO)
+				return wrapLocalSTTDiskIO("write temp archive", wErr)
 			}
 			if onProgress != nil {
 				onProgress(float64(written) / float64(wantSize))
@@ -771,7 +809,7 @@ func (m *LocalSTTManager) downloadAndExtractArchive(
 		}
 	}
 	if err := tmpArchive.Close(); err != nil {
-		return fmt.Errorf("%w: close temp archive", errLocalSTTDiskIO)
+		return wrapLocalSTTDiskIO("close temp archive", err)
 	}
 	if written != wantSize {
 		return errLocalSTTSizeMismatch
@@ -783,7 +821,7 @@ func (m *LocalSTTManager) downloadAndExtractArchive(
 
 	stageDir, err := os.MkdirTemp(parentDir, ".stage-*")
 	if err != nil {
-		return fmt.Errorf("%w: create stage dir", errLocalSTTDiskIO)
+		return wrapLocalSTTDiskIO("create stage dir", err)
 	}
 	cleanupStage := true
 	defer func() {
@@ -792,7 +830,7 @@ func (m *LocalSTTManager) downloadAndExtractArchive(
 		}
 	}()
 	if err := os.Chmod(stageDir, 0o700); err != nil {
-		return fmt.Errorf("%w: chmod stage dir", errLocalSTTDiskIO)
+		return wrapLocalSTTDiskIO("chmod stage dir", err)
 	}
 
 	f, err := os.Open(tmpArchivePath)
@@ -825,11 +863,11 @@ func replaceDirAtomic(stageDir, destDir string) error {
 		}
 		backup := cleanDest + ".old-" + randHexSuffix(6)
 		if err := os.Rename(cleanDest, backup); err != nil {
-			return fmt.Errorf("%w: backup existing dir", errLocalSTTDiskIO)
+			return wrapLocalSTTDiskIO("backup existing dir", err)
 		}
 		if err := os.Rename(stageDir, cleanDest); err != nil {
 			_ = os.Rename(backup, cleanDest)
-			return fmt.Errorf("%w: install staged dir", errLocalSTTDiskIO)
+			return wrapLocalSTTDiskIO("install staged dir", err)
 		}
 		_ = os.RemoveAll(backup)
 		return nil
@@ -837,7 +875,7 @@ func replaceDirAtomic(stageDir, destDir string) error {
 		return fmt.Errorf("%w: lstat destination", errLocalSTTDiskIO)
 	}
 	if err := os.Rename(stageDir, cleanDest); err != nil {
-		return fmt.Errorf("%w: install staged dir", errLocalSTTDiskIO)
+		return wrapLocalSTTDiskIO("install staged dir", err)
 	}
 	return nil
 }
@@ -947,7 +985,7 @@ func extractTarBz2Bounded(r io.Reader, destDir string, maxExtractedBytes int64, 
 				return fmt.Errorf("%w: dir escapes destination", errLocalSTTArchiveInvalid)
 			}
 			if err := os.MkdirAll(target, 0o700); err != nil {
-				return fmt.Errorf("%w: mkdir extracted dir", errLocalSTTDiskIO)
+				return wrapLocalSTTDiskIO("mkdir extracted dir", err)
 			}
 			if err := verifyNoSymlinkDirsUnderRoot(destClean, target); err != nil {
 				return err
@@ -966,7 +1004,7 @@ func extractTarBz2Bounded(r io.Reader, destDir string, maxExtractedBytes int64, 
 			}
 			parent := filepath.Dir(target)
 			if err := os.MkdirAll(parent, 0o700); err != nil {
-				return fmt.Errorf("%w: mkdir extracted parent", errLocalSTTDiskIO)
+				return wrapLocalSTTDiskIO("mkdir extracted parent", err)
 			}
 			if err := verifyNoSymlinkDirsUnderRoot(destClean, parent); err != nil {
 				return err
@@ -980,16 +1018,19 @@ func extractTarBz2Bounded(r io.Reader, destDir string, maxExtractedBytes int64, 
 			}
 			out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 			if err != nil {
-				return fmt.Errorf("%w: create extracted file", errLocalSTTDiskIO)
+				return wrapLocalSTTDiskIO("create extracted file", err)
 			}
 			remaining := maxExtractedBytes - totalBytes
 			n, copyErr := io.Copy(out, io.LimitReader(tr, remaining+1))
 			closeErr := out.Close()
 			if copyErr != nil {
+				if isDiskFullError(copyErr) {
+					return wrapLocalSTTDiskIO("extract file data", copyErr)
+				}
 				return fmt.Errorf("%w: extract file data", errLocalSTTArchiveInvalid)
 			}
 			if closeErr != nil {
-				return fmt.Errorf("%w: close extracted file", errLocalSTTDiskIO)
+				return wrapLocalSTTDiskIO("close extracted file", closeErr)
 			}
 			if n > remaining {
 				return fmt.Errorf("%w: extracted stream exceeded byte limit", errLocalSTTBombLimit)
@@ -1178,29 +1219,33 @@ func (m *LocalSTTManager) newTranscriptionHandler(baseCtx context.Context, expec
 		}
 		wavFile, err := os.CreateTemp(tmpDir, "stt-*.wav")
 		if err != nil {
-			writeLocalSTTJSON(w, http.StatusInternalServerError, map[string]string{"error": "local_stt_err:disk_io"})
+			writeLocalSTTJSON(w, http.StatusInternalServerError, map[string]string{"error": classifyLocalSTTError(wrapLocalSTTDiskIO("create wav temp", err))})
 			return
 		}
 		wavPath := wavFile.Name()
 		defer func() { _ = os.Remove(wavPath) }()
 		if err := wavFile.Chmod(0o600); err != nil {
 			_ = wavFile.Close()
-			writeLocalSTTJSON(w, http.StatusInternalServerError, map[string]string{"error": "local_stt_err:disk_io"})
+			writeLocalSTTJSON(w, http.StatusInternalServerError, map[string]string{"error": classifyLocalSTTError(wrapLocalSTTDiskIO("chmod wav temp", err))})
 			return
 		}
 
 		if _, err := wavFile.Write(header[:]); err != nil {
 			_ = wavFile.Close()
-			writeLocalSTTJSON(w, http.StatusInternalServerError, map[string]string{"error": "local_stt_err:disk_io"})
+			writeLocalSTTJSON(w, http.StatusInternalServerError, map[string]string{"error": classifyLocalSTTError(wrapLocalSTTDiskIO("write wav header", err))})
 			return
 		}
 		if _, err := io.Copy(wavFile, io.LimitReader(f, localSTTMaxUploadBytes)); err != nil {
 			_ = wavFile.Close()
+			if isDiskFullError(err) {
+				writeLocalSTTJSON(w, http.StatusInternalServerError, map[string]string{"error": classifyLocalSTTError(wrapLocalSTTDiskIO("write wav temp", err))})
+				return
+			}
 			writeLocalSTTJSON(w, http.StatusBadRequest, map[string]string{"error": "local_stt_err:invalid_audio_stream"})
 			return
 		}
 		if err := wavFile.Close(); err != nil {
-			writeLocalSTTJSON(w, http.StatusInternalServerError, map[string]string{"error": "local_stt_err:disk_io"})
+			writeLocalSTTJSON(w, http.StatusInternalServerError, map[string]string{"error": classifyLocalSTTError(wrapLocalSTTDiskIO("close wav temp", err))})
 			return
 		}
 
