@@ -81,8 +81,8 @@
       <br /><sub><strong>3 步引導 &amp; 2+2 AI 設定</strong><br />多模型平台、CLI 訂閱橋接、5 後端本機引擎與 API 金鑰自由選</sub>
     </td>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/zh-tw/windows-real-desktop.png" width="100%" alt="Windows 11 原生 GPU 介面" />
-      <br /><sub><strong>Windows 11 &amp; Linux 原生 GPU</strong><br />原生透明懸浮島、約 30 MB 記憶體、零 Electron / WebView</sub>
+      <img src="./docs/screenshots/zh-tw/macos-dark-desktop.png" width="100%" alt="macOS 深色曜石陶釉主題實拍" />
+      <br /><sub><strong>曜石陶釉深色模式（macOS 實拍）</strong><br />霧面曜石表面配克萊因鈷藍，深淺雙主題全面達標 WCAG AA</sub>
     </td>
   </tr>
 </table>

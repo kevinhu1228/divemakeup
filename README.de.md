@@ -81,8 +81,8 @@ Vollständiger Verlauf in **[`CHANGELOG.md`](./CHANGELOG.md)** oder unter **[Git
       <br /><sub><strong>3-Schritte-Onboarding &amp; 2+2-Setup</strong><br />Multi-Modell-Plattformen, CLI-Brücken, 5 lokale Engines &amp; API-Schlüssel</sub>
     </td>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/de/windows-real-desktop.png" width="100%" alt="Native GPU-Oberfläche unter Windows 11" />
-      <br /><sub><strong>Windows 11 &amp; Linux Native GPU</strong><br />Echte Transparenz, ~30 MB RAM, ohne Electron / WebView</sub>
+      <img src="./docs/screenshots/de/macos-dark-desktop.png" width="100%" alt="Dive Makeup Dunkelmodus auf macOS" />
+      <br /><sub><strong>Obsidian-Keramik Dunkelmodus (macOS)</strong><br />Matte Obsidianflächen mit Klein-Kobalt und vollem WCAG-AA-Kontrast</sub>
     </td>
   </tr>
 </table>

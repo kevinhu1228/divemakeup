@@ -81,8 +81,8 @@ Consultez **[`CHANGELOG.md`](./CHANGELOG.md)** ou **[GitHub Releases](https://gi
       <br /><sub><strong>Parcours 3 étapes &amp; configuration 2+2</strong><br />Plateformes multimodèles, ponts CLI, 5 moteurs locaux et clés API</sub>
     </td>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/fr/windows-real-desktop.png" width="100%" alt="Interface GPU native sous Windows 11" />
-      <br /><sub><strong>GPU natif Windows 11 &amp; Linux</strong><br />Îlot vraiment transparent, ~30 Mo de RAM, sans Electron</sub>
+      <img src="./docs/screenshots/fr/macos-dark-desktop.png" width="100%" alt="Mode sombre céramique obsidienne sur macOS" />
+      <br /><sub><strong>Mode sombre céramique obsidienne (macOS)</strong><br />Surfaces mates obsidienne, bleu cobalt Klein et contraste WCAG AA</sub>
     </td>
   </tr>
 </table>

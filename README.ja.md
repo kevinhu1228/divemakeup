@@ -81,8 +81,8 @@
       <br /><sub><strong>3 ステップ導入 &amp; 2+2 AI 選択</strong><br />マルチモデル基盤・CLI ブリッジ・5 バックエンドローカル LLM・API キー</sub>
     </td>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/ja/windows-real-desktop.png" width="100%" alt="Windows 11 ネイティブ GPU UI" />
-      <br /><sub><strong>Windows 11 &amp; Linux ネイティブ GPU</strong><br />完全透過アイランド、約 30 MB メモリ、Electron 不使用</sub>
+      <img src="./docs/screenshots/ja/macos-dark-desktop.png" width="100%" alt="macOS ダークモード実機スクリーンショット" />
+      <br /><sub><strong>オブシディアン陶磁ダークモード（macOS）</strong><br />マットな暗色サーフェス＋クラインコバルト、全トークン WCAG AA 対応</sub>
     </td>
   </tr>
 </table>

@@ -81,8 +81,8 @@ See **[`CHANGELOG.md`](./CHANGELOG.md)** or **[GitHub Releases](https://github.c
       <br /><sub><strong>3-Step Onboarding &amp; 2+2 AI Setup</strong><br />Multi-model platforms, CLI bridges, 5-backend local engines &amp; API keys</sub>
     </td>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/en/windows-real-desktop.png" width="100%" alt="Dive Makeup native GPU interface on Windows 11" />
-      <br /><sub><strong>Native GPU on Windows 11 &amp; Linux</strong><br />True transparent floating island, ~30 MB RAM, zero WebView / Electron</sub>
+      <img src="./docs/screenshots/en/macos-dark-desktop.png" width="100%" alt="Dive Makeup Dark Obsidian Ceramic theme on macOS" />
+      <br /><sub><strong>Obsidian Ceramic Dark Mode (macOS)</strong><br />Matched matte obsidian surfaces, Klein Cobalt accent &amp; WCAG AA contrast</sub>
     </td>
   </tr>
 </table>

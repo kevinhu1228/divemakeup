@@ -81,8 +81,8 @@
       <br /><sub><strong>3단계 온보딩 &amp; 2+2 AI 설정</strong><br />멀티모델 플랫폼, CLI 브리지, 5-백엔드 로컬 엔진, API 키</sub>
     </td>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/ko/windows-real-desktop.png" width="100%" alt="Windows 11 네이티브 GPU 화면" />
-      <br /><sub><strong>Windows 11 &amp; Linux 네이티브 GPU</strong><br />완전 투명 플로팅 아일랜드, ~30 MB 메모리, Electron 없음</sub>
+      <img src="./docs/screenshots/ko/macos-dark-desktop.png" width="100%" alt="macOS 다크 모드 실기 스크린샷" />
+      <br /><sub><strong>옵시디언 세라믹 다크 모드 (macOS)</strong><br />매트 옵시디언 서피스 + 클라인 코발트, 전 토큰 WCAG AA 충족</sub>
     </td>
   </tr>
 </table>
