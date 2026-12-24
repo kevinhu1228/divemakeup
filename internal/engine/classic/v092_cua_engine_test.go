@@ -267,12 +267,11 @@ func TestV092SoMOverlayCoordinateMappingZeroPollutionAndMax48(t *testing.T) {
 					EncodedSize: domain.Size{Width: tc.encW, Height: tc.encH},
 					Tiles: []domain.DisplayTransform{
 						{
-							DisplayID:      "main",
-							Authorized:     true,
-							TileRect:       domain.Rect{Width: tc.encW, Height: tc.encH},
-							LogicalBounds:  domain.Rect{Width: tc.logicalW, Height: tc.logicalH},
-							PhysicalBounds: domain.Rect{Width: tc.encW, Height: tc.encH},
-							ScaleFactor:    tc.encW / tc.logicalW,
+							DisplayID:     "main",
+							Authorized:    true,
+							TileRect:      domain.Rect{Width: tc.encW, Height: tc.encH},
+							LogicalBounds: domain.Rect{Width: tc.logicalW, Height: tc.logicalH},
+							ScaleFactor:   tc.encW / tc.logicalW,
 						},
 					},
 				},
