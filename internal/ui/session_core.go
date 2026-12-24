@@ -192,6 +192,7 @@ type SessionCore struct {
 	playbackRef       *media.PlaybackReference
 	echoGate          *media.EchoGate
 	permissions       PermissionInspector
+	useDefaultProv    bool
 	buildProv         ProviderBuilder
 	overlays          *OverlayManager
 	epochs            *domain.EpochController
@@ -315,7 +316,32 @@ func defaultProviderBuilderWithSTTOverride(
 	localSTTModelID string,
 	localSTTTokenFn func() ([]byte, error),
 ) (realtime.Provider, error) {
+	return defaultProviderBuilderWithSTTOverrideAndConfig(policy, secrets, budget, "", localSTTBaseURL, localSTTModelID, localSTTTokenFn)
+}
+
+func defaultProviderBuilderWithSTTOverrideAndConfig(
+	policy config.SessionPolicy,
+	secrets config.SecretReader,
+	budget *control.SessionBudget,
+	cfgPath string,
+	localSTTBaseURL string,
+	localSTTModelID string,
+	localSTTTokenFn func() ([]byte, error),
+) (realtime.Provider, error) {
 	langDirective := TutorLanguageDirective(policy.ResponseLanguage())
+	if strings.TrimSpace(cfgPath) != "" {
+		if instrPath := config.DefaultInstructionsPath(cfgPath); instrPath != "" {
+			if rawInstr, err := config.LoadUserInstructions(instrPath); err == nil {
+				if sec := config.FormatUserInstructionsPromptSection(rawInstr); sec != "" {
+					if langDirective != "" {
+						langDirective += "\n\n" + sec
+					} else {
+						langDirective = sec
+					}
+				}
+			}
+		}
+	}
 	switch policy.Provider() {
 	case config.ProviderMock:
 		return mockprov.NewProvider(mockprov.Options{
@@ -555,6 +581,7 @@ func NewSessionCore(opts SessionCoreOptions) *SessionCore {
 	if exclHealth == nil {
 		exclHealth = privacy.NewExclusionHealthMachine(nowFn)
 	}
+	useDefaultProv := opts.ProviderBuilder == nil
 	buildProv := opts.ProviderBuilder
 	if buildProv == nil {
 		buildProv = DefaultProviderBuilder
@@ -606,6 +633,7 @@ func NewSessionCore(opts SessionCoreOptions) *SessionCore {
 		playbackRef:       opts.PlaybackRef,
 		echoGate:          gate,
 		permissions:       opts.Permissions,
+		useDefaultProv:    useDefaultProv,
 		buildProv:         buildProv,
 		overlays:          overlays,
 		epochs:            epochs,
@@ -758,9 +786,10 @@ func BuildDecisionRouterWithPolicy(cfg config.DecisionConfig, localCfg config.Lo
 			return k, err
 		}
 		eng, err := decision.NewStructuredDecisionEngine(decision.StructuredDecisionOptions{
-			Endpoint: ep,
-			Model:    cfg.ActiveModel(),
-			Secret:   secretFn,
+			Endpoint:              ep,
+			Model:                 cfg.ActiveModel(),
+			Secret:                secretFn,
+			AllowLANPlaintextHTTP: allowLANPlaintext,
 		})
 		if err != nil {
 			return nil, err
@@ -775,10 +804,11 @@ func BuildDecisionRouterWithPolicy(cfg config.DecisionConfig, localCfg config.Lo
 		}
 		fb := config.FallbackSecretKeyForDecision(cfg)
 		eng, err := decision.NewOpenAIDecisionEngine(decision.OpenAIDecisionOptions{
-			Name:        "openai_decisions",
-			BaseURL:     ep,
-			Model:       cfg.ActiveModel(),
-			SupportsImg: true,
+			Name:                  "openai_decisions",
+			BaseURL:               ep,
+			Model:                 cfg.ActiveModel(),
+			SupportsImg:           true,
+			AllowLANPlaintextHTTP: allowLANPlaintext,
 			SecretFunc: func() ([]byte, error) {
 				if config.IsLoopbackEndpoint(ep) {
 					return resolveLoopbackToken(localCfg, ep, secrets)
@@ -803,10 +833,11 @@ func BuildDecisionRouterWithPolicy(cfg config.DecisionConfig, localCfg config.Lo
 		}
 		fb := config.FallbackSecretKeyForDecision(cfg)
 		eng, err := decision.NewOpenAIDecisionEngine(decision.OpenAIDecisionOptions{
-			Name:        "jev",
-			BaseURL:     ep,
-			Model:       cfg.ActiveModel(),
-			SupportsImg: false,
+			Name:                  "jev",
+			BaseURL:               ep,
+			Model:                 cfg.ActiveModel(),
+			SupportsImg:           false,
+			AllowLANPlaintextHTTP: allowLANPlaintext,
 			SecretFunc: func() ([]byte, error) {
 				if config.IsLoopbackEndpoint(ep) {
 					return resolveLoopbackToken(localCfg, ep, secrets)
@@ -1891,9 +1922,23 @@ func (c *SessionCore) TestRoleEndpointConnection(
 	draftKey []byte,
 	excludeDedicated bool,
 ) (time.Duration, error) {
+	return c.TestRoleEndpointConnectionWithPolicy(ctx, slot, protocol, baseURL, draftSlot, draftKey, excludeDedicated, c.Config().Privacy.AllowLANPlaintextHTTP)
+}
+
+// TestRoleEndpointConnectionWithPolicy runs a strictly origin-bound, zero-redirect, cancellable
+// connectivity probe using an explicit allowLAN plaintext HTTP policy (supporting unsaved UI drafts).
+func (c *SessionCore) TestRoleEndpointConnectionWithPolicy(
+	ctx context.Context,
+	slot config.SecretKey,
+	protocol config.CustomProtocol,
+	baseURL string,
+	draftSlot config.SecretKey,
+	draftKey []byte,
+	excludeDedicated bool,
+	allowLAN bool,
+) (time.Duration, error) {
 	defer config.ZeroBytes(draftKey)
 	curCfg := c.Config()
-	allowLAN := curCfg.Privacy.AllowLANPlaintextHTTP
 	cleanURL, err := config.VerifyCustomHTTPEndpointWithPolicy(baseURL, allowLAN)
 	if err != nil {
 		return 0, err
@@ -1924,7 +1969,7 @@ func (c *SessionCore) TestRoleEndpointConnection(
 			fallbacks = append(fallbacks, vf)
 		}
 		k, _, kErr := config.ResolveSecretWithFallback(pr, slot, fallbacks...)
-		if kErr != nil {
+		if kErr != nil && !((config.IsSecretMissing(kErr) || errors.Is(kErr, config.ErrSecretStoreUnsupported)) && config.IsKeylessLocalEndpoint(cleanURL, allowLAN)) {
 			return 0, kErr
 		}
 		rawKey = k
@@ -1972,7 +2017,7 @@ func (c *SessionCore) testPlannerConnection(ctx context.Context, cfg config.Conf
 			config.FallbackSecretKeyForPlanner(clean.Planner),
 		); err == nil {
 			keyBytes = k
-		} else if !config.IsSecretMissing(err) {
+		} else if !((config.IsSecretMissing(err) || errors.Is(err, config.ErrSecretStoreUnsupported)) && config.IsKeylessLocalEndpoint(clean.Planner.BaseURL, clean.Privacy.AllowLANPlaintextHTTP)) {
 			return 0, err
 		}
 	}
@@ -5177,11 +5222,18 @@ func (w *localSTTProviderWrapper) Close() error {
 }
 
 func (c *SessionCore) buildProviderForPolicy(pol config.SessionPolicy, secrets config.SecretReader, budget *control.SessionBudget) (realtime.Provider, error) {
-	if pol.Speech().EffectiveSTTProvider() != config.SpeechSTTLocalSenseVoice {
+	cfgPath := c.ConfigStorePath()
+	invokeDefaultOrCustom := func() (realtime.Provider, error) {
+		if c.useDefaultProv {
+			return defaultProviderBuilderWithSTTOverrideAndConfig(pol, secrets, budget, cfgPath, "", "", nil)
+		}
 		if c.buildProv == nil {
 			return nil, errors.New("session: provider builder is nil")
 		}
 		return c.buildProv(pol, secrets, budget)
+	}
+	if pol.Speech().EffectiveSTTProvider() != config.SpeechSTTLocalSenseVoice {
+		return invokeDefaultOrCustom()
 	}
 	c.localSTTMu.RLock()
 	baseURL := c.localSTTBaseURL
@@ -5192,10 +5244,7 @@ func (c *SessionCore) buildProviderForPolicy(pol config.SessionPolicy, secrets c
 	}
 	c.localSTTMu.RUnlock()
 	if baseURL == "" || !pol.Speech().CanTranscribeAudio() {
-		if c.buildProv == nil {
-			return nil, errors.New("session: provider builder is nil")
-		}
-		return c.buildProv(pol, secrets, budget)
+		return invokeDefaultOrCustom()
 	}
 	var tokFn func() ([]byte, error)
 	var zeroTok func()
@@ -5223,15 +5272,21 @@ func (c *SessionCore) buildProviderForPolicy(pol config.SessionPolicy, secrets c
 		}
 	}
 	if pol.Provider() == config.ProviderCustom {
-		return defaultProviderBuilderWithSTTOverride(pol, secrets, budget, baseURL, modelID, tokFn)
+		return defaultProviderBuilderWithSTTOverrideAndConfig(pol, secrets, budget, cfgPath, baseURL, modelID, tokFn)
 	}
-	if c.buildProv == nil {
+	if c.buildProv == nil && !c.useDefaultProv {
 		if zeroTok != nil {
 			zeroTok()
 		}
 		return nil, errors.New("session: provider builder is nil")
 	}
-	inner, err := c.buildProv(pol, secrets, budget)
+	var inner realtime.Provider
+	var err error
+	if c.useDefaultProv {
+		inner, err = defaultProviderBuilderWithSTTOverrideAndConfig(pol, secrets, budget, cfgPath, "", "", nil)
+	} else {
+		inner, err = c.buildProv(pol, secrets, budget)
+	}
 	if err != nil {
 		if zeroTok != nil {
 			zeroTok()

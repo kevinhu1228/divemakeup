@@ -160,14 +160,14 @@ func (c *STTClient) Transcribe(ctx context.Context, pcm16 []byte, sampleRate int
 	if c.cfg.APIKeyFunc != nil {
 		key, kerr := c.cfg.APIKeyFunc()
 		if kerr != nil {
-			if !config.IsSecretMissing(kerr) || !config.IsLoopbackEndpoint(c.cfg.BaseURL) {
+			if !(config.IsSecretMissing(kerr) || errors.Is(kerr, config.ErrSecretStoreUnsupported)) || !config.IsKeylessLocalEndpoint(c.cfg.BaseURL, c.cfg.AllowLANPlaintextHTTP) {
 				return "", fmt.Errorf("speech stt: credential error: %w", kerr)
 			}
 		} else if len(bytes.TrimSpace(key)) > 0 {
 			defer config.ZeroBytes(key)
 			req.Header.Set("Authorization", "Bearer "+string(bytes.TrimSpace(key)))
 		}
-	} else if !config.IsLoopbackEndpoint(c.cfg.BaseURL) {
+	} else if !config.IsKeylessLocalEndpoint(c.cfg.BaseURL, c.cfg.AllowLANPlaintextHTTP) {
 		return "", config.ErrSecretNotFound
 	}
 
@@ -541,14 +541,14 @@ func (c *TTSClient) SynthesizePCM24k(ctx context.Context, text string) ([]byte, 
 	if c.cfg.APIKeyFunc != nil {
 		key, kerr := c.cfg.APIKeyFunc()
 		if kerr != nil {
-			if !config.IsSecretMissing(kerr) || !config.IsLoopbackEndpoint(c.cfg.BaseURL) {
+			if !(config.IsSecretMissing(kerr) || errors.Is(kerr, config.ErrSecretStoreUnsupported)) || !config.IsKeylessLocalEndpoint(c.cfg.BaseURL, c.cfg.AllowLANPlaintextHTTP) {
 				return nil, fmt.Errorf("speech tts: credential error: %w", kerr)
 			}
 		} else if len(bytes.TrimSpace(key)) > 0 {
 			defer config.ZeroBytes(key)
 			req.Header.Set("Authorization", "Bearer "+string(bytes.TrimSpace(key)))
 		}
-	} else if !config.IsLoopbackEndpoint(c.cfg.BaseURL) {
+	} else if !config.IsKeylessLocalEndpoint(c.cfg.BaseURL, c.cfg.AllowLANPlaintextHTTP) {
 		return nil, config.ErrSecretNotFound
 	}
 

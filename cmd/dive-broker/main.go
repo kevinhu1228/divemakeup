@@ -31,6 +31,7 @@ import (
 	"github.com/web-casa/divemakeup/internal/domain"
 	"github.com/web-casa/divemakeup/internal/executor"
 	"github.com/web-casa/divemakeup/internal/ipc"
+	"github.com/web-casa/divemakeup/internal/platform"
 	"github.com/web-casa/divemakeup/internal/platform/observe"
 	"github.com/web-casa/divemakeup/internal/platform/takeover"
 	"github.com/web-casa/divemakeup/internal/ports"
@@ -396,6 +397,27 @@ func mintRandomSourceTag() (uint64, error) {
 	return 0, fmt.Errorf("broker: CSPRNG generated zero source tag repeatedly")
 }
 
+func newPortalTokenStore() *observe.PortalTokenStore {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	tokPath, err := config.DefaultPortalRestoreTokenPath()
+	if err != nil || tokPath == "" {
+		return nil
+	}
+	return &observe.PortalTokenStore{
+		Load: func() (string, error) {
+			return config.LoadPortalRestoreToken(tokPath)
+		},
+		Save: func(token string) error {
+			return config.SavePortalRestoreToken(tokPath, token)
+		},
+		Clear: func() error {
+			return config.RemovePortalRestoreToken(tokPath)
+		},
+	}
+}
+
 func runHardwareProbe(logger *slog.Logger, extraExcludePID int, probeFrames int) int {
 	if probeFrames < 1 {
 		probeFrames = 1
@@ -410,7 +432,10 @@ func runHardwareProbe(logger *slog.Logger, extraExcludePID int, probeFrames int)
 	if extraExcludePID > 0 {
 		excludePIDs = []int{extraExcludePID}
 	}
-	obs := observe.New(observe.Options{ExcludePIDs: excludePIDs})
+	obs := observe.New(observe.Options{
+		ExcludePIDs:      excludePIDs,
+		PortalTokenStore: newPortalTokenStore(),
+	})
 	defer obs.Close()
 	rep := obs.Probe(ctx, "m0-probe", 1)
 	if rep.Err != "" {
@@ -826,12 +851,13 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 	epochs := domain.NewEpochController()
 	ledger := broker.NewInputLedger(sessionID, epochs.Current(), ledgerPath)
 	rec := telemetry.NewRecorder(1024)
-	obs := observe.New(observe.Options{})
+	portalTokenStore := newPortalTokenStore()
+	obs := observe.New(observe.Options{PortalTokenStore: portalTokenStore})
 	obs.SetAllowSensitiveCapture(approvalTier == broker.ApprovalTierFullAuto)
 	defer obs.Close()
 	// Dedicated observer with NO extra excluded PIDs so WindowLock sees Dive Makeup's own UI/approval
 	// windows when they are foreground and rejects locking onto them via isSelfPID.
-	lockObs := observe.New(observe.Options{})
+	lockObs := observe.New(observe.Options{PortalTokenStore: portalTokenStore})
 	defer lockObs.Close()
 
 	var (
@@ -1103,6 +1129,9 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 		return 1
 	}
 	liveDaemon.Store(daemon)
+	if runtime.GOOS == "linux" && obs.BackendName() == "linux-wayland-portal-pipewire" {
+		daemon.Broker().SetAllowWaylandDesktopPseudoWindow(true)
+	}
 	if stdinBootstrap {
 		daemon.Broker().SetSelfPIDs(excludeTracker.setLauncherAndUI(boot.LauncherPID, boot.UIPID, nil))
 	}
@@ -1273,6 +1302,7 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 }
 
 func main() {
+	platform.IgnoreSIGPIPE()
 	smoke := flag.Bool("smoke", true, "Run M0 headless SafetyBroker smoke self-check")
 	probe := flag.Bool("probe", false, "Run real-OS read-only observe & takeover probe (macOS/Windows)")
 	serve := flag.Bool("serve", false, "Run M1.5 authenticated local IPC SafetyBroker daemon")
@@ -1287,7 +1317,7 @@ func main() {
 	configFlag := flag.String("config", "", "Optional path to config.json")
 	flag.Parse()
 
-	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	logger := slog.New(slog.NewTextHandler(platform.NewSafeStderrWriter(os.Stderr), nil))
 	parsedTier, tierErr := parseApprovalTierFlag(*approvalTier)
 	if tierErr != nil {
 		logger.Error("fail-closed: invalid -approval-tier value", "tier", *approvalTier, "err", tierErr)
@@ -1340,7 +1370,7 @@ func main() {
 			logger.Error("takeover cleanup failed", "err", timing.CleanupErr)
 			os.Exit(1)
 		}
-		fmt.Fprintf(os.Stderr, "dive-broker ok: epoch=%d t0_to_t1=%v t0_to_t2=%v t0_to_t3=%v\n",
+		_, _ = fmt.Fprintf(platform.NewSafeStderrWriter(os.Stderr), "dive-broker ok: epoch=%d t0_to_t1=%v t0_to_t2=%v t0_to_t3=%v\n",
 			timing.NewEpoch, timing.T0ToT1, timing.T0ToT2, timing.T0ToT3)
 	}
 }

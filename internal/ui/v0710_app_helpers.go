@@ -28,6 +28,27 @@ import (
 	"github.com/web-casa/divemakeup/internal/uiclient"
 )
 
+func newPortalTokenStore() *observe.PortalTokenStore {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	tokPath, err := config.DefaultPortalRestoreTokenPath()
+	if err != nil || tokPath == "" {
+		return nil
+	}
+	return &observe.PortalTokenStore{
+		Load: func() (string, error) {
+			return config.LoadPortalRestoreToken(tokPath)
+		},
+		Save: func(token string) error {
+			return config.SavePortalRestoreToken(tokPath, token)
+		},
+		Clear: func() error {
+			return config.RemovePortalRestoreToken(tokPath)
+		},
+	}
+}
+
 func (a *DesktopApp) currentLockedAppLabel() string {
 	if a == nil {
 		return ""
@@ -414,7 +435,7 @@ func (a *DesktopApp) runSelfCheckAsync() {
 						return lister.Displays(dCtx)
 					}
 				}
-				obs := observe.New(observe.Options{})
+				obs := observe.New(observe.Options{PortalTokenStore: newPortalTokenStore()})
 				defer obs.Close()
 				return obs.Displays(dCtx)
 			},
@@ -444,15 +465,25 @@ func (a *DesktopApp) runSelfCheckAsync() {
 					}
 				}
 				t0 := time.Now()
-				out, err := a.Core.observer.CaptureDetailed(pCtx, req)
+				capCtx := pCtx
+				var cancelCap context.CancelFunc
+				if runtime.GOOS == "linux" {
+					capCtx, cancelCap = context.WithTimeout(context.Background(), 50*time.Second)
+					defer cancelCap()
+				}
+				out, err := a.Core.observer.CaptureDetailed(capCtx, req)
 				if err != nil {
 					return SelfCheckCaptureProbeResult{}, err
 				}
 				lat := float64(time.Since(t0).Microseconds()) / 1000.0
 				w, h := 0, 0
+				nonBlackRatio := 0.0
+				hasBlackCheck := false
 				if len(out.Snapshot.EncodedJPEG) > 0 {
 					if ic, _, dErr := image.DecodeConfig(bytes.NewReader(out.Snapshot.EncodedJPEG)); dErr == nil {
 						w, h = ic.Width, ic.Height
+						nonBlackRatio = observe.JPEGNonBlackRatio(out.Snapshot.EncodedJPEG)
+						hasBlackCheck = true
 					}
 				}
 				if w <= 0 || h <= 0 {
@@ -460,9 +491,11 @@ func (a *DesktopApp) runSelfCheckAsync() {
 					h = int(out.Snapshot.Layout.EncodedSize.Height)
 				}
 				return SelfCheckCaptureProbeResult{
-					WidthPx:   w,
-					HeightPx:  h,
-					LatencyMS: lat,
+					WidthPx:       w,
+					HeightPx:      h,
+					LatencyMS:     lat,
+					NonBlackRatio: nonBlackRatio,
+					HasBlackCheck: hasBlackCheck,
 				}, nil
 			}
 		}

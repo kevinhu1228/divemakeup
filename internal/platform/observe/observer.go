@@ -29,6 +29,10 @@ var (
 
 	// ErrObservationChanged indicates foreground target, modal state, or display topology changed mid-capture.
 	ErrObservationChanged = errors.New("observe: target or display topology changed during capture (retry required)")
+
+	// errPortalNotPrepared signals CaptureDisplays found an unprepared session so captureInternal
+	// can release capMu and renegotiate PrepareCapture strictly outside the lock.
+	errPortalNotPrepared = errors.New("portal screencast: session not prepared")
 )
 
 // PortalTokenStore persists Linux XDG Portal ScreenCast restore tokens outside the read-only
@@ -112,6 +116,12 @@ type windowLookupBackend interface {
 type capturePreparer interface {
 	PrepareCapture(ctx context.Context) error
 }
+
+type preparableNeedsPrepare interface {
+	NeedsPrepare() bool
+}
+
+const interactivePrepareTimeout = 45 * time.Second
 
 // Observer implements ports.Observer by combining OS-native read-only capture with
 // transactional consistency checks, monotonic topology/target revisions, and the privacy pipeline.
@@ -512,6 +522,11 @@ func (o *Observer) Probe(ctx context.Context, sessionID string, epoch uint64) Pr
 		ExclusionState: privacy.ExclusionUnknown.String(),
 	}
 
+	if _, _, prepErr := o.prepareInteractiveIfNeeded(ctx); prepErr != nil {
+		rep.Err = prepErr.Error()
+		return rep
+	}
+
 	displays, err := o.Displays(ctx)
 	if err != nil {
 		rep.Err = err.Error()
@@ -541,6 +556,12 @@ func (o *Observer) Probe(ctx context.Context, sessionID string, epoch uint64) Pr
 		rep.Err = err.Error()
 	}
 	return rep
+}
+
+// JPEGNonBlackRatio returns the fraction of sampled pixels in encoded JPEG bytes whose RGB
+// values exceed the near-black threshold (0..1). Returns 0 on decode error or empty input.
+func JPEGNonBlackRatio(encoded []byte) float64 {
+	return computeJPEGNonBlackRatio(encoded)
 }
 
 func computeJPEGNonBlackRatio(encoded []byte) float64 {
@@ -589,6 +610,28 @@ func isNonRetryableObserveError(err error) bool {
 		errors.Is(err, privacy.ErrSingleWindowUnsupported)
 }
 
+func (o *Observer) prepareInteractiveIfNeeded(ctx context.Context) (bool, bool, error) {
+	if o == nil || o.backend == nil {
+		return false, false, nil
+	}
+	p, ok := o.backend.(capturePreparer)
+	if !ok {
+		return false, false, nil
+	}
+	np, ok := o.backend.(preparableNeedsPrepare)
+	if !ok || !np.NeedsPrepare() {
+		return false, false, nil
+	}
+	prepCtx, prepCancel := context.WithTimeout(ctx, interactivePrepareTimeout)
+	err := p.PrepareCapture(prepCtx)
+	timedOut := errors.Is(prepCtx.Err(), context.DeadlineExceeded)
+	prepCancel()
+	if err != nil {
+		return true, timedOut, err
+	}
+	return true, false, nil
+}
+
 func (o *Observer) captureInternal(ctx context.Context, req ports.CaptureRequest) (domain.ObservationSnapshot, privacy.SelfPollutionResult, privacy.ExclusionState, captureStageTimings, error) {
 	var timings captureStageTimings
 	if err := ctx.Err(); err != nil {
@@ -604,8 +647,9 @@ func (o *Observer) captureInternal(ctx context.Context, req ports.CaptureRequest
 		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, privacy.ErrShareDisabled
 	}
 
-	obsBudgetDeadline := time.Now().Add(o.captureTimeout)
+	var obsBudgetDeadline time.Time
 	obsRetries := 0
+	reprepareRetries := 0
 	var (
 		lastSnap    domain.ObservationSnapshot
 		lastScan    privacy.SelfPollutionResult
@@ -620,6 +664,14 @@ func (o *Observer) captureInternal(ctx context.Context, req ports.CaptureRequest
 		}
 		if o.closing.Load() {
 			return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, lastTimings, errObserverClosed()
+		}
+		// Negotiate interactive capture backends (e.g. Linux Wayland XDG Portal ScreenCast) strictly
+		// OUTSIDE capMu before calling Displays() so user picker dialogs get a 45s budget (capped by
+		// parent ctx), Close() cannot deadlock on capMu, and retries re-prepare cleanly after unlock.
+		if ran, _, prepErr := o.prepareInteractiveIfNeeded(ctx); prepErr != nil {
+			return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, lastTimings, prepErr
+		} else if ran || obsBudgetDeadline.IsZero() {
+			obsBudgetDeadline = time.Now().Add(o.captureTimeout)
 		}
 
 		o.capMu.Lock()
@@ -646,6 +698,11 @@ func (o *Observer) captureInternal(ctx context.Context, req ports.CaptureRequest
 		if err == nil {
 			o.warmCaptureDone.Store(true)
 			return snap, scan, excl, attemptTimings, nil
+		}
+		if errors.Is(err, errPortalNotPrepared) && reprepareRetries == 0 && ctx.Err() == nil && !o.closing.Load() {
+			reprepareRetries++
+			lastSnap, lastScan, lastExcl, lastTimings, lastErr = snap, scan, excl, attemptTimings, err
+			continue
 		}
 		if isNonRetryableObserveError(err) {
 			return snap, scan, excl, attemptTimings, err

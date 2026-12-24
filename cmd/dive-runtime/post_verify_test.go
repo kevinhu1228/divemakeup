@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/domain"
@@ -402,5 +405,143 @@ func TestCrossReviewPart2FallbackMockKeyReuseProgressCostAndLargeJump(t *testing
 		DeltaY: -720,
 	}, true); !ok || reason != "post-action large scroll jump confirmed" {
 		t.Fatalf("large scroll jump expected verified, got ok=%v reason=%q", ok, reason)
+	}
+}
+
+func TestWave1BClickSettleAndScrollSoftUnchangedResample(t *testing.T) {
+	baseFrame := makePostVerifyJPEG(t, 320, 240, nil)
+	changedFrame := makePostVerifyJPEG(t, 320, 240, func(img *image.RGBA) {
+		for y := 90; y < 130; y++ {
+			for x := 90; x < 170; x++ {
+				img.SetRGBA(x, y, color.RGBA{R: 37, G: 99, B: 235, A: 255})
+			}
+		}
+	})
+	before := basePostVerifyObs(baseFrame)
+	sameAfter := basePostVerifyObs(baseFrame)
+	changedAfter := basePostVerifyObs(changedFrame)
+	clickAct := domain.Action{Kind: domain.ActionClick, TargetPoint: domain.Point{X: 120, Y: 110}, BaseRisk: domain.RiskL1LowImpact}
+
+	// 1. Click: 1st resample still unchanged, 2nd settle resample shows change -> OK: true, 2 captures.
+	var clickCalls atomic.Int32
+	rClick := runClassicPostVerifierEx(
+		context.Background(), before, sameAfter, clickAct,
+		func() bool { return true },
+		func() bool { return true },
+		func(context.Context) (domain.ObservationSnapshot, error) {
+			if clickCalls.Add(1) == 2 {
+				return changedAfter, nil
+			}
+			return sameAfter, nil
+		},
+		time.Millisecond, time.Millisecond,
+	)
+	if !rClick.OK || rClick.SoftUnchanged || rClick.LatestSnapshot == nil || clickCalls.Load() != 2 {
+		t.Fatalf("expected click settle recovery on 2nd resample, got res=%+v calls=%d", rClick, clickCalls.Load())
+	}
+
+	// 2. Click: both resamples static -> OK: false, SoftUnchanged: true, 2 captures.
+	var stuckCalls atomic.Int32
+	rStuck := runClassicPostVerifierEx(
+		context.Background(), before, sameAfter, clickAct,
+		func() bool { return true },
+		func() bool { return true },
+		func(context.Context) (domain.ObservationSnapshot, error) {
+			stuckCalls.Add(1)
+			return sameAfter, nil
+		},
+		time.Millisecond, time.Millisecond,
+	)
+	if rStuck.OK || !rStuck.SoftUnchanged || stuckCalls.Load() != 2 {
+		t.Fatalf("expected click SoftUnchanged after 2 static resamples, got res=%+v calls=%d", rStuck, stuckCalls.Load())
+	}
+
+	// 3. Scroll no-shift: resample confirms directional shift -> OK: true, SoftUnchanged: false.
+	sBeforeFrame := makeWave11ScrollJPEG(t, 0, 0)
+	sMovedFrame := makeWave11ScrollJPEG(t, 0, -36)
+	sBefore := basePostVerifyObs(sBeforeFrame)
+	sSame := basePostVerifyObs(sBeforeFrame)
+	sMoved := basePostVerifyObs(sMovedFrame)
+	scrollDown := domain.Action{Kind: domain.ActionScroll, DeltaY: -360, BaseRisk: domain.RiskL1LowImpact}
+
+	var scrollCalls atomic.Int32
+	rScrollOK := runClassicPostVerifierEx(
+		context.Background(), sBefore, sSame, scrollDown,
+		func() bool { return true },
+		func() bool { return true },
+		func(context.Context) (domain.ObservationSnapshot, error) {
+			scrollCalls.Add(1)
+			return sMoved, nil
+		},
+		time.Millisecond, time.Millisecond,
+	)
+	if !rScrollOK.OK || rScrollOK.SoftUnchanged || scrollCalls.Load() != 1 {
+		t.Fatalf("expected scroll directional recovery on resample, got res=%+v calls=%d", rScrollOK, scrollCalls.Load())
+	}
+
+	// 4. Scroll persistent no-shift -> OK: true, SoftUnchanged: true, 1 capture.
+	var scrollStuckCalls atomic.Int32
+	rScrollSoft := runClassicPostVerifierEx(
+		context.Background(), sBefore, sSame, scrollDown,
+		func() bool { return true },
+		func() bool { return true },
+		func(context.Context) (domain.ObservationSnapshot, error) {
+			scrollStuckCalls.Add(1)
+			return sSame, nil
+		},
+		time.Millisecond, time.Millisecond,
+	)
+	if !rScrollSoft.OK || !rScrollSoft.SoftUnchanged || scrollStuckCalls.Load() != 1 {
+		t.Fatalf("expected scroll SoftUnchanged on persistent no-shift, got res=%+v calls=%d", rScrollSoft, scrollStuckCalls.Load())
+	}
+
+	// 5. Scroll persistent low-contrast inconclusive -> OK: true, SoftUnchanged: true, 1 capture.
+	rLowContrast := runClassicPostVerifierEx(
+		context.Background(), before, sameAfter, scrollDown,
+		func() bool { return true },
+		func() bool { return true },
+		func(context.Context) (domain.ObservationSnapshot, error) { return sameAfter, nil },
+		time.Millisecond, time.Millisecond,
+	)
+	if !rLowContrast.OK || !rLowContrast.SoftUnchanged {
+		t.Fatalf("expected low-contrast scroll SoftUnchanged, got %+v", rLowContrast)
+	}
+
+	// 6. ScrollReversed MUST fail closed immediately with 0 resamples!
+	scrollUp := domain.Action{Kind: domain.ActionScroll, DeltaY: 360, BaseRisk: domain.RiskL1LowImpact}
+	var revCalls atomic.Int32
+	rRev := runClassicPostVerifierEx(
+		context.Background(), sBefore, sMoved, scrollUp,
+		func() bool { return true },
+		func() bool { return true },
+		func(context.Context) (domain.ObservationSnapshot, error) {
+			revCalls.Add(1)
+			return sMoved, nil
+		},
+		time.Millisecond, time.Millisecond,
+	)
+	if rRev.OK || rRev.SoftUnchanged || revCalls.Load() != 0 {
+		t.Fatalf("ScrollReversed MUST fail closed with 0 resamples, got res=%+v calls=%d", rRev, revCalls.Load())
+	}
+
+	// 7. L3 / irreversible scroll MUST fail closed immediately with 0 resamples!
+	for _, act := range []domain.Action{
+		{Kind: domain.ActionScroll, DeltaY: -360, BaseRisk: domain.RiskL3HighRisk},
+		{Kind: domain.ActionScroll, DeltaY: -360, Irreversible: true},
+	} {
+		var l3Calls atomic.Int32
+		rL3 := runClassicPostVerifierEx(
+			context.Background(), sBefore, sSame, act,
+			func() bool { return true },
+			func() bool { return true },
+			func(context.Context) (domain.ObservationSnapshot, error) {
+				l3Calls.Add(1)
+				return sMoved, nil
+			},
+			time.Millisecond, time.Millisecond,
+		)
+		if rL3.OK || rL3.SoftUnchanged || l3Calls.Load() != 0 {
+			t.Fatalf("L3/irreversible scroll %+v MUST fail closed with 0 resamples, got res=%+v calls=%d", act, rL3, l3Calls.Load())
+		}
 	}
 }

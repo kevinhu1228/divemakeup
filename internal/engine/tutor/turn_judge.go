@@ -208,6 +208,7 @@ func (j *OpenAICompatTurnJudge) Evaluate(ctx context.Context, tc TurnContext) Tu
 //   - Official vendor endpoints may use ONLY their exact host-matched vendor secret key.
 //   - Custom remote endpoints may use SecretKeyCustomAPIKey ONLY if their exact origin matches the
 //     frozen primary Custom endpoint; official cloud keys NEVER cross to custom origins.
+//   - Opted-in numeric RFC1918/ULA LAN HTTP endpoints may proceed keyless when no matching credential exists.
 func (j *OpenAICompatTurnJudge) resolveScopedCredential() ([]byte, error) {
 	if config.IsLoopbackEndpoint(j.endpoint) {
 		var getFn func(config.SecretKey) ([]byte, error)
@@ -216,22 +217,24 @@ func (j *OpenAICompatTurnJudge) resolveScopedCredential() ([]byte, error) {
 		}
 		return config.ResolveLocalTokenForURL(j.localLLM, "", j.endpoint, getFn)
 	}
-	if j.secrets == nil {
-		return nil, config.ErrSecretNotFound
-	}
-	// Exact official vendor host allowlist check.
-	if vendorSlot := config.VendorFallbackSecretKeyForURL(j.endpoint); vendorSlot != "" {
-		k, err := j.secrets.Get(vendorSlot)
-		if err == nil && len(bytes.TrimSpace(k)) > 0 {
-			return k, nil
+	if j.secrets != nil {
+		// Exact official vendor host allowlist check.
+		if vendorSlot := config.VendorFallbackSecretKeyForURL(j.endpoint); vendorSlot != "" {
+			k, err := j.secrets.Get(vendorSlot)
+			if err == nil && len(bytes.TrimSpace(k)) > 0 {
+				return k, nil
+			}
+		}
+		// Allow Custom key ONLY when frozen provider is Custom and exact scheme+host origin matches.
+		if j.policy.Provider() == config.ProviderCustom && sameURLOrigin(j.endpoint, j.policy.Endpoint()) {
+			k, err := j.secrets.Get(config.SecretKeyCustomAPIKey)
+			if err == nil && len(bytes.TrimSpace(k)) > 0 {
+				return k, nil
+			}
 		}
 	}
-	// Allow Custom key ONLY when frozen provider is Custom and exact scheme+host origin matches.
-	if j.policy.Provider() == config.ProviderCustom && sameURLOrigin(j.endpoint, j.policy.Endpoint()) {
-		k, err := j.secrets.Get(config.SecretKeyCustomAPIKey)
-		if err == nil && len(bytes.TrimSpace(k)) > 0 {
-			return k, nil
-		}
+	if config.IsKeylessLocalEndpoint(j.endpoint, j.policy.AllowLANPlaintextHTTP()) {
+		return nil, nil
 	}
 	return nil, config.ErrSecretNotFound
 }

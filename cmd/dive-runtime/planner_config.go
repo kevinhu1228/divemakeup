@@ -168,6 +168,9 @@ func resolveClassicPlannerSettings(opts classicPlannerResolveOpts) (resolvedClas
 				return nil, err
 			}
 		}
+		if config.IsKeylessLocalEndpoint(endpoint, cfg.Privacy.AllowLANPlaintextHTTP) {
+			return nil, nil
+		}
 		return nil, fmt.Errorf("classic planner: API key missing for remote endpoint (set %s in Keychain or pass -classic-api-key-env)", slot)
 	}
 
@@ -568,9 +571,15 @@ func buildRuntimeVLMGrounderWithPolicy(cfg config.GroundingConfig, localCfg conf
 				return config.ResolveLocalTokenForURL(localCfg, "", ep, getFn)
 			}
 			if secrets == nil {
+				if config.IsKeylessLocalEndpoint(ep, allowLAN) {
+					return nil, nil
+				}
 				return nil, config.ErrSecretStoreUnsupported
 			}
 			k, _, err := config.ResolveSecretWithFallback(secrets, config.SecretKeyGroundingAPIKey, fb)
+			if err != nil && (config.IsSecretMissing(err) || errors.Is(err, config.ErrSecretStoreUnsupported)) && config.IsKeylessLocalEndpoint(ep, allowLAN) {
+				return nil, nil
+			}
 			return k, err
 		},
 	})
@@ -675,10 +684,22 @@ func resolveClassicFallbackPlanner(cfg config.Config, primary resolvedClassicPla
 			return config.ResolveLocalTokenForURL(cfg.LocalLLM, "", ep, getFn)
 		}
 		if secrets == nil {
-			return nil, config.ErrSecretNotFound
+			if config.IsKeylessLocalEndpoint(ep, cfg.Privacy.AllowLANPlaintextHTTP) {
+				return nil, nil
+			}
+			return nil, config.ErrSecretStoreUnsupported
 		}
 		k, _, err := config.ResolveSecretWithFallback(secrets, slot, config.VendorFallbackSecretKeyForURL(ep))
-		if err != nil || len(k) == 0 {
+		if err != nil {
+			if (config.IsSecretMissing(err) || errors.Is(err, config.ErrSecretStoreUnsupported)) && config.IsKeylessLocalEndpoint(ep, cfg.Privacy.AllowLANPlaintextHTTP) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		if len(k) == 0 {
+			if config.IsKeylessLocalEndpoint(ep, cfg.Privacy.AllowLANPlaintextHTTP) {
+				return nil, nil
+			}
 			return nil, config.ErrSecretNotFound
 		}
 		return k, nil
@@ -767,10 +788,14 @@ func resolveClassicFallbackPlanner(cfg config.Config, primary resolvedClassicPla
 	}
 	key, err := readKey(slot, ep)
 	if err != nil {
-		sameVendorOrEndpoint := fbProvider == "" || fbProvider == config.ProviderMock || fbProvider == cfg.Provider.Active
-		if sameVendorOrEndpoint && sameOriginHost(ep, primary.Endpoint) && len(primary.APIKey) > 0 &&
-			(fbProvider == "" || fbProvider == config.ProviderMock || config.VendorFallbackSecretKeyForURL(ep) == "") {
-			key = bytes.Clone(primary.APIKey)
+		if config.IsSecretMissing(err) || errors.Is(err, config.ErrSecretStoreUnsupported) {
+			sameVendorOrEndpoint := fbProvider == "" || fbProvider == config.ProviderMock || fbProvider == cfg.Provider.Active
+			if sameVendorOrEndpoint && sameOriginHost(ep, primary.Endpoint) && len(primary.APIKey) > 0 &&
+				(fbProvider == "" || fbProvider == config.ProviderMock || config.VendorFallbackSecretKeyForURL(ep) == "") {
+				key = bytes.Clone(primary.APIKey)
+			} else {
+				return resolvedClassicPlanner{}, false
+			}
 		} else {
 			return resolvedClassicPlanner{}, false
 		}

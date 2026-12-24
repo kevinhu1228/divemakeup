@@ -16,6 +16,7 @@ import (
 	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/engine/tutor"
 	"github.com/web-casa/divemakeup/internal/launcher"
+	"github.com/web-casa/divemakeup/internal/platform"
 	"github.com/web-casa/divemakeup/internal/platform/observe"
 	"github.com/web-casa/divemakeup/internal/telemetry"
 )
@@ -39,6 +40,7 @@ func filterLaunchArgs(args []string) []string {
 //   - Controlled execution (dive-broker + persistent dive-approval + dive-supervisor) starts ONLY
 //     after explicit in-UI double-confirmation consent (or explicit --accept-execution-consent).
 func main() {
+	platform.IgnoreSIGPIPE()
 	observe.SyncDarwinSandboxEnv()
 	os.Exit(run())
 }
@@ -197,7 +199,7 @@ func run() int {
 		return 0
 	}
 
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logger := slog.New(slog.NewTextHandler(platform.NewSafeStderrWriter(os.Stderr), &slog.HandlerOptions{Level: slog.LevelInfo}))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 

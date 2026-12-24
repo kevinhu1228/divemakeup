@@ -2,6 +2,15 @@
 
 All notable changes to **Dive Makeup** are documented here. Release binaries and `SHA256SUMS.txt` are published exclusively on [GitHub Releases](https://github.com/web-casa/divemakeup/releases).
 
+## [v0.9.1] — Cross-Platform Capture, Wayland Portal, LAN HTTP & Personal Instructions
+See [docs/releases/v0.9.1.md](docs/releases/v0.9.1.md) for full release notes.
+- **Windows 10 Legacy iGPU All-Black DXGI Fallback (`#30`)**: Detects `S_OK` all-black DXGI frames (e.g., Intel HD 4400 Haswell) and falls back immediately to GDI `BitBlt` (2-frame latch + DXGI session release, `DIVE_WIN_CAPTURE_BACKEND=auto|gdi|dxgi`, SelfCheck decoded JPEG non-black verification).
+- **Linux KDE Wayland Portal Persistence & First-Call Fix (`#23`)**: Runs interactive `PrepareCapture` (`45s` budget) outside `capMu` before `Displays()`, wires `PortalTokenStore` into `dive-broker`/`dive-runtime`/Diagnostics/SelfCheck, saves `restore_token` only after valid stream parsing, and recovers stale tokens on `SelectSources` & `Start`.
+- **Linux KDE Wayland MCP Actions (`#28`)**: Explicitly enables controlled `wayland-desktop` pseudo-window dispatch only on Linux `linux-wayland-portal-pipewire`, keeping lockscreen/sensitive states, approval tiers, and `windowLock` fail-closed.
+- **Opt-In RFC1918 LAN Plaintext HTTP (`#29`)**: Exposes default-OFF **Allow LAN HTTP (no TLS)** toggle in Control Center **Safety & Permissions** (8 locales) and completes keyless LAN HTTP across Decision, Grounding, STT/TTS, Classic primary/fallback planners, Realtime Custom, Tray/Onboarding readiness, and live-draft Test Connection.
+- **Personal Instructions (`instructions.md`)**: Adds symlink/TOCTOU-hardened (`os.OpenRoot` + `os.SameFile`) user `instructions.md` with PEM/JWT/secret redaction, 2,000-char cap, prompt injection fence escaping, and an 8-locale Control Center **General** editor.
+- **Dynamic Progress Step Extension, Smoother PostVerify, Closed-`stderr` Resilience & Win10 HUD Latch**: Bounded `+2` (max `+6`) Classic step extension on verified progress, `260ms` click settle & non-reversed scroll `SoftUnchanged` handling, Unix `SIGPIPE` + broken-pipe-safe `stderr` across all daemons, and deduplicated `SetContentProtection` latch.
+
 ## [v0.9.0] — Nordic Sculpted Ceramic Redesign
 See [docs/releases/v0.9.0.md](docs/releases/v0.9.0.md) for full release notes.
 - **Nordic Sculpted Ceramic & Klein Cobalt Design System (Light & Dark)**: Matte Danish limestone (`#ECEAE4`) / obsidian ceramic (`#12151C`) canvas, pearl-white / dark-slate ceramic surfaces (`#F8F7F4` / `#1B202B`) with cold-silver rim light, and Klein Cobalt (`#1B5CFF` / `#2563EB`) focus accent; all pairs meet WCAG AA contrast (`>= 4.5:1`).

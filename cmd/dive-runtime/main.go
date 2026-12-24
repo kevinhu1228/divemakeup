@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ import (
 	"github.com/web-casa/divemakeup/internal/dsl"
 	"github.com/web-casa/divemakeup/internal/engine/classic"
 	"github.com/web-casa/divemakeup/internal/ipc"
+	"github.com/web-casa/divemakeup/internal/platform"
 	"github.com/web-casa/divemakeup/internal/platform/keychain"
 	"github.com/web-casa/divemakeup/internal/platform/observe"
 	"github.com/web-casa/divemakeup/internal/ports"
@@ -499,6 +501,17 @@ func runClassicTask(
 	}
 	logger.Info("resolved classic planner", "source", resolved.Source, "protocol", resolved.Protocol, "model", resolved.Model, "cli_bridge", resolved.CLIBridge)
 
+	// Load optional user-level instructions.md without ever logging raw content.
+	var userInstructions string
+	if instPath := config.DefaultInstructionsPath(configPath); instPath != "" {
+		loadedInst, instErr := config.LoadUserInstructions(instPath)
+		if instErr != nil {
+			logger.Warn("failed to load user instructions.md; ignoring")
+		} else {
+			userInstructions = loadedInst
+		}
+	}
+
 	// Fail-closed CLI subscription bridge path (v0.7.0 / ADR-0006): ZERO HTTP/TLS requests, never falls back to HTTPS!
 	// Routes through the REAL classic.Engine loop (observer, checkpoint, SafetyBroker, cmd/dive-approval).
 	var planner classic.Planner
@@ -530,6 +543,7 @@ func runClassicTask(
 		}
 		cp := newCLIBridgeClassicPlanner(resolved.CLIBridge, resolved.Model, resolved.CLIBridgeTier2OptIn)
 		cp.sendImage = plannerSendImage
+		cp.userInstructions = userInstructions
 		planner = cp
 	} else {
 		plannerSendImage = shouldSendPlannerImages(persistedCfg, resolved, groundingMode)
@@ -546,6 +560,7 @@ func runClassicTask(
 					Model:                 target.Model,
 					APIKeyBytes:           target.APIKey,
 					SendImage:             sendImg,
+					UserInstructions:      userInstructions,
 				})
 				if pErr != nil {
 					return nil, nil, pErr
@@ -558,6 +573,7 @@ func runClassicTask(
 					Model:                 target.Model,
 					APIKeyBytes:           target.APIKey,
 					SendImage:             sendImg,
+					UserInstructions:      userInstructions,
 					ServiceTier:           target.ServiceTier,
 				})
 				if pErr != nil {
@@ -571,6 +587,7 @@ func runClassicTask(
 					Model:                 target.Model,
 					APIKeyBytes:           target.APIKey,
 					SendImage:             sendImg,
+					UserInstructions:      userInstructions,
 					ServiceTier:           target.ServiceTier,
 				})
 				if pErr != nil {
@@ -640,7 +657,26 @@ func runClassicTask(
 
 	fullAutoVM := persistedCfg.Execution.EffectiveStartupMode() == config.ExecutionModeAuto &&
 		persistedCfg.Execution.EffectiveApprovalTier() == config.ApprovalPolicyFullAuto
-	rawObs := observe.New(observe.Options{ExcludePIDs: excludePIDs})
+	var portalTokenStore *observe.PortalTokenStore
+	if runtime.GOOS == "linux" {
+		if tokPath, tokErr := config.DefaultPortalRestoreTokenPath(); tokErr == nil && tokPath != "" {
+			portalTokenStore = &observe.PortalTokenStore{
+				Load: func() (string, error) {
+					return config.LoadPortalRestoreToken(tokPath)
+				},
+				Save: func(token string) error {
+					return config.SavePortalRestoreToken(tokPath, token)
+				},
+				Clear: func() error {
+					return config.RemovePortalRestoreToken(tokPath)
+				},
+			}
+		}
+	}
+	rawObs := observe.New(observe.Options{
+		ExcludePIDs:      excludePIDs,
+		PortalTokenStore: portalTokenStore,
+	})
 	rawObs.SetAllowSensitiveCapture(fullAutoVM)
 	defer rawObs.Close()
 	var onBeforeCapture func()
@@ -858,6 +894,7 @@ func runClassicTask(
 }
 
 func main() {
+	ignoreSIGPIPE()
 	configPath := flag.String("config", "", "Optional path to Dive Makeup config.json (defaults to OS user config path; supplies L3 Planner & L1 Decision)")
 	ticketFile := flag.String("ticket-file", "", "Optional one-shot 0600 IPC ticket file to submit a proposal or run Classic task")
 	proposalFile := flag.String("proposal-file", "", "Path to JSON proposal file (or '-' for stdin; avoids argv exposure)")
@@ -885,7 +922,7 @@ func main() {
 	classicResumeCheckpoint := flag.String("classic-resume-checkpoint", "", "Optional CheckpointState JSON file for fail-closed Classic Engine resume")
 	flag.Parse()
 
-	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	logger := slog.New(slog.NewTextHandler(platform.NewSafeStderrWriter(os.Stderr), nil))
 
 	if *proposalJSON != "" {
 		logger.Error("fail-closed: -proposal-json is deprecated and rejected because inline argv exposes payloads; migrate to -proposal-file <path> or -proposal-file - (stdin)")

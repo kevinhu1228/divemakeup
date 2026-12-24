@@ -40,9 +40,11 @@ type SelfCheckReport struct {
 
 // SelfCheckCaptureProbeResult carries sanitized frame dimensions and latency from a 1-frame read-only probe.
 type SelfCheckCaptureProbeResult struct {
-	WidthPx   int
-	HeightPx  int
-	LatencyMS float64
+	WidthPx       int
+	HeightPx      int
+	LatencyMS     float64
+	NonBlackRatio float64
+	HasBlackCheck bool
 }
 
 // SelfCheckDeps injects live read-only probes so RunSelfCheck5 works identically in production and unit tests.
@@ -117,6 +119,9 @@ func RunSelfCheck5(ctx context.Context, deps SelfCheckDeps) SelfCheckReport {
 		if err != nil || res.WidthPx <= 0 || res.HeightPx <= 0 {
 			capRow.Status = SelfCheckWarn
 			capRow.Detail = v0710Label(lang, "selfcheck_capture_err")
+		} else if res.HasBlackCheck && res.NonBlackRatio <= 0.001 {
+			capRow.Status = SelfCheckWarn
+			capRow.Detail = v091Label(lang, "selfcheck_capture_black_frame")
 		} else {
 			lat := res.LatencyMS
 			if lat <= 0 {

@@ -605,6 +605,7 @@ type OpenAICompatConfig struct {
 	SendImage             bool
 	MaxTokens             int
 	DisableThinking       *bool // Defaults to true for structured Classic desktop JSON planning when nil.
+	UserInstructions      string
 	ServiceTier           string
 	CostTracker           *telemetry.CostTracker
 	Timeout               time.Duration
@@ -613,18 +614,19 @@ type OpenAICompatConfig struct {
 
 // OpenAICompatPlanner implements Planner over OpenAI-compatible Chat Completions endpoints.
 type OpenAICompatPlanner struct {
-	mu              sync.Mutex
-	closed          bool
-	endpoint        string
-	model           string
-	apiKey          []byte
-	extraHeaders    map[string]string
-	sendImage       bool
-	maxTokens       int
-	disableThinking bool
-	serviceTier     string
-	costTracker     *telemetry.CostTracker
-	client          *http.Client
+	mu               sync.Mutex
+	closed           bool
+	endpoint         string
+	model            string
+	apiKey           []byte
+	extraHeaders     map[string]string
+	sendImage        bool
+	maxTokens        int
+	disableThinking  bool
+	userInstructions string
+	serviceTier      string
+	costTracker      *telemetry.CostTracker
+	client           *http.Client
 }
 
 // NewOpenAICompatPlanner validates endpoint TLS/loopback rules and initializes a hardened OpenAI-compatible planner.
@@ -661,16 +663,17 @@ func NewOpenAICompatPlanner(cfg OpenAICompatConfig) (*OpenAICompatPlanner, error
 		disableThinking = *cfg.DisableThinking
 	}
 	return &OpenAICompatPlanner{
-		endpoint:        ep,
-		model:           model,
-		apiKey:          keyBuf,
-		extraHeaders:    hdrs,
-		sendImage:       cfg.SendImage,
-		maxTokens:       maxTok,
-		disableThinking: disableThinking,
-		serviceTier:     normalizeServiceTier(cfg.ServiceTier),
-		costTracker:     cfg.CostTracker,
-		client:          cli,
+		endpoint:         ep,
+		model:            model,
+		apiKey:           keyBuf,
+		extraHeaders:     hdrs,
+		sendImage:        cfg.SendImage,
+		maxTokens:        maxTok,
+		disableThinking:  disableThinking,
+		userInstructions: config.FormatUserInstructionsPromptSection(cfg.UserInstructions),
+		serviceTier:      normalizeServiceTier(cfg.ServiceTier),
+		costTracker:      cfg.CostTracker,
+		client:           cli,
 	}, nil
 }
 
@@ -719,7 +722,7 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 			"type": "json_object",
 		},
 		"messages": []map[string]any{
-			{"role": "system", "content": classicSystemPrompt},
+			{"role": "system", "content": classicSystemPrompt + p.userInstructions},
 			{"role": "user", "content": userContent},
 		},
 	}
@@ -931,6 +934,7 @@ type AnthropicCompatConfig struct {
 	SendImage             bool
 	MaxTokens             int
 	DisableThinking       *bool
+	UserInstructions      string
 	CostTracker           *telemetry.CostTracker
 	Timeout               time.Duration
 	HTTPClient            *http.Client
@@ -947,6 +951,7 @@ type AnthropicCompatPlanner struct {
 	sendImage        bool
 	maxTokens        int
 	disableThinking  bool
+	userInstructions string
 	costTracker      *telemetry.CostTracker
 	client           *http.Client
 }
@@ -972,8 +977,8 @@ func NewAnthropicCompatPlanner(cfg AnthropicCompatConfig) (*AnthropicCompatPlann
 	} else if s := strings.TrimSpace(cfg.APIKey); s != "" {
 		keyBuf = []byte(s)
 	}
-	// Remote HTTPS Anthropic endpoints require an API key; loopback endpoints (local proxies/Ollama) allow empty key (Astra P2-3).
-	if len(keyBuf) == 0 && !config.IsLoopbackEndpoint(ep) {
+	// Remote HTTPS Anthropic endpoints require an API key; loopback and opted-in numeric LAN endpoints allow empty key (Astra P2-3, Issue #29).
+	if len(keyBuf) == 0 && !config.IsKeylessLocalEndpoint(ep, cfg.AllowLANPlaintextHTTP) {
 		return nil, errors.New("classic anthropic: api key is required")
 	}
 	ver := strings.TrimSpace(cfg.AnthropicVersion)
@@ -997,6 +1002,7 @@ func NewAnthropicCompatPlanner(cfg AnthropicCompatConfig) (*AnthropicCompatPlann
 		sendImage:        cfg.SendImage,
 		maxTokens:        maxTok,
 		disableThinking:  disableThinking,
+		userInstructions: config.FormatUserInstructionsPromptSection(cfg.UserInstructions),
 		costTracker:      cfg.CostTracker,
 		client:           cli,
 	}, nil
@@ -1041,12 +1047,13 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 		})
 	}
 
-	var systemField any = classicSystemPrompt
+	sysPrompt := classicSystemPrompt + p.userInstructions
+	var systemField any = sysPrompt
 	if config.IsOfficialAnthropicEndpoint(p.endpoint) {
 		systemField = []map[string]any{
 			{
 				"type":          "text",
-				"text":          classicSystemPrompt,
+				"text":          sysPrompt,
 				"cache_control": map[string]string{"type": "ephemeral"},
 			},
 		}
@@ -1283,18 +1290,19 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 // "store": false, typed input_text/input_image items, strict refusal/incomplete/failed handling,
 // and in-memory key zeroing on Close (v0.5.1 Batch 3.3).
 type OpenAIResponsesPlanner struct {
-	mu              sync.Mutex
-	closed          bool
-	endpoint        string
-	model           string
-	apiKey          []byte
-	extraHeaders    map[string]string
-	sendImage       bool
-	maxTokens       int
-	disableThinking bool
-	serviceTier     string
-	costTracker     *telemetry.CostTracker
-	client          *http.Client
+	mu               sync.Mutex
+	closed           bool
+	endpoint         string
+	model            string
+	apiKey           []byte
+	extraHeaders     map[string]string
+	sendImage        bool
+	maxTokens        int
+	disableThinking  bool
+	userInstructions string
+	serviceTier      string
+	costTracker      *telemetry.CostTracker
+	client           *http.Client
 }
 
 // NewOpenAIResponsesPlanner validates endpoint TLS/loopback rules and initializes an OpenAI Responses planner.
@@ -1330,16 +1338,17 @@ func NewOpenAIResponsesPlanner(cfg OpenAICompatConfig) (*OpenAIResponsesPlanner,
 		disableThinking = *cfg.DisableThinking
 	}
 	return &OpenAIResponsesPlanner{
-		endpoint:        ep,
-		model:           model,
-		apiKey:          keyBuf,
-		extraHeaders:    hdrs,
-		sendImage:       cfg.SendImage,
-		maxTokens:       maxTok,
-		disableThinking: disableThinking,
-		serviceTier:     normalizeServiceTier(cfg.ServiceTier),
-		costTracker:     cfg.CostTracker,
-		client:          cli,
+		endpoint:         ep,
+		model:            model,
+		apiKey:           keyBuf,
+		extraHeaders:     hdrs,
+		sendImage:        cfg.SendImage,
+		maxTokens:        maxTok,
+		disableThinking:  disableThinking,
+		userInstructions: config.FormatUserInstructionsPromptSection(cfg.UserInstructions),
+		serviceTier:      normalizeServiceTier(cfg.ServiceTier),
+		costTracker:      cfg.CostTracker,
+		client:           cli,
 	}, nil
 }
 
@@ -1383,7 +1392,7 @@ func (p *OpenAIResponsesPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 		"store":             false,
 		"temperature":       0,
 		"max_output_tokens": p.maxTokens,
-		"instructions":      classicSystemPrompt,
+		"instructions":      classicSystemPrompt + p.userInstructions,
 		"text": map[string]any{
 			"format": map[string]string{"type": "json_object"},
 		},

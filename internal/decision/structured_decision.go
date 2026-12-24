@@ -36,12 +36,13 @@ type StructuredDecisionOptions struct {
 
 // StructuredDecisionEngine evaluates bounded questions via strict JSON output from a fast LLM.
 type StructuredDecisionEngine struct {
-	secret    SecretFunc
-	model     string
-	endpoint  string
-	sessionID string
-	label     string
-	client    *http.Client
+	secret            SecretFunc
+	model             string
+	endpoint          string
+	allowLANPlaintext bool
+	sessionID         string
+	label             string
+	client            *http.Client
 }
 
 // NewStructuredDecisionEngine constructs an L2/L3 structured JSON decider.
@@ -67,12 +68,13 @@ func NewStructuredDecisionEngine(opts StructuredDecisionOptions) (*StructuredDec
 		label = "l2_structured_" + model
 	}
 	return &StructuredDecisionEngine{
-		secret:    opts.Secret,
-		model:     model,
-		endpoint:  ep,
-		sessionID: sid,
-		label:     label,
-		client:    newHardenedHTTPClient(opts.Timeout, opts.HTTPClient),
+		secret:            opts.Secret,
+		model:             model,
+		endpoint:          ep,
+		allowLANPlaintext: opts.AllowLANPlaintextHTTP,
+		sessionID:         sid,
+		label:             label,
+		client:            newHardenedHTTPClient(opts.Timeout, opts.HTTPClient),
 	}, nil
 }
 
@@ -190,7 +192,7 @@ func (s *StructuredDecisionEngine) Decide(ctx context.Context, obs *domain.Obser
 	if s.secret != nil {
 		keyBytes, err := s.secret()
 		if err != nil {
-			if !isLoopbackURL(s.endpoint) {
+			if !((config.IsSecretMissing(err) || errors.Is(err, config.ErrSecretStoreUnsupported)) && config.IsKeylessLocalEndpoint(s.endpoint, s.allowLANPlaintext)) {
 				return nil, fmt.Errorf("decision: load structured decider key: %w", err)
 			}
 		} else {
@@ -198,7 +200,7 @@ func (s *StructuredDecisionEngine) Decide(ctx context.Context, obs *domain.Obser
 			trimmed = bytes.TrimSpace(keyBytes)
 		}
 	}
-	if len(trimmed) == 0 && !isLoopbackURL(s.endpoint) {
+	if len(trimmed) == 0 && !config.IsKeylessLocalEndpoint(s.endpoint, s.allowLANPlaintext) {
 		return nil, errors.New("decision: empty structured decider API key")
 	}
 

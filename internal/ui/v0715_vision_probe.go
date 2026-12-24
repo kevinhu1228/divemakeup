@@ -233,7 +233,7 @@ func resolveVisionProbeTarget(cfg config.Config, secrets config.SecretReader) (v
 		}
 		k, _, err := config.ResolveSecretWithFallback(secrets, slot, fallbacks...)
 		if err != nil {
-			if config.IsSecretMissing(err) && config.IsKeylessLocalEndpoint(baseURL, allowLAN) {
+			if (config.IsSecretMissing(err) || errors.Is(err, config.ErrSecretStoreUnsupported)) && config.IsKeylessLocalEndpoint(baseURL, allowLAN) {
 				return nil, true
 			}
 			return nil, false

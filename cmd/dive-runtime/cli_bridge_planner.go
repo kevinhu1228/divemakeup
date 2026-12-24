@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"strings"
 
+	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/engine/classic"
 	"github.com/web-casa/divemakeup/internal/ipc"
 )
@@ -38,6 +39,7 @@ type cliBridgeClassicPlanner struct {
 	modelID              string
 	allowTier2           bool
 	sendImage            bool
+	userInstructions     string
 	executeFunc          func(ctx context.Context, agentID, modelID, prompt string, allowTier2 bool) (string, error)
 	executeWithImageFunc func(ctx context.Context, agentID, modelID, prompt string, imagePNG []byte, imageSHA256 string, privacyCertified, allowTier2 bool) (string, error)
 }
@@ -163,7 +165,7 @@ func (p *cliBridgeClassicPlanner) Plan(ctx context.Context, req classic.PlanRequ
 		}
 	}
 
-	prompt := buildCLIBridgePlanPrompt(req)
+	prompt := buildCLIBridgePlanPromptWithInstructions(req, p.userInstructions)
 	if imageNote != "" {
 		prompt += imageNote + "\n"
 	}
@@ -185,8 +187,13 @@ func (p *cliBridgeClassicPlanner) Plan(ctx context.Context, req classic.PlanRequ
 }
 
 func buildCLIBridgePlanPrompt(req classic.PlanRequest) string {
+	return buildCLIBridgePlanPromptWithInstructions(req, "")
+}
+
+func buildCLIBridgePlanPromptWithInstructions(req classic.PlanRequest, userInstructions string) string {
 	var b strings.Builder
 	b.WriteString(cliBridgeClassicSystemPrompt)
+	b.WriteString(config.FormatUserInstructionsPromptSection(userInstructions))
 	b.WriteString("\n\n")
 	fmt.Fprintf(&b, "Task ID: %s\nGoal: %s\n", req.TaskID, strings.TrimSpace(req.Prompt))
 	fmt.Fprintf(&b, "Step: %d\n", req.StepSeq)

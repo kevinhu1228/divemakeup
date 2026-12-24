@@ -455,7 +455,7 @@ func TestQuickSettingsEightRowsAndAllSevenSubpages(t *testing.T) {
 	tt.Frame()
 
 	// Root 8 rows check (ZH) + honest amber unconfigured & missing-permission labels + zero Save button.
-	for _, want := range []string{"你的 AI", "尚未配置", "桌面技能", "语音与音效", "操作安全", "权限", "未开启：屏幕录制、麦克风", "快捷键", "显示在", "登录时打开", "更多", "v0.9.0"} {
+	for _, want := range []string{"你的 AI", "尚未配置", "桌面技能", "语音与音效", "操作安全", "权限", "未开启：屏幕录制、麦克风", "快捷键", "显示在", "登录时打开", "更多", "v0.9.1"} {
 		if !tt.HasText(want) {
 			t.Fatalf("root ZH missing %q; texts=%v", want, tt.Texts())
 		}

@@ -311,23 +311,24 @@ type SafetyBroker struct {
 	inflightLeaseGen uint64
 	inflightIsVerify bool
 
-	mu                      sync.Mutex
-	writeOwnerID            string
-	writeOwnerRole          domain.PrincipalRole
-	writeOwnerInstGen       uint64
-	writeOwnerDisconnecting bool
-	leaseGen                uint64
-	challenges              map[string]*pendingChallenge
-	actions                 map[string]actionRecord
-	approvalPolicy          *ApprovalPolicyController
-	webTaint                *WebTaintTracker
-	retryGuard              *DispatchedNoRetryGuard
-	observeTokens           *ObserveTokenStore
-	windowLock              LockedWindowScope
-	selfPIDs                []int
-	recentClicks            []lastClickRecord
-	actionVisualSeq         uint64
-	lastActionVisual        *ipc.ActionVisualFeedback
+	mu                        sync.Mutex
+	writeOwnerID              string
+	writeOwnerRole            domain.PrincipalRole
+	writeOwnerInstGen         uint64
+	writeOwnerDisconnecting   bool
+	leaseGen                  uint64
+	challenges                map[string]*pendingChallenge
+	actions                   map[string]actionRecord
+	approvalPolicy            *ApprovalPolicyController
+	webTaint                  *WebTaintTracker
+	retryGuard                *DispatchedNoRetryGuard
+	observeTokens             *ObserveTokenStore
+	windowLock                LockedWindowScope
+	selfPIDs                  []int
+	allowWaylandDesktopPseudo bool
+	recentClicks              []lastClickRecord
+	actionVisualSeq           uint64
+	lastActionVisual          *ipc.ActionVisualFeedback
 }
 
 // Config configures the sole trusted SafetyBroker instance.
@@ -516,6 +517,22 @@ func (b *SafetyBroker) isSelfPID(pid int) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return slices.Contains(b.selfPIDs, pid)
+}
+
+// SetAllowWaylandDesktopPseudoWindow controls whether SafetyBroker accepts the synthetic
+// "wayland-desktop" pseudo-window reported by Linux Wayland XDG Portal backends.
+// Defaults to false (fail-closed) on macOS, Windows, and X11.
+func (b *SafetyBroker) SetAllowWaylandDesktopPseudoWindow(allow bool) {
+	b.mu.Lock()
+	b.allowWaylandDesktopPseudo = allow
+	b.mu.Unlock()
+}
+
+func (b *SafetyBroker) waylandDesktopPseudoAllowed() bool {
+	b.mu.Lock()
+	allowed := b.allowWaylandDesktopPseudo
+	b.mu.Unlock()
+	return allowed
 }
 
 // WindowLock returns a snapshot copy of SafetyBroker's authoritative single-window lock.
@@ -2345,6 +2362,7 @@ func (b *SafetyBroker) verifyTargetWithOpts(
 		}
 		return obs, nil
 	}
+	isWaylandDesktop := false
 	if obs.ActiveWindow.WindowID == "" || obs.ActiveWindow.PID <= 0 || obs.ActiveWindow.ProcessStartUnixNano <= 0 {
 		if isDesktopPseudoWindow(obs.ActiveWindow) {
 			// Explicit minimal-privilege rule for macOS Stage Manager / empty-desktop pseudo-target:
@@ -2412,13 +2430,35 @@ func (b *SafetyBroker) verifyTargetWithOpts(
 			}
 			return obs, nil
 		}
-		return domain.ObservationSnapshot{}, fmt.Errorf("%w: incomplete active window identity", ErrTargetVerification)
+		if b.waylandDesktopPseudoAllowed() && isWaylandDesktopIdentity(obs.ActiveWindow) {
+			// Linux Wayland compositors do not expose active window PID/HWND metadata over standard
+			// protocols, so observe reports a synthetic "wayland-desktop" pseudo-window with PID 0.
+			// Keep secure-input, sensitive-app, integrity, bounds, occluding modal, and windowLock
+			// fail-closed with explicit error messages.
+			if obs.ActiveWindow.IsSecureInput || obs.ActiveWindow.SensitiveApp || obs.ActiveWindow.Integrity != domain.IntegrityMedium {
+				return domain.ObservationSnapshot{}, fmt.Errorf("%w: sensitive or locked Wayland desktop state cannot be driven", ErrTargetVerification)
+			}
+			if !obs.ActiveWindow.Bounds.Valid() {
+				return domain.ObservationSnapshot{}, fmt.Errorf("%w: Wayland desktop target has invalid bounds", ErrTargetVerification)
+			}
+			if obs.TopModalWindow != nil {
+				return domain.ObservationSnapshot{}, fmt.Errorf("%w: desktop target blocked by security or modal state", ErrTargetVerification)
+			}
+			if b.WindowLock().Enabled {
+				return domain.ObservationSnapshot{}, fmt.Errorf("%w: active window drifted outside locked scope", ErrWindowLockFocusDrifted)
+			}
+			isWaylandDesktop = true
+		} else {
+			return domain.ObservationSnapshot{}, fmt.Errorf("%w: incomplete active window identity", ErrTargetVerification)
+		}
 	}
 	if obs.ActiveWindow.Integrity == domain.IntegrityUnknown || obs.ActiveWindow.Integrity >= domain.IntegrityHigh {
 		return domain.ObservationSnapshot{}, fmt.Errorf("%w: unknown or elevated UIPI window cannot be driven", ErrTargetVerification)
 	}
-	if err := isWindowLockTargetAllowed(b.WindowLock(), proposal.Action, obs); err != nil {
-		return domain.ObservationSnapshot{}, err
+	if !isWaylandDesktop {
+		if err := isWindowLockTargetAllowed(b.WindowLock(), proposal.Action, obs); err != nil {
+			return domain.ObservationSnapshot{}, err
+		}
 	}
 	if proposal.Action.TargetWindowID != "" && obs.ActiveWindow.WindowID != proposal.Action.TargetWindowID {
 		return domain.ObservationSnapshot{}, fmt.Errorf("%w: active window does not match requested target window", ErrTargetVerification)
@@ -2468,7 +2508,11 @@ func (b *SafetyBroker) verifyTargetWithOpts(
 		return domain.ObservationSnapshot{}, fmt.Errorf("%w: coordinate-less scroll requires valid active window bounds", ErrTargetVerification)
 	}
 	if expected != nil {
-		if !expected.Window.SameInstance(obs.ActiveWindow) {
+		if isWaylandDesktop {
+			if !b.waylandDesktopPseudoAllowed() || !isWaylandDesktopPseudoWindow(expected.Window) {
+				return domain.ObservationSnapshot{}, fmt.Errorf("%w: target window instance changed before dispatch", ErrTargetVerification)
+			}
+		} else if !expected.Window.SameInstance(obs.ActiveWindow) {
 			return domain.ObservationSnapshot{}, fmt.Errorf("%w: target window instance changed before dispatch", ErrTargetVerification)
 		}
 		if obs.DisplayRevision != expected.DisplayRevision {
@@ -3254,6 +3298,19 @@ func isDesktopPseudoWindow(win domain.WindowIdentity) bool {
 		win.PID == 0 &&
 		win.ProcessStartUnixNano == 0 &&
 		win.Integrity == domain.IntegrityMedium
+}
+
+func isWaylandDesktopIdentity(win domain.WindowIdentity) bool {
+	return win.WindowID == "wayland-desktop" &&
+		win.AppID == "wayland-compositor" &&
+		win.PID == 0 &&
+		win.ProcessStartUnixNano == 0
+}
+
+func isWaylandDesktopPseudoWindow(win domain.WindowIdentity) bool {
+	return isWaylandDesktopIdentity(win) &&
+		win.Integrity == domain.IntegrityMedium &&
+		win.Bounds.Valid()
 }
 
 func isDesktopAllowedAction(act domain.Action) bool {

@@ -362,17 +362,23 @@ func (p *Provider) runTurn(turnCtx, parentCtx context.Context, sid string, turnS
 			config.VendorFallbackSecretKeyForURL(baseURL),
 		)
 		if err != nil {
-			if !p.isTurnSuperseded(turnSeq, in.Epoch) {
-				p.emitIfEpochValid(in.Epoch, realtime.Event{
-					Kind:       realtime.EventError,
-					SessionID:  sid,
-					Epoch:      in.Epoch,
-					TurnID:     in.TurnID,
-					ObservedAt: time.Now(),
-					Err:        err,
-				})
+			if (config.IsSecretMissing(err) || errors.Is(err, config.ErrSecretStoreUnsupported)) &&
+				config.IsKeylessLocalEndpoint(baseURL, p.policy.AllowLANPlaintextHTTP()) {
+				apiKey = nil
+				err = nil
+			} else {
+				if !p.isTurnSuperseded(turnSeq, in.Epoch) {
+					p.emitIfEpochValid(in.Epoch, realtime.Event{
+						Kind:       realtime.EventError,
+						SessionID:  sid,
+						Epoch:      in.Epoch,
+						TurnID:     in.TurnID,
+						ObservedAt: time.Now(),
+						Err:        err,
+					})
+				}
+				return
 			}
-			return
 		}
 	}
 	defer config.ZeroBytes(apiKey)
@@ -600,7 +606,7 @@ func (p *Provider) runTurn(turnCtx, parentCtx context.Context, sid string, turnS
 	}
 	if inTok > 0 || outTok > 0 {
 		estUSD := float64(inTok)*0.000003 + float64(outTok)*0.000012
-		if config.IsLoopbackEndpoint(baseURL) {
+		if config.IsKeylessLocalEndpoint(baseURL, p.policy.AllowLANPlaintextHTTP()) {
 			estUSD = 0
 		}
 		p.emitIfEpochValid(in.Epoch, realtime.Event{

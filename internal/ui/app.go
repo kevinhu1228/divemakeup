@@ -1640,6 +1640,11 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 	app.lastLang.Store(sharedLang.Peek())
 	app.Core.SetEffectiveLanguage(sharedLang.Peek())
 	app.Settings = NewSettingsState(sharedLang, initCfg, keyConfigured, nil)
+	if !opts.SmokeExit {
+		if instrPath := config.DefaultInstructionsPath(opts.ConfigPath); instrPath != "" {
+			app.Settings.SetUserInstructionsPath(instrPath)
+		}
+	}
 	if siblingLauncher := resolveSiblingLauncherExe(); siblingLauncher != "" {
 		app.Settings.MCPLauncherPath = siblingLauncher
 		if app.Settings.MCPLauncherPathSig != nil {
@@ -1653,7 +1658,7 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 	app.Onboarding.SyncLocalEndpointsFromConfig(initCfg.LocalLLM)
 	app.Onboarding.syncHelpModeFromConfig(initCfg.Execution)
 	providerReadyInit := initCfg.Provider.Active != config.ProviderMock &&
-		(keyConfigured || (initCfg.Provider.Active == config.ProviderCustom && config.IsLoopbackEndpoint(initCfg.Provider.CustomBaseURL)))
+		(keyConfigured || (initCfg.Provider.Active == config.ProviderCustom && config.IsKeylessLocalEndpoint(initCfg.Provider.CustomBaseURL, initCfg.Privacy.AllowLANPlaintextHTTP)))
 	app.Onboarding.ProviderReady.Set(providerReadyInit)
 	app.Onboarding.TextOnlyMode.Set(!initCfg.Audio.MicEnabled)
 	app.Onboarding.ShortcutLabel.Set(formatShortcutDisplayLabel(initCfg.UI.EffectiveTogglePTTHotkey()))
@@ -1877,7 +1882,7 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 		cfg := app.Core.Config()
 		ready := false
 		if cfg.Provider.Active != config.ProviderMock {
-			if cfg.Provider.Active == config.ProviderCustom && config.IsLoopbackEndpoint(cfg.Provider.CustomBaseURL) {
+			if cfg.Provider.Active == config.ProviderCustom && config.IsKeylessLocalEndpoint(cfg.Provider.CustomBaseURL, cfg.Privacy.AllowLANPlaintextHTTP) {
 				ready = true
 			} else if cfg.Provider.ActiveSecretKey() != "" {
 				if has, err := app.Core.HasPrimaryAPIKey(cfg.Provider); err == nil && has {
@@ -1916,6 +1921,9 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 	}
 	app.Settings.OnTestRoleEndpointCtx = func(ctx context.Context, slot config.SecretKey, protocol config.CustomProtocol, baseURL string, draftSlot config.SecretKey, draftKey []byte, excludeDedicated bool) (time.Duration, error) {
 		return app.Core.TestRoleEndpointConnection(ctx, slot, protocol, baseURL, draftSlot, draftKey, excludeDedicated)
+	}
+	app.Settings.OnTestRoleEndpointWithPolicyCtx = func(ctx context.Context, slot config.SecretKey, protocol config.CustomProtocol, baseURL string, draftSlot config.SecretKey, draftKey []byte, excludeDedicated bool, allowLAN bool) (time.Duration, error) {
+		return app.Core.TestRoleEndpointConnectionWithPolicy(ctx, slot, protocol, baseURL, draftSlot, draftKey, excludeDedicated, allowLAN)
 	}
 	app.Settings.OnTestPlannerConnection = func(cfg config.Config, draftKey []byte) (time.Duration, error) {
 		return app.Core.TestPlannerConnection(context.Background(), cfg, draftKey)
@@ -10700,7 +10708,7 @@ func summarizeActiveProvider(cfg config.Config) string {
 	case config.ProviderDoubao:
 		return "Doubao · " + cfg.Provider.ActiveModel()
 	case config.ProviderCustom:
-		if config.IsLoopbackEndpoint(cfg.Provider.CustomBaseURL) {
+		if config.IsKeylessLocalEndpoint(cfg.Provider.CustomBaseURL, cfg.Privacy.AllowLANPlaintextHTTP) {
 			return "Local · " + cfg.Provider.ActiveModel()
 		}
 		return "Custom · " + cfg.Provider.ActiveModel()
@@ -10713,7 +10721,7 @@ func isProviderReadyForConfig(cfg config.Config, hasActiveKey bool) bool {
 	if cfg.Provider.Active == config.ProviderMock {
 		return false
 	}
-	if cfg.Provider.Active == config.ProviderCustom && config.IsLoopbackEndpoint(cfg.Provider.CustomBaseURL) {
+	if cfg.Provider.Active == config.ProviderCustom && config.IsKeylessLocalEndpoint(cfg.Provider.CustomBaseURL, cfg.Privacy.AllowLANPlaintextHTTP) {
 		return true
 	}
 	return hasActiveKey
@@ -12289,6 +12297,7 @@ func (a *DesktopApp) Run() error {
 			clearOverlaySubscriptions()
 			for id, w := range overlayWins {
 				if w != nil {
+					clearWindowProtectionCache(w)
 					w.Destroy()
 				}
 				delete(overlayWins, id)

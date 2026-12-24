@@ -139,9 +139,10 @@ func TestV0711RunClassicPostVerifierEx(t *testing.T) {
 		}
 	}
 
-	// 4. Scroll, Drag, Move, Irreversible, L3 click NEVER resample or return SoftUnchanged.
+	// 4. Drag, Move, Irreversible, L3 click NEVER resample or return SoftUnchanged.
+	// (Non-L3 ActionScroll on ScrollNoDirectionalShift/ScrollInconclusiveLowContrast now performs one
+	// bounded resample and softens to OK=true, SoftUnchanged=true; tested in post_verify_test.go.)
 	for _, act := range []domain.Action{
-		{Kind: domain.ActionScroll, DeltaY: -120},
 		{Kind: domain.ActionDrag, TargetPoint: domain.Point{X: 1, Y: 1}, EndPoint: domain.Point{X: 20, Y: 20}},
 		{Kind: domain.ActionMove, TargetPoint: domain.Point{X: 10, Y: 10}},
 		{Kind: domain.ActionClick, TargetPoint: domain.Point{X: 120, Y: 110}, Irreversible: true},

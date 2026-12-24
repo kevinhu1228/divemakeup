@@ -31,13 +31,14 @@ type OpenAIDecisionOptions struct {
 // OpenAIDecisionEngine calls OpenAI-style /v1/decisions (or OpenRouter TypeSafe Jev chat/decisions)
 // with bounded questions and fail-closed JSON validation.
 type OpenAIDecisionEngine struct {
-	name        string
-	endpoint    string
-	model       string
-	secretFn    SecretFunc
-	client      *http.Client
-	supportsImg bool
-	useChatAPI  bool
+	name              string
+	endpoint          string
+	allowLANPlaintext bool
+	model             string
+	secretFn          SecretFunc
+	client            *http.Client
+	supportsImg       bool
+	useChatAPI        bool
 }
 
 // NewOpenAIDecisionEngine constructs a hardened L1 engine for OpenAI /v1/decisions or TypeSafe Jev.
@@ -71,13 +72,14 @@ func NewOpenAIDecisionEngine(opts OpenAIDecisionOptions) (*OpenAIDecisionEngine,
 		timeout = 4 * time.Second
 	}
 	return &OpenAIDecisionEngine{
-		name:        name,
-		endpoint:    endpoint,
-		model:       model,
-		secretFn:    opts.SecretFunc,
-		client:      newHardenedHTTPClient(timeout, opts.HTTPClient),
-		supportsImg: opts.SupportsImg,
-		useChatAPI:  useChat,
+		name:              name,
+		endpoint:          endpoint,
+		allowLANPlaintext: opts.AllowLANPlaintextHTTP,
+		model:             model,
+		secretFn:          opts.SecretFunc,
+		client:            newHardenedHTTPClient(timeout, opts.HTTPClient),
+		supportsImg:       opts.SupportsImg,
+		useChatAPI:        useChat,
 	}, nil
 }
 
@@ -115,11 +117,11 @@ func (e *OpenAIDecisionEngine) Decide(ctx context.Context, obs *domain.Observati
 	if e.secretFn != nil {
 		var err error
 		key, err = e.secretFn()
-		if err != nil && !isLoopbackURL(e.endpoint) {
+		if err != nil && !((config.IsSecretMissing(err) || errors.Is(err, config.ErrSecretStoreUnsupported)) && config.IsKeylessLocalEndpoint(e.endpoint, e.allowLANPlaintext)) {
 			return nil, fmt.Errorf("%s: missing API key", e.name)
 		}
 		defer zeroBytes(key)
-	} else if !isLoopbackURL(e.endpoint) {
+	} else if !config.IsKeylessLocalEndpoint(e.endpoint, e.allowLANPlaintext) {
 		return nil, fmt.Errorf("%s: API key required for remote endpoint", e.name)
 	}
 

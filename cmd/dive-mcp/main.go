@@ -15,6 +15,7 @@ import (
 	"github.com/web-casa/divemakeup/internal/domain"
 	"github.com/web-casa/divemakeup/internal/ipc"
 	"github.com/web-casa/divemakeup/internal/mcpserver"
+	"github.com/web-casa/divemakeup/internal/platform"
 )
 
 // dive-mcp is the zero-MyGo, zero-broker, zero-store stdio MCP adapter built on the official
@@ -22,12 +23,13 @@ import (
 // SafetyBroker over strongly authenticated local AF_UNIX IPC.
 // STRICT RULE: os.Stdout is reserved exclusively for MCP JSON-RPC frames; all logs go to os.Stderr.
 func main() {
+	platform.IgnoreSIGPIPE()
 	ticketFile := flag.String("ticket-file", "", "One-shot 0600 IPC ticket file provisioned by dive-broker")
 	ticketPointer := flag.String("ticket-pointer", "", "One-shot pointer file written by dive-launcher with the broker-assigned ticket path (keeps os.Stdin pure for MCP JSON-RPC)")
 	heartbeat := flag.Duration("heartbeat", 5*time.Second, "Authenticated broker status heartbeat interval")
 	flag.Parse()
 
-	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	logger := slog.New(slog.NewTextHandler(platform.NewSafeStderrWriter(os.Stderr), nil))
 
 	// Emit a minimal JSON-RPC capability probe banner only when explicitly requested via env.
 	if os.Getenv("DIVEMAKEUP_MCP_SELFCHECK") == "1" {

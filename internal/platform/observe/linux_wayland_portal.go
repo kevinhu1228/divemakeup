@@ -105,6 +105,17 @@ func newLinuxWaylandBackendWithOptions(opts linuxWaylandOptions) *linuxWaylandBa
 
 func (b *linuxWaylandBackend) Name() string { return "linux-wayland-portal-pipewire" }
 
+// NeedsPrepare reports whether the interactive XDG Portal ScreenCast session must be negotiated
+// before Displays() can return the active portal streams.
+func (b *linuxWaylandBackend) NeedsPrepare() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return false
+	}
+	return !(b.prepared && len(b.streams) > 0) || b.sessionErrLocked() != nil
+}
+
 func (b *linuxWaylandBackend) Displays(ctx context.Context) ([]domain.DisplayInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("portal screencast: %w", err)
@@ -394,9 +405,7 @@ func (b *linuxWaylandBackend) CaptureDisplays(
 	}
 	b.mu.Unlock()
 	if !ready {
-		if err := b.PrepareCapture(ctx); err != nil {
-			return nil, err
-		}
+		return nil, errPortalNotPrepared
 	}
 
 	b.mu.Lock()
@@ -563,6 +572,10 @@ func (b *linuxWaylandBackend) negotiatePortalSession(ctx context.Context, conn *
 		b.closeRemoteSession(conn, portalOwner, sessionHandle)
 		return "", nil, fmt.Errorf("portal screencast: SelectSources: %w", err)
 	}
+	if resp == 2 && restoreToken != "" {
+		b.closeRemoteSession(conn, portalOwner, sessionHandle)
+		return "", nil, errPortalStaleToken
+	}
 	if resp != 0 {
 		b.closeRemoteSession(conn, portalOwner, sessionHandle)
 		return "", nil, fmt.Errorf("portal screencast: SelectSources failed (response=%d)", resp)
@@ -588,13 +601,6 @@ func (b *linuxWaylandBackend) negotiatePortalSession(ctx context.Context, conn *
 		return "", nil, fmt.Errorf("portal screencast: Start failed (response=%d)", resp)
 	}
 
-	// Delegate restore_token persistence outside the read-only observe package (NEVER log token value).
-	if newToken, ok := variantString(results["restore_token"]); ok && strings.TrimSpace(newToken) != "" {
-		if b.opts.tokenStore != nil && b.opts.tokenStore.Save != nil {
-			_ = b.opts.tokenStore.Save(strings.TrimSpace(newToken))
-		}
-	}
-
 	streams, err := parsePortalStreams(results["streams"])
 	if err != nil || len(streams) == 0 {
 		b.closeRemoteSession(conn, portalOwner, sessionHandle)
@@ -602,6 +608,13 @@ func (b *linuxWaylandBackend) negotiatePortalSession(ctx context.Context, conn *
 			return "", nil, err
 		}
 		return "", nil, errors.New("portal screencast: Start returned zero streams")
+	}
+
+	// Delegate restore_token persistence outside the read-only observe package (NEVER log token value).
+	if newToken, ok := variantString(results["restore_token"]); ok && strings.TrimSpace(newToken) != "" {
+		if b.opts.tokenStore != nil && b.opts.tokenStore.Save != nil {
+			_ = b.opts.tokenStore.Save(strings.TrimSpace(newToken))
+		}
 	}
 	return sessionHandle, streams, nil
 }

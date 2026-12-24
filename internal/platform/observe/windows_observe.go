@@ -274,12 +274,62 @@ func ensurePerMonitorDPIAwareness() {
 }
 
 type windowsBackend struct {
-	dxgi *dxgiCapturer
+	dxgi                 *dxgiCapturer
+	mu                   sync.Mutex
+	dxgiBlackFallback    map[string]bool
+	dxgiBlackConsecutive map[string]int
 }
 
 func newPlatformBackend() platformBackend {
 	ensurePerMonitorDPIAwareness()
-	return &windowsBackend{dxgi: newDXGICapturer()}
+	return &windowsBackend{
+		dxgi:                 newDXGICapturer(),
+		dxgiBlackFallback:    make(map[string]bool),
+		dxgiBlackConsecutive: make(map[string]int),
+	}
+}
+
+func (b *windowsBackend) isDXGIBlackLatched(displayID string) bool {
+	key := strings.ToLower(displayID)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.dxgiBlackFallback[key]
+}
+
+func (b *windowsBackend) recordDXGIBlackGDIFallback(displayID string) bool {
+	key := strings.ToLower(displayID)
+	b.mu.Lock()
+	if b.dxgiBlackFallback == nil {
+		b.dxgiBlackFallback = make(map[string]bool)
+	}
+	if b.dxgiBlackConsecutive == nil {
+		b.dxgiBlackConsecutive = make(map[string]int)
+	}
+	_, latched := recordDXGIBlackHit(b.dxgiBlackConsecutive, b.dxgiBlackFallback, key)
+	b.mu.Unlock()
+	return latched
+}
+
+func (b *windowsBackend) resetDXGIBlackStreak(displayID string) {
+	key := strings.ToLower(displayID)
+	b.mu.Lock()
+	delete(b.dxgiBlackConsecutive, key)
+	b.mu.Unlock()
+}
+
+func (b *windowsBackend) pruneDXGIBlackFallback(activeSet map[string]struct{}) {
+	b.mu.Lock()
+	for k := range b.dxgiBlackFallback {
+		if _, ok := activeSet[k]; !ok {
+			delete(b.dxgiBlackFallback, k)
+		}
+	}
+	for k := range b.dxgiBlackConsecutive {
+		if _, ok := activeSet[k]; !ok {
+			delete(b.dxgiBlackConsecutive, k)
+		}
+	}
+	b.mu.Unlock()
 }
 
 func newPlatformBackendWithOptions(_ Options) platformBackend {
@@ -500,7 +550,9 @@ func (b *windowsBackend) CaptureDisplays(
 		activeSet[strings.ToLower(d.ID)] = struct{}{}
 	}
 	b.dxgi.PruneUnused(activeSet)
+	b.pruneDXGIBlackFallback(activeSet)
 
+	captureMode := normalizeWindowsCaptureBackend(os.Getenv("DIVE_WIN_CAPTURE_BACKEND"))
 	unprotectedOwnRectsGlobal, sensRectsGlobal := collectVisibleWindowsWindows(excludePIDs, excludeWindowIDs, isSensitive)
 
 	out := make([]privacy.RawDisplayFrame, 0, len(displays))
@@ -513,52 +565,66 @@ func (b *windowsBackend) CaptureDisplays(
 			return nil, privacy.NewSensitiveBlockError(privacy.CategorySystemAuthAndLock, "system_auth_or_lock_matched")
 		}
 
-		img, dxgiErr := b.dxgi.captureDisplay(ctx, disp.ID)
-		if dxgiErr == nil && img != nil {
-			if secure, _ := isSecureInputDesktop(); secure {
-				return nil, privacy.NewSensitiveBlockError(privacy.CategorySystemAuthAndLock, "system_auth_or_lock_matched")
+		forceGDI := shouldForceGDICapture(captureMode, b.isDXGIBlackLatched(disp.ID))
+		var (
+			chosenImg *image.RGBA
+			dxgiErr   error
+		)
+		if !forceGDI {
+			img, err := b.dxgi.captureDisplay(ctx, disp.ID)
+			dxgiErr = err
+			if dxgiErr == nil && img != nil {
+				chosenImg = img
+				if shouldTryGDIAfterDXGI(captureMode, img) {
+					if gdiImg, gdiErr := captureDisplayGDI(disp); shouldAcceptGDIFallback(gdiImg, gdiErr) {
+						chosenImg = gdiImg
+						if b.recordDXGIBlackGDIFallback(disp.ID) {
+							b.dxgi.releaseDisplay(disp.ID)
+						}
+					}
+				} else if captureMode == winCaptureBackendAuto {
+					b.resetDXGIBlackStreak(disp.ID)
+				}
 			}
-			ib := img.Bounds()
-			exclState := windowsCaptureExclusionState(len(unprotectedOwnRectsGlobal))
-			var ownMaskRects []image.Rectangle
-			if len(unprotectedOwnRectsGlobal) > 0 {
-				// Only mask own windows that failed WDA_EXCLUDEFROMCAPTURE so an already-protected
-				// full-screen transparent Overlay is never needlessly blacked out.
-				ownMaskRects = projectPhysicalRectsToImage(unprotectedOwnRectsGlobal, disp, ib.Dx(), ib.Dy())
-			}
-			out = append(out, privacy.RawDisplayFrame{
-				Display:                disp,
-				Image:                  img,
-				SensitiveRegions:       projectPhysicalRectsToImage(sensRectsGlobal, disp, ib.Dx(), ib.Dy()),
-				OwnWindowRegions:       ownMaskRects,
-				WindowBoundsInPhysical: true,
-				Exclusion:              exclState,
-			})
-			continue
 		}
 
-		// Graceful fallback to GDI BitBlt (on Win10 2004+/Win11 DWM also honors WDA_EXCLUDEFROMCAPTURE
-		// for BitBlt; only mask unprotected own windows so an excluded full-screen Overlay never blacks out the desktop).
-		gdiImg, gdiErr := captureDisplayGDI(disp)
-		if gdiErr != nil {
-			return nil, fmt.Errorf("windows: capture %s failed (dxgi=%v, gdi=%v)", disp.ID, dxgiErr, gdiErr)
+		if chosenImg == nil {
+			if !forceGDI && !shouldFallbackToGDIOnDXGIError(captureMode) {
+				if dxgiErr == nil {
+					dxgiErr = errors.New("dxgi: returned nil frame")
+				}
+				return nil, fmt.Errorf("windows: capture %s failed (mode=%s, dxgi=%v)", disp.ID, captureMode, dxgiErr)
+			}
+			// Graceful fallback to GDI BitBlt (on Win10 2004+/Win11 DWM also honors WDA_EXCLUDEFROMCAPTURE
+			// for BitBlt; only mask unprotected own windows so an excluded full-screen Overlay never blacks out the desktop).
+			gdiImg, gdiErr := captureDisplayGDI(disp)
+			if gdiErr != nil {
+				if forceGDI {
+					return nil, fmt.Errorf("windows: capture %s failed (mode=%s, gdi=%v)", disp.ID, captureMode, gdiErr)
+				}
+				return nil, fmt.Errorf("windows: capture %s failed (dxgi=%v, gdi=%v)", disp.ID, dxgiErr, gdiErr)
+			}
+			chosenImg = gdiImg
 		}
+
 		if secure, _ := isSecureInputDesktop(); secure {
 			return nil, privacy.NewSensitiveBlockError(privacy.CategorySystemAuthAndLock, "system_auth_or_lock_matched")
 		}
-		ib := gdiImg.Bounds()
-		gdiExcl := windowsCaptureExclusionState(len(unprotectedOwnRectsGlobal))
-		var gdiOwnMaskRects []image.Rectangle
+		ib := chosenImg.Bounds()
+		exclState := windowsCaptureExclusionState(len(unprotectedOwnRectsGlobal))
+		var ownMaskRects []image.Rectangle
 		if len(unprotectedOwnRectsGlobal) > 0 {
-			gdiOwnMaskRects = projectPhysicalRectsToImage(unprotectedOwnRectsGlobal, disp, ib.Dx(), ib.Dy())
+			// Only mask own windows that failed WDA_EXCLUDEFROMCAPTURE so an already-protected
+			// full-screen transparent Overlay is never needlessly blacked out.
+			ownMaskRects = projectPhysicalRectsToImage(unprotectedOwnRectsGlobal, disp, ib.Dx(), ib.Dy())
 		}
 		out = append(out, privacy.RawDisplayFrame{
 			Display:                disp,
-			Image:                  gdiImg,
+			Image:                  chosenImg,
 			SensitiveRegions:       projectPhysicalRectsToImage(sensRectsGlobal, disp, ib.Dx(), ib.Dy()),
-			OwnWindowRegions:       gdiOwnMaskRects,
+			OwnWindowRegions:       ownMaskRects,
 			WindowBoundsInPhysical: true,
-			Exclusion:              gdiExcl,
+			Exclusion:              exclState,
 		})
 	}
 	return out, nil

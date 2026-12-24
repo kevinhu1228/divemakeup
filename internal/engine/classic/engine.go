@@ -25,6 +25,8 @@ import (
 
 const (
 	defaultMaxSteps               = 12
+	maxProgressStepBonus          = 6
+	progressExtensionIncrement    = 2
 	defaultMaxConsecutiveRefusals = 3
 	maxAllowedRefusalLimit        = 5
 	defaultUnchangedScreenLimit   = 2
@@ -577,6 +579,69 @@ func (e *Engine) runInternal(
 			}
 		}
 	}
+	var lastProgressDigest screenPerceptualDigest
+	var hasLastProgressDigest bool
+	var hasLastProgressBaseline bool
+	var lastProgressWindowID string
+	var lastProgressWindowTitle string
+	var lastProgressTargetRev uint64
+	updateProgressBaseline := func(snap domain.ObservationSnapshot) {
+		hasLastProgressBaseline = true
+		lastProgressWindowID = snap.ActiveWindow.WindowID
+		lastProgressWindowTitle = snap.ActiveWindow.Title
+		lastProgressTargetRev = snap.TargetRevision
+		if len(snap.EncodedJPEG) > 0 {
+			lastProgressDigest = computeInteriorPerceptualDigest(snap.EncodedJPEG)
+			hasLastProgressDigest = true
+		} else {
+			hasLastProgressDigest = false
+		}
+	}
+	hasObservedChangeFromBaseline := func(snap domain.ObservationSnapshot) bool {
+		if !hasLastProgressBaseline {
+			return false
+		}
+		if snap.ActiveWindow.WindowID != lastProgressWindowID ||
+			snap.ActiveWindow.Title != lastProgressWindowTitle ||
+			snap.TargetRevision != lastProgressTargetRev {
+			return true
+		}
+		if len(snap.EncodedJPEG) > 0 && hasLastProgressDigest {
+			return !computeInteriorPerceptualDigest(snap.EncodedJPEG).unchangedFrom(lastProgressDigest)
+		}
+		return false
+	}
+	hasObservedChangeBetween := func(a, b domain.ObservationSnapshot) bool {
+		if b.ActiveWindow.WindowID != a.ActiveWindow.WindowID ||
+			b.ActiveWindow.Title != a.ActiveWindow.Title ||
+			b.ActiveWindow.Bounds != a.ActiveWindow.Bounds ||
+			b.TargetRevision != a.TargetRevision ||
+			b.DisplayRevision != a.DisplayRevision {
+			return true
+		}
+		if len(a.EncodedJPEG) > 0 && len(b.EncodedJPEG) > 0 {
+			return !computeInteriorPerceptualDigest(b.EncodedJPEG).unchangedFrom(computeInteriorPerceptualDigest(a.EncodedJPEG))
+		}
+		return false
+	}
+	baseStepCeiling := stepCeiling
+	maxExtendedCeiling := baseStepCeiling + maxProgressStepBonus
+	progressExtensions := 0
+	lastActionUnconfirmedHighRisk := false
+	lastStepWasVerifiedProgress := false
+	recentActionKeys := make([]string, 0, 8)
+	oscillating := false
+	recordActionForOscillation := func(key string) {
+		if strings.TrimSpace(key) == "" {
+			return
+		}
+		if len(recentActionKeys) >= 8 {
+			copy(recentActionKeys, recentActionKeys[1:])
+			recentActionKeys = recentActionKeys[:7]
+		}
+		recentActionKeys = append(recentActionKeys, key)
+		oscillating = isActionOscillating(recentActionKeys)
+	}
 
 	type verifiedScreenBaseline struct {
 		digest      screenPerceptualDigest
@@ -1077,6 +1142,7 @@ func (e *Engine) runInternal(
 			}
 			actionID := fmt.Sprintf("%s-s%03d", taskID, seq)
 			res.StepsRun++
+			lastStepWasVerifiedProgress = false
 			if zErr != nil {
 				res.Transcript = append(res.Transcript, StepTranscript{
 					Seq:        seq,
@@ -1451,6 +1517,10 @@ func (e *Engine) runInternal(
 				nextSeq = seq
 				prevSubActionKind = act.Kind
 				lastBatchActionKey = actionBucketKey(act)
+				recordActionForOscillation(lastBatchActionKey)
+				lastActionUnconfirmedHighRisk = (act.Irreversible || act.BaseRisk >= domain.RiskL3HighRisk) && propRes.ProgressUnconfirmed
+				lastStepWasVerifiedProgress = !lastActionUnconfirmedHighRisk && hasObservedChangeFromBaseline(before)
+				updateProgressBaseline(before)
 				if act.Kind == domain.ActionScroll {
 					lastScrollOrHighMotionAt = time.Now()
 				}
@@ -1570,11 +1640,51 @@ func (e *Engine) runInternal(
 					sameActionUnchanged = 1
 					lastUnchangedActionKey = bucket
 					softUnchangedAntiRepeatActive = true
-					advisoryHint = fmt.Sprintf("Previous click at (%.0f, %.0f) produced no visible UI change after 340ms; do NOT click the exact same coordinates again — select an interactive button/link, scroll, or finish if the goal is already satisfied.", act.TargetPoint.X, act.TargetPoint.Y)
+					lastStepWasVerifiedProgress = false
+					lastActionUnconfirmedHighRisk = false
+					recordActionForOscillation(bucket)
+					advisoryHint = fmt.Sprintf("Previous click at (%.0f, %.0f) produced no visible UI change after 480ms; do NOT click the exact same coordinates again — select an interactive button/link, scroll, or finish if the goal is already satisfied.", act.TargetPoint.X, act.TargetPoint.Y)
 					stepBefore = after
 					prevSubActionKind = act.Kind
 					lastBatchActionKey = bucket
 					pendingVerifiedBefore = nil
+					break batchLoop
+				}
+				if ok && pvRes.SoftUnchanged && !act.Irreversible && act.BaseRisk < domain.RiskL3HighRisk {
+					if fErr := finalizeWithLabel(domain.OutcomeSubmitted, outcomeSubmittedNoVisualDelta, false, textInterruptNote); fErr != nil {
+						res.Status = RunPausedUnknown
+						res.Detail = fmt.Sprintf("finalize soft-unchanged step failed: %v", fErr)
+						res.Checkpoint = buildCheckpoint(true, false)
+						return res, fErr
+					}
+					commitOpenedBrowser(act, explicitOrTaskBrowser)
+					seq++
+					nextSeq = seq
+					bucket := actionBucketKey(act)
+					consecutiveUnchanged++
+					if lastUnchangedActionKey == bucket {
+						sameActionUnchanged++
+					} else {
+						sameActionUnchanged = 1
+						lastUnchangedActionKey = bucket
+					}
+					softUnchangedAntiRepeatActive = true
+					lastStepWasVerifiedProgress = false
+					lastActionUnconfirmedHighRisk = false
+					recordActionForOscillation(bucket)
+					stepBefore = after
+					prevSubActionKind = act.Kind
+					lastBatchActionKey = bucket
+					pendingVerifiedBefore = nil
+					if consecutiveUnchanged >= e.cfg.UnchangedScreenLimit {
+						res.Status = RunPausedUnchangedScreen
+						res.Detail = fmt.Sprintf("screen unchanged across %d consecutive soft-unchanged steps (%s)", consecutiveUnchanged, detail)
+						res.Checkpoint = buildCheckpoint(false, true)
+						return res, nil
+					}
+					advisoryHint = fmt.Sprintf("Previous %s produced no confirmed directional change (%s); choose a different target, verify scroll area/boundary, or finish if the goal is already satisfied.", act.Kind, detail)
+					// Always exit the current micro-batch when an action produced no confirmed change
+					// so subsequent actions (e.g. a click assuming a scroll shifted the page) re-observe first.
 					break batchLoop
 				}
 				if fErr := finalize(domain.OutcomeSubmitted, ok, textInterruptNote); fErr != nil {
@@ -1599,9 +1709,14 @@ func (e *Engine) runInternal(
 				softUnchangedAntiRepeatActive = false
 				seq++
 				nextSeq = seq
+				changed := hasObservedChangeBetween(stepBefore, after)
 				stepBefore = after
 				prevSubActionKind = act.Kind
 				lastBatchActionKey = actionBucketKey(act)
+				recordActionForOscillation(lastBatchActionKey)
+				lastActionUnconfirmedHighRisk = (act.Irreversible || act.BaseRisk >= domain.RiskL3HighRisk) && (propRes.ProgressUnconfirmed || pvRes.SoftUnchanged)
+				lastStepWasVerifiedProgress = ok && !pvRes.SoftUnchanged && !lastActionUnconfirmedHighRisk && changed
+				updateProgressBaseline(after)
 				pendingVerifiedBefore = nil
 				if isNavigationActionKind(act.Kind) && bi < len(batchActions)-1 {
 					break batchLoop
@@ -1670,12 +1785,40 @@ func (e *Engine) runInternal(
 				return res, nil
 			}
 		}
+
+		// Extend step ceiling boundedly (+2 per extension, max +6 above baseMaxSteps) ONLY when
+		// real verified progress is occurring without stalls, oscillation, or unconfirmed high-risk steps.
+		if res.StepsRun >= stepCeiling &&
+			stepCeiling < maxExtendedCeiling &&
+			lastStepWasVerifiedProgress &&
+			consecutiveUnchanged == 0 &&
+			!lastActionUnconfirmedHighRisk &&
+			!oscillating &&
+			progressExtensions < maxProgressStepBonus {
+			add := min(progressExtensionIncrement, maxExtendedCeiling-stepCeiling)
+			if add > 0 {
+				stepCeiling += add
+				maxLoopTurns += add
+				progressExtensions += add
+			}
+		}
 	}
 
 	res.Status = RunPausedMaxSteps
-	res.Detail = fmt.Sprintf("reached max step limit (%d)", e.cfg.MaxSteps)
+	res.Detail = fmt.Sprintf("reached max step limit (%d)", stepCeiling)
 	res.Checkpoint = buildCheckpoint(false, true)
 	return res, nil
+}
+
+func isActionOscillating(keys []string) bool {
+	n := len(keys)
+	if n >= 3 && keys[n-1] == keys[n-2] && keys[n-2] == keys[n-3] {
+		return true
+	}
+	if n >= 4 && keys[n-1] == keys[n-3] && keys[n-2] == keys[n-4] && keys[n-1] != keys[n-2] {
+		return true
+	}
+	return false
 }
 
 func isZeroSideEffectOpenAppNotFound(act domain.Action, propRes domain.ActionResult, propErr error) bool {

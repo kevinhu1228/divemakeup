@@ -500,7 +500,7 @@ func (st *SettingsState) SaveSlotKeyFromDraft(sk config.SecretKey) error {
 			return config.ErrInvalidConfig
 		}
 		if curURL != "" {
-			if _, err := config.VerifyCustomHTTPEndpointWithPolicy(curURL, st.baseCfg.Privacy.AllowLANPlaintextHTTP); err != nil {
+			if _, err := config.VerifyCustomHTTPEndpointWithPolicy(curURL, st.allowLANPlaintextHTTP()); err != nil {
 				st.setFeedback(localizedSettingsError(lang, err), true)
 				return err
 			}
@@ -1483,7 +1483,7 @@ func renderMasterRail(ctx *ui.Context, state *SettingsState, lang Language, c Co
 	provID := config.ProviderID(signalStr(state.Provider))
 	primModel := primaryActiveModelSummary(state, c)
 	primKeySt := state.effectivePrimaryKeyStatus()
-	isPrimLocal := provID == config.ProviderCustom && config.IsLoopbackEndpoint(signalStr(state.CustomBaseURL))
+	isPrimLocal := provID == config.ProviderCustom && config.IsKeylessLocalEndpoint(signalStr(state.CustomBaseURL), state.allowLANPlaintextHTTP())
 	if provID != config.ProviderMock && !isPrimLocal {
 		if primKeySt.Kind == credUnavailable {
 			primModel = primModel + " · " + modelsV042Label(lang, "key_unavailable")
@@ -1880,7 +1880,7 @@ func primaryModelReady(st *SettingsState) bool {
 	if prov == config.ProviderMock {
 		return false
 	}
-	if prov == config.ProviderCustom && config.IsLoopbackEndpoint(signalStr(st.CustomBaseURL)) {
+	if prov == config.ProviderCustom && config.IsKeylessLocalEndpoint(signalStr(st.CustomBaseURL), st.allowLANPlaintextHTTP()) {
 		return true
 	}
 	return st.effectivePrimaryKeyStatus().HasKey()
@@ -2205,7 +2205,7 @@ func renderPrimaryDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 					draftSig = vs
 				}
 			}
-			isLoopback := activeProv == config.ProviderCustom && config.IsLoopbackEndpoint(signalStr(state.CustomBaseURL))
+			isLoopback := activeProv == config.ProviderCustom && config.IsKeylessLocalEndpoint(signalStr(state.CustomBaseURL), state.allowLANPlaintextHTTP())
 			renderRoleKeyBlock(ctx, state, lang, c, keyBlockOpts{
 				slot:          sk,
 				draftSig:      draftSig,
@@ -2484,9 +2484,10 @@ func renderDecisionDetailPane(ctx *ui.Context, state *SettingsState, lang Langua
 				draftSig = vs
 			}
 		}
-		isLoopback := (curBackend == config.DecisionBackendStructured && config.IsLoopbackEndpoint(signalStr(state.DecisionStructuredURL))) ||
-			(curBackend == config.DecisionBackendOpenAI && state.V030 != nil && config.IsLoopbackEndpoint(signalStr(state.V030.DecisionOpenAIURL))) ||
-			(curBackend == config.DecisionBackendJev && state.V030 != nil && config.IsLoopbackEndpoint(signalStr(state.V030.DecisionJevURL)))
+		allowLAN := state.allowLANPlaintextHTTP()
+		isLoopback := (curBackend == config.DecisionBackendStructured && config.IsKeylessLocalEndpoint(signalStr(state.DecisionStructuredURL), allowLAN)) ||
+			(curBackend == config.DecisionBackendOpenAI && state.V030 != nil && config.IsKeylessLocalEndpoint(signalStr(state.V030.DecisionOpenAIURL), allowLAN)) ||
+			(curBackend == config.DecisionBackendJev && state.V030 != nil && config.IsKeylessLocalEndpoint(signalStr(state.V030.DecisionJevURL), allowLAN))
 		renderRoleKeyBlock(ctx, state, lang, c, keyBlockOpts{
 			slot:          sk,
 			draftSig:      draftSig,
@@ -2644,7 +2645,7 @@ func renderPlannerDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 
 		renderGlacierDivider()
 
-		isLoopback := config.IsLoopbackEndpoint(signalStr(state.PlannerBaseURL))
+		isLoopback := config.IsKeylessLocalEndpoint(signalStr(state.PlannerBaseURL), state.allowLANPlaintextHTTP())
 		renderRoleKeyBlock(ctx, state, lang, c, keyBlockOpts{
 			slot:          config.SecretKeyPlannerAPIKey,
 			draftSig:      state.PlannerKeyDraft,
@@ -2771,7 +2772,7 @@ func renderGroundingDetailPane(ctx *ui.Context, state *SettingsState, lang Langu
 			testingSig:    state.GroundingTesting,
 			connTextSig:   state.GroundingConnText,
 			connErrSig:    state.GroundingConnError,
-			loopbackNoKey: config.IsLoopbackEndpoint(rawGrdURL),
+			loopbackNoKey: config.IsKeylessLocalEndpoint(rawGrdURL, state.allowLANPlaintextHTTP()),
 			onTestConn: func() {
 				runRoleEndpointProbe(ctx, state, c, "grounding", config.SecretKeyGroundingAPIKey, config.CustomProtocolOpenAI, signalStr(state.V030.GroundingBaseURL), state.GroundingTesting, state.GroundingConnText, state.GroundingConnError)
 			},
@@ -2885,7 +2886,7 @@ func renderSpeechDetailPane(ctx *ui.Context, state *SettingsState, lang Language
 					testingSig:    state.STTTesting,
 					connTextSig:   state.STTConnText,
 					connErrSig:    state.STTConnError,
-					loopbackNoKey: config.IsLoopbackEndpoint(sttURL),
+					loopbackNoKey: config.IsKeylessLocalEndpoint(sttURL, state.allowLANPlaintextHTTP()),
 					onTestConn: func() {
 						runRoleEndpointProbe(ctx, state, c, "stt", config.SecretKeySTTAPIKey, config.CustomProtocolOpenAI, signalStr(state.V030.STTBaseURL), state.STTTesting, state.STTConnText, state.STTConnError)
 					},
@@ -2993,7 +2994,7 @@ func renderSpeechDetailPane(ctx *ui.Context, state *SettingsState, lang Language
 				testingSig:    state.TTSTesting,
 				connTextSig:   state.TTSConnText,
 				connErrSig:    state.TTSConnError,
-				loopbackNoKey: config.IsLoopbackEndpoint(ttsURL),
+				loopbackNoKey: config.IsKeylessLocalEndpoint(ttsURL, state.allowLANPlaintextHTTP()),
 				onTestConn: func() {
 					runRoleEndpointProbe(ctx, state, c, "tts", config.SecretKeyTTSAPIKey, config.CustomProtocolOpenAI, signalStr(state.V030.TTSBaseURL), state.TTSTesting, state.TTSConnText, state.TTSConnError)
 				},
@@ -4571,12 +4572,13 @@ func runRoleEndpointProbe(
 			errSig.Set(isErr)
 		}
 	}
-	cleanURL, err := config.VerifyCustomHTTPEndpointWithPolicy(baseURL, state.baseCfg.Privacy.AllowLANPlaintextHTTP)
+	allowLAN := state.allowLANPlaintextHTTP()
+	cleanURL, err := config.VerifyCustomHTTPEndpointWithPolicy(baseURL, allowLAN)
 	if err != nil {
 		setRes(localizedSettingsError(state.Lang.Get(), err), true)
 		return
 	}
-	if state.OnTestRoleEndpointCtx == nil {
+	if state.OnTestRoleEndpointWithPolicyCtx == nil && state.OnTestRoleEndpointCtx == nil {
 		setRes(c.SettingsTestConnOK, false)
 		return
 	}
@@ -4597,10 +4599,18 @@ func runRoleEndpointProbe(
 	setRes(c.SettingsTestingConn, false)
 	myGen := state.roleProbeGen.Add(1)
 	probeCtx, probeCancel := state.replaceProbeContext(roleKey)
-	go func(pctx context.Context, pcancel context.CancelFunc, u string, dSlot config.SecretKey, keyBuf []byte, excl bool, gen uint64) {
+	go func(pctx context.Context, pcancel context.CancelFunc, u string, dSlot config.SecretKey, keyBuf []byte, excl bool, allowLANPolicy bool, gen uint64) {
 		defer pcancel()
 		defer config.ZeroBytes(keyBuf)
-		lat, probeErr := state.OnTestRoleEndpointCtx(pctx, slot, protocol, u, dSlot, keyBuf, excl)
+		var (
+			lat      time.Duration
+			probeErr error
+		)
+		if state.OnTestRoleEndpointWithPolicyCtx != nil {
+			lat, probeErr = state.OnTestRoleEndpointWithPolicyCtx(pctx, slot, protocol, u, dSlot, keyBuf, excl, allowLANPolicy)
+		} else {
+			lat, probeErr = state.OnTestRoleEndpointCtx(pctx, slot, protocol, u, dSlot, keyBuf, excl)
+		}
 		if pctx.Err() != nil {
 			return
 		}
@@ -4625,5 +4635,5 @@ func runRoleEndpointProbe(
 			}
 			setRes(fmt.Sprintf("✓ %s (%d ms)", curC.SettingsTestConnOK, lat.Milliseconds()), false)
 		})
-	}(probeCtx, probeCancel, cleanURL, draftSlot, draftCopy, excludeDedicated, myGen)
+	}(probeCtx, probeCancel, cleanURL, draftSlot, draftCopy, excludeDedicated, allowLAN, myGen)
 }

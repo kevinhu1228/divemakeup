@@ -280,6 +280,15 @@ func (c *dxgiCapturer) resetSessionLocked(deviceName string) {
 	}
 }
 
+func (c *dxgiCapturer) releaseDisplay(deviceName string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.resetSessionLocked(strings.ToLower(deviceName))
+	c.mu.Unlock()
+}
+
 func (c *dxgiCapturer) captureDisplay(ctx context.Context, deviceName string) (*image.RGBA, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

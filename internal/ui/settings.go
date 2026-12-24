@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -12,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -173,75 +177,81 @@ type SettingsState struct {
 	DecisionConnError       *ui.Signal[bool]
 
 	// Tier 3: L3 General Planner LLM (DeepSeek / Claude / GPT / OpenRouter / Ollama)
-	PlannerEnabled       *ui.Signal[bool]
-	PlannerProtocol      *ui.Signal[string]
-	PlannerBaseURL       *ui.Signal[string]
-	PlannerModel         *ui.Signal[string]
-	PlannerKeyDraft      *ui.Signal[string]
-	PlannerKeyConfigured *ui.Signal[bool]
-	PlannerTesting       *ui.Signal[bool]
-	PlannerConnText      *ui.Signal[string]
-	PlannerConnError     *ui.Signal[bool]
-	GroundingTesting     *ui.Signal[bool]
-	GroundingConnText    *ui.Signal[string]
-	GroundingConnError   *ui.Signal[bool]
-	STTTesting           *ui.Signal[bool]
-	STTConnText          *ui.Signal[string]
-	STTConnError         *ui.Signal[bool]
-	TTSTesting           *ui.Signal[bool]
-	TTSConnText          *ui.Signal[string]
-	TTSConnError         *ui.Signal[bool]
-	V030                 *V030ModelSection
-	V041                 *V041ControlSection
-	KeyVault             *V042KeyVault
-	LocalLLM             *LocalLLMUISection
-	LocalSTT             *LocalSTTUISection
-	Skills               *SkillsPanelState
-	SelfCheckReport      *ui.Signal[*SelfCheckReport]
-	SelfCheckRunning     *ui.Signal[bool]
-	SelfCheckExtra       *SelfCheckExtra
-	SessionCostText      *ui.Signal[string]
-	MCPHostSelected      *ui.Signal[string]
-	MCPCopyStatus        *ui.Signal[string]
-	MCPCopyError         *ui.Signal[bool]
-	MCPLauncherPath      string
-	MCPLauncherPathSig   *ui.Signal[string]
-	OnRunSelfCheck       func()
-	OnCopyMCPConfig      func(snippet string) error
-	Displays             *ui.Signal[*[]DisplayChoice]
-	ShareConfig          *ui.Signal[*config.ShareConfig]
-	MicEnabled           *ui.Signal[bool]
-	MicDeviceID          *ui.Signal[string]
-	MicDevices           *ui.Signal[*[]MicDeviceChoice]
-	MicTestRunning       *ui.Signal[bool]
-	MicTestLevel         *ui.Signal[float32]
-	MicTestStatus        *ui.Signal[string]
-	MicTestTone          *ui.Signal[string] // "ok" | "warn" | "err" | ""
-	ShowMacOSTCCReset    bool
-	OnRefreshMicDevices  func()
-	OnTestMicrophone     func()
-	OnResetMacOSTCC      func(target string)
-	HandsFree            *ui.Signal[bool]
-	LauncherConnected    *ui.Signal[bool]
-	ExecMode             *ui.Signal[bool]
-	ExecStartupMode      *ui.Signal[config.ExecutionStartupMode]
-	ExecApprovalTier     *ui.Signal[config.ApprovalPolicyTier]
-	ConfirmingFullAuto   *ui.Signal[bool]
-	MouseTakeoverMode    *ui.Signal[string]
-	ExecPermNeeded       *ui.Signal[string]
-	fullAutoGesture      fullAutoConfirmGesture
-	OutputRoute          *ui.Signal[string]
-	ToggleMaxSecs        *ui.Signal[string]
-	ProtectTerminal      *ui.Signal[bool]
-	HideFromScreenShare  *ui.Signal[bool]
-	ConsentedAIProviders *ui.Signal[*[]string]
-	AIConsentRevokeMsg   *ui.Signal[string]
-	MaxSessionMin        *ui.Signal[string]
-	SoftCostUSD          *ui.Signal[string]
-	HardCostUSD          *ui.Signal[string]
-	FeedbackText         *ui.Signal[string]
-	FeedbackError        *ui.Signal[bool]
-	Saving               *ui.Signal[bool]
+	PlannerEnabled         *ui.Signal[bool]
+	PlannerProtocol        *ui.Signal[string]
+	PlannerBaseURL         *ui.Signal[string]
+	PlannerModel           *ui.Signal[string]
+	PlannerKeyDraft        *ui.Signal[string]
+	PlannerKeyConfigured   *ui.Signal[bool]
+	PlannerTesting         *ui.Signal[bool]
+	PlannerConnText        *ui.Signal[string]
+	PlannerConnError       *ui.Signal[bool]
+	GroundingTesting       *ui.Signal[bool]
+	GroundingConnText      *ui.Signal[string]
+	GroundingConnError     *ui.Signal[bool]
+	STTTesting             *ui.Signal[bool]
+	STTConnText            *ui.Signal[string]
+	STTConnError           *ui.Signal[bool]
+	TTSTesting             *ui.Signal[bool]
+	TTSConnText            *ui.Signal[string]
+	TTSConnError           *ui.Signal[bool]
+	V030                   *V030ModelSection
+	V041                   *V041ControlSection
+	KeyVault               *V042KeyVault
+	LocalLLM               *LocalLLMUISection
+	LocalSTT               *LocalSTTUISection
+	Skills                 *SkillsPanelState
+	SelfCheckReport        *ui.Signal[*SelfCheckReport]
+	SelfCheckRunning       *ui.Signal[bool]
+	SelfCheckExtra         *SelfCheckExtra
+	SessionCostText        *ui.Signal[string]
+	MCPHostSelected        *ui.Signal[string]
+	MCPCopyStatus          *ui.Signal[string]
+	MCPCopyError           *ui.Signal[bool]
+	MCPLauncherPath        string
+	MCPLauncherPathSig     *ui.Signal[string]
+	OnRunSelfCheck         func()
+	OnCopyMCPConfig        func(snippet string) error
+	Displays               *ui.Signal[*[]DisplayChoice]
+	ShareConfig            *ui.Signal[*config.ShareConfig]
+	MicEnabled             *ui.Signal[bool]
+	MicDeviceID            *ui.Signal[string]
+	MicDevices             *ui.Signal[*[]MicDeviceChoice]
+	MicTestRunning         *ui.Signal[bool]
+	MicTestLevel           *ui.Signal[float32]
+	MicTestStatus          *ui.Signal[string]
+	MicTestTone            *ui.Signal[string] // "ok" | "warn" | "err" | ""
+	ShowMacOSTCCReset      bool
+	OnRefreshMicDevices    func()
+	OnTestMicrophone       func()
+	OnResetMacOSTCC        func(target string)
+	HandsFree              *ui.Signal[bool]
+	LauncherConnected      *ui.Signal[bool]
+	ExecMode               *ui.Signal[bool]
+	ExecStartupMode        *ui.Signal[config.ExecutionStartupMode]
+	ExecApprovalTier       *ui.Signal[config.ApprovalPolicyTier]
+	ConfirmingFullAuto     *ui.Signal[bool]
+	MouseTakeoverMode      *ui.Signal[string]
+	ExecPermNeeded         *ui.Signal[string]
+	fullAutoGesture        fullAutoConfirmGesture
+	OutputRoute            *ui.Signal[string]
+	ToggleMaxSecs          *ui.Signal[string]
+	ProtectTerminal        *ui.Signal[bool]
+	HideFromScreenShare    *ui.Signal[bool]
+	AllowLANPlaintextHTTP  *ui.Signal[bool]
+	UserInstructions       *ui.Signal[string]
+	UserInstructionsStatus *ui.Signal[string]
+	UserInstructionsError  *ui.Signal[bool]
+	UserInstructionsPath   string
+	OnOpenFolder           func(dir string)
+	ConsentedAIProviders   *ui.Signal[*[]string]
+	AIConsentRevokeMsg     *ui.Signal[string]
+	MaxSessionMin          *ui.Signal[string]
+	SoftCostUSD            *ui.Signal[string]
+	HardCostUSD            *ui.Signal[string]
+	FeedbackText           *ui.Signal[string]
+	FeedbackError          *ui.Signal[bool]
+	Saving                 *ui.Signal[bool]
 
 	// Live permissions & sandbox completion state surfaced cleanly inside Control Center tabs.
 	ScreenPermStatus     *ui.Signal[string]
@@ -272,6 +282,7 @@ type SettingsState struct {
 	OnTestPlannerConnectionWithDraft  func(cfg config.Config, slot config.SecretKey, draftKey []byte, excludeDedicated bool) (time.Duration, error)
 	OnTestPlannerConnectionCtx        func(ctx context.Context, cfg config.Config, slot config.SecretKey, draftKey []byte, excludeDedicated bool) (time.Duration, error)
 	OnTestRoleEndpointCtx             func(ctx context.Context, slot config.SecretKey, protocol config.CustomProtocol, baseURL string, draftSlot config.SecretKey, draftKey []byte, excludeDedicated bool) (time.Duration, error)
+	OnTestRoleEndpointWithPolicyCtx   func(ctx context.Context, slot config.SecretKey, protocol config.CustomProtocol, baseURL string, draftSlot config.SecretKey, draftKey []byte, excludeDedicated bool, allowLAN bool) (time.Duration, error)
 	OnSaveConfig                      func(cfg config.Config) error
 	OnOpenScreenSetting               func()
 	OnOpenMicSetting                  func()
@@ -499,6 +510,10 @@ func NewSettingsState(langSig *ui.Signal[Language], initialCfg config.Config, ke
 		ToggleMaxSecs:                 ui.NewSignal(strconv.Itoa(cfg.Audio.MaxTogglePTTDurationSec)),
 		ProtectTerminal:               ui.NewSignal(cfg.Privacy.ProtectTerminals),
 		HideFromScreenShare:           ui.NewSignal(cfg.Privacy.HideWindowsFromScreenShare),
+		AllowLANPlaintextHTTP:         ui.NewSignal(cfg.Privacy.AllowLANPlaintextHTTP),
+		UserInstructions:              ui.NewSignal(""),
+		UserInstructionsStatus:        ui.NewSignal(""),
+		UserInstructionsError:         ui.NewSignal(false),
 		ConsentedAIProviders:          newStringSliceSignal(cfg.Privacy.ConsentedAIProviders),
 		AIConsentRevokeMsg:            ui.NewSignal(""),
 		MaxSessionMin:                 ui.NewSignal(strconv.Itoa(cfg.Budget.MaxSessionMinutes)),
@@ -987,6 +1002,22 @@ func (st *SettingsState) syncFromConfigCore(cfg config.Config, keyConfigured boo
 	st.ProtectTerminal.Set(clean.Privacy.ProtectTerminals)
 	if st.HideFromScreenShare != nil {
 		st.HideFromScreenShare.Set(clean.Privacy.HideWindowsFromScreenShare)
+	}
+	if st.AllowLANPlaintextHTTP != nil {
+		st.AllowLANPlaintextHTTP.Set(clean.Privacy.AllowLANPlaintextHTTP)
+	}
+	if !preserveDrafts && st.UserInstructions != nil {
+		if p := st.resolveUserInstructionsPath(); p != "" {
+			if raw, err := config.LoadUserInstructions(p); err == nil {
+				st.UserInstructions.Set(raw)
+			}
+		}
+		if st.UserInstructionsStatus != nil {
+			st.UserInstructionsStatus.Set("")
+		}
+		if st.UserInstructionsError != nil {
+			st.UserInstructionsError.Set(false)
+		}
 	}
 	st.SetConsentedAIProviders(clean.Privacy.ConsentedAIProviders)
 	if st.AIConsentRevokeMsg != nil {
@@ -1578,6 +1609,9 @@ func (st *SettingsState) BuildConfig() (config.Config, error) {
 	if st.HideFromScreenShare != nil {
 		cfg.Privacy.HideWindowsFromScreenShare = st.HideFromScreenShare.Get()
 	}
+	if st.AllowLANPlaintextHTTP != nil {
+		cfg.Privacy.AllowLANPlaintextHTTP = st.AllowLANPlaintextHTTP.Get()
+	}
 	if st.ConsentedAIProviders != nil {
 		if ptr := st.ConsentedAIProviders.Get(); ptr != nil {
 			cfg.Privacy.ConsentedAIProviders = slices.Clone(*ptr)
@@ -1671,8 +1705,10 @@ func localizedSettingsError(lang Language, err error) string {
 		return c.ErrWorkspaceID
 	case strings.Contains(msg, "qwen region"):
 		return c.ErrQwenRegion
+	case strings.Contains(msg, "allow_lan_plaintext_http"):
+		return v091Label(lang, "err_lan_http_format")
 	case strings.Contains(msg, "plain http://"):
-		return c.ErrPlainHTTP
+		return v091Label(lang, "err_plain_http_lan_hint")
 	case strings.Contains(msg, "clef_account_id"):
 		return c.ErrClefAccountID
 	case strings.Contains(msg, "custom_base_url") || strings.Contains(msg, "planner.base_url") || strings.Contains(msg, "structured_base_url") || strings.Contains(msg, "omlx_base_url") || strings.Contains(msg, "lemonade_base_url"):
@@ -2737,6 +2773,9 @@ func renderGeneralTab(ctx *ui.Context, state *SettingsState, c Copy) {
 
 	// MCP Host Quick-Copy Card (Direct builds only; zero-secret snippets)
 	renderMCPHostQuickCopyCard(ctx, state, state.Lang.Get())
+
+	// Personal Instructions (instructions.md) Editor Card (Plan A2)
+	renderUserInstructionsCard(ctx, state, state.Lang.Get())
 }
 
 func renderShortcutRow(label string, keys []string) {
@@ -2799,7 +2838,7 @@ func activeAIPlatformDisplay(state *SettingsState, lang Language, c Copy) (title
 		model := strings.TrimSpace(state.CustomModel.Get())
 		base := strings.TrimSpace(state.CustomBaseURL.Get())
 		if base != "" {
-			return joinPlatformModel(c.ProviderCustomName, model), configured || config.IsLoopbackEndpoint(base)
+			return joinPlatformModel(c.ProviderCustomName, model), configured || config.IsKeylessLocalEndpoint(base, state.allowLANPlaintextHTTP())
 		}
 		return joinPlatformModel(c.ProviderCustomName, model), configured
 	default:
@@ -3983,6 +4022,19 @@ func renderPrivacyBudgetTab(state *SettingsState, c Copy, openURL func(string)) 
 			})
 		}
 
+		if state.AllowLANPlaintextHTTP != nil {
+			renderGlacierDivider()
+			lanTitle := v091Label(lang, "allow_lan_http_title")
+			lanDesc := v091Label(lang, "allow_lan_http_desc")
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+				ui.Column().Style(s.Gap(3), s.Grow(1), s.MinWidth(0)).Children(func() {
+					ui.Text(lanTitle).Style(styleBodyLabel)
+					ui.Text(lanDesc).Style(styleMutedCaption)
+				})
+				ui.Switch(state.AllowLANPlaintextHTTP, "").Label(lanTitle)
+			})
+		}
+
 		renderGlacierDivider()
 
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
@@ -4119,4 +4171,190 @@ func renderPracticeReplayTab(state *SettingsState, lang Language, c Copy) {
 		renderGlacierDivider()
 		RenderSkillsPanel(state.Skills)
 	}
+}
+
+func (st *SettingsState) allowLANPlaintextHTTP() bool {
+	if st == nil {
+		return false
+	}
+	if st.AllowLANPlaintextHTTP != nil {
+		return st.AllowLANPlaintextHTTP.Get()
+	}
+	return st.baseCfg.Privacy.AllowLANPlaintextHTTP
+}
+
+// SetUserInstructionsPath sets an explicit instructions.md path (e.g. for custom -config
+// instances) and reloads the UserInstructions signal from that path.
+func (st *SettingsState) SetUserInstructionsPath(path string) {
+	if st == nil {
+		return
+	}
+	st.UserInstructionsPath = strings.TrimSpace(path)
+	if st.UserInstructions == nil {
+		return
+	}
+	p := st.resolveUserInstructionsPath()
+	if p == "" {
+		st.UserInstructions.Set("")
+		return
+	}
+	if raw, err := config.LoadUserInstructions(p); err == nil {
+		st.UserInstructions.Set(raw)
+	} else {
+		st.UserInstructions.Set("")
+	}
+}
+
+func (st *SettingsState) resolveUserInstructionsPath() string {
+	if st != nil && strings.TrimSpace(st.UserInstructionsPath) != "" {
+		return strings.TrimSpace(st.UserInstructionsPath)
+	}
+	cfgPath, err := config.DefaultConfigPath()
+	if err != nil || strings.TrimSpace(cfgPath) == "" {
+		return ""
+	}
+	return config.DefaultInstructionsPath(cfgPath)
+}
+
+func fileDirURL(dir string) string {
+	cleaned := filepath.Clean(strings.TrimSpace(dir))
+	if cleaned == "" || cleaned == "." {
+		return ""
+	}
+	slashed := filepath.ToSlash(cleaned)
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
+	return (&url.URL{Scheme: "file", Path: slashed}).String()
+}
+
+func renderUserInstructionsCard(ctx *ui.Context, state *SettingsState, lang Language) {
+	if state == nil || state.UserInstructions == nil {
+		return
+	}
+	ui.Text(v091Label(lang, "instr_section_title")).Style(styleSectionTitle)
+	ui.Column().Style(styleCard, s.Gap(10)).Children(func() {
+		ui.Text(v091Label(lang, "instr_desc")).Style(styleMutedCaption)
+
+		ta := ui.TextArea(state.UserInstructions).
+			Placeholder(v091Label(lang, "instr_placeholder")).
+			Lines(4, 8).
+			MaxLength(config.MaxUserInstructionsRunes)
+		ta.Style(
+			s.Width(s.Fill),
+			s.Padding(s.Pad(10, 12)),
+			s.Radius(9),
+			s.Background(tokSurface),
+			s.BorderWidth(1),
+			s.BorderColor(tokBorder),
+			s.FontSize(13),
+			s.TextColor(tokInkPrimary),
+			s.PlaceholderColor(tokInkMuted),
+		)
+
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
+			ui.Text(func() string {
+				n := utf8.RuneCountInString(state.UserInstructions.Get())
+				return fmt.Sprintf("%d / %d", n, config.MaxUserInstructionsRunes)
+			}).Style(styleMutedCaption, s.NoWrap(true))
+
+			ui.Dynamic(func() {
+				if state.UserInstructionsStatus == nil {
+					return
+				}
+				msg := strings.TrimSpace(state.UserInstructionsStatus.Get())
+				if msg == "" {
+					return
+				}
+				col := tokStatusOKFg
+				if state.UserInstructionsError != nil && state.UserInstructionsError.Get() {
+					col = tokStatusDangerFg
+				}
+				ui.Text(msg).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(col))
+			})
+
+			ui.Spacer()
+
+			setStatus := func(msg string, isErr bool) {
+				apply := func() {
+					if state.UserInstructionsStatus != nil {
+						state.UserInstructionsStatus.Set(msg)
+					}
+					if state.UserInstructionsError != nil {
+						state.UserInstructionsError.Set(isErr)
+					}
+				}
+				if ctx != nil {
+					ctx.Post(apply)
+				} else {
+					apply()
+				}
+			}
+
+			openFolderLbl := v091Label(lang, "instr_open_folder_btn")
+			ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(openFolderLbl).OnClick(func() {
+				curLang := state.Lang.Get()
+				instrPath := state.resolveUserInstructionsPath()
+				if instrPath == "" {
+					setStatus(v091Label(curLang, "instr_path_unavailable"), true)
+					return
+				}
+				dir := filepath.Dir(instrPath)
+				_ = os.MkdirAll(dir, 0o700)
+				if state.OnOpenFolder != nil {
+					state.OnOpenFolder(dir)
+					return
+				}
+				u := fileDirURL(dir)
+				if u == "" {
+					return
+				}
+				if state.OnOpenURL != nil {
+					state.OnOpenURL(u)
+					return
+				}
+				if ctx != nil {
+					ctx.OpenURL(u)
+				}
+			}).Children(func() {
+				ui.Text(openFolderLbl).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+			})
+
+			clearLbl := v091Label(lang, "instr_clear_btn")
+			ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(clearLbl).OnClick(func() {
+				curLang := state.Lang.Get()
+				instrPath := state.resolveUserInstructionsPath()
+				if instrPath == "" {
+					setStatus(v091Label(curLang, "instr_path_unavailable"), true)
+					return
+				}
+				if err := config.SaveUserInstructions(instrPath, ""); err != nil {
+					setStatus(v091Label(curLang, "instr_save_err"), true)
+					return
+				}
+				state.UserInstructions.Set("")
+				setStatus(v091Label(curLang, "instr_cleared_ok"), false)
+			}).Children(func() {
+				ui.Text(clearLbl).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+			})
+
+			saveLbl := v091Label(lang, "instr_save_btn")
+			ui.Row().Style(stylePrimaryPillBtn, s.NoShrink(true)).Label(saveLbl).OnClick(func() {
+				curLang := state.Lang.Get()
+				instrPath := state.resolveUserInstructionsPath()
+				if instrPath == "" {
+					setStatus(v091Label(curLang, "instr_path_unavailable"), true)
+					return
+				}
+				content := state.UserInstructions.Get()
+				if err := config.SaveUserInstructions(instrPath, content); err != nil {
+					setStatus(v091Label(curLang, "instr_save_err"), true)
+					return
+				}
+				setStatus(v091Label(curLang, "instr_saved_ok"), false)
+			}).Children(func() {
+				ui.Text(saveLbl).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(tokOnPrimary), s.NoWrap(true))
+			})
+		})
+	})
 }

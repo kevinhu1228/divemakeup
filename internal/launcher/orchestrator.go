@@ -26,11 +26,12 @@ import (
 	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/domain"
 	"github.com/web-casa/divemakeup/internal/ipc"
+	"github.com/web-casa/divemakeup/internal/platform"
 	"github.com/web-casa/divemakeup/internal/telemetry"
 )
 
 // Version is stamped at release build time via -ldflags "-X github.com/web-casa/divemakeup/internal/launcher.Version=...".
-var Version = "0.9.0"
+var Version = "0.9.1"
 
 const (
 	defaultControlHeartbeat = 5 * time.Second
@@ -417,7 +418,7 @@ func sanitizeLauncherText(raw string, maxBytes int) string {
 func New(cfg Config) (*Orchestrator, error) {
 	logger := cfg.Logger
 	if logger == nil {
-		logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
+		logger = slog.New(slog.NewTextHandler(platform.NewSafeStderrWriter(os.Stderr), nil))
 	}
 	bins, err := DiscoverSiblingBinaries(cfg.BinDir)
 	if err != nil {
@@ -670,7 +671,7 @@ func (o *Orchestrator) StartTutorUI(uiArgs []string) (*managedProc, error) {
 	}
 	cmd.Env = env
 	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = platform.NewSafeStderrWriter(os.Stderr)
 	mp, err := startManaged(cmd)
 	if err != nil {
 		return nil, fmt.Errorf("launcher: start dive UI: %w", err)
@@ -981,7 +982,7 @@ func (o *Orchestrator) enableExecutionLocked(ctx context.Context, tier string) (
 	brokerCmd.Env = brokerEnv
 	configureBackgroundCmd(brokerCmd)
 	brokerStderr := newBoundedStderrCapture(4096)
-	brokerCmd.Stderr = io.MultiWriter(os.Stderr, brokerStderr)
+	brokerCmd.Stderr = io.MultiWriter(platform.NewSafeStderrWriter(os.Stderr), brokerStderr)
 	stdinPipe, err := brokerCmd.StdinPipe()
 	if err != nil {
 		o.setModeIfGen(myGen, "tutor", "", "")
@@ -1082,7 +1083,7 @@ func (o *Orchestrator) enableExecutionLocked(ctx context.Context, tier string) (
 		"-ticket-stdin",
 	)
 	configureBackgroundCmd(supCmd)
-	supCmd.Stderr = os.Stderr
+	supCmd.Stderr = platform.NewSafeStderrWriter(os.Stderr)
 	supStdin, err := supCmd.StdinPipe()
 	if err != nil {
 		return rollbackLocal(fmt.Errorf("launcher: supervisor stdin pipe: %w", err))
@@ -1110,7 +1111,7 @@ func (o *Orchestrator) enableExecutionLocked(ctx context.Context, tier string) (
 	if uiLang != "" {
 		appCmd.Env = replaceOrAppendEnv(os.Environ(), "DIVE_LANG", uiLang)
 	}
-	appCmd.Stderr = os.Stderr
+	appCmd.Stderr = platform.NewSafeStderrWriter(os.Stderr)
 	appStdin, err := appCmd.StdinPipe()
 	if err != nil {
 		return rollbackLocal(fmt.Errorf("launcher: approval stdin pipe: %w", err))
@@ -1567,7 +1568,7 @@ func (o *Orchestrator) RunMCPStdioWithTier(ctx context.Context, consentAck bool,
 	configureBackgroundCmd(cmd)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = platform.NewSafeStderrWriter(os.Stderr)
 	mp, err := startManaged(cmd)
 	if err != nil {
 		return fmt.Errorf("launcher: start dive-mcp: %w", err)

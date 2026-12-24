@@ -46,11 +46,12 @@ type OpenAICompatVLMOptions struct {
 
 // OpenAICompatVLMResolver implements VLMResolver over OpenAI-compatible Chat Completions or OpenAI Responses endpoints.
 type OpenAICompatVLMResolver struct {
-	endpoint string
-	protocol config.CustomProtocol
-	model    string
-	secret   func() ([]byte, error)
-	client   *http.Client
+	endpoint          string
+	allowLANPlaintext bool
+	protocol          config.CustomProtocol
+	model             string
+	secret            func() ([]byte, error)
+	client            *http.Client
 }
 
 var _ VLMResolver = (*OpenAICompatVLMResolver)(nil)
@@ -101,11 +102,12 @@ func NewOpenAICompatVLMResolver(opts OpenAICompatVLMOptions) (*OpenAICompatVLMRe
 		cli = &cp
 	}
 	return &OpenAICompatVLMResolver{
-		endpoint: ep,
-		protocol: proto,
-		model:    model,
-		secret:   opts.Secret,
-		client:   cli,
+		endpoint:          ep,
+		allowLANPlaintext: opts.AllowLANPlaintextHTTP,
+		protocol:          proto,
+		model:             model,
+		secret:            opts.Secret,
+		client:            cli,
 	}, nil
 }
 
@@ -160,7 +162,7 @@ func (r *OpenAICompatVLMResolver) Resolve(ctx context.Context, target string, fr
 	if r.secret != nil {
 		k, err := r.secret()
 		if err != nil {
-			if !config.IsSecretMissing(err) || !config.IsLoopbackEndpoint(r.endpoint) {
+			if !(config.IsSecretMissing(err) || errors.Is(err, config.ErrSecretStoreUnsupported)) || !config.IsKeylessLocalEndpoint(r.endpoint, r.allowLANPlaintext) {
 				return domain.Point{}, 0, fmt.Errorf("grounding vlm: credential unavailable: %w", err)
 			}
 		} else {
@@ -168,7 +170,7 @@ func (r *OpenAICompatVLMResolver) Resolve(ctx context.Context, target string, fr
 		}
 	}
 	defer config.ZeroBytes(apiKey)
-	if len(apiKey) == 0 && !config.IsLoopbackEndpoint(r.endpoint) {
+	if len(apiKey) == 0 && !config.IsKeylessLocalEndpoint(r.endpoint, r.allowLANPlaintext) {
 		return domain.Point{}, 0, config.ErrSecretNotFound
 	}
 

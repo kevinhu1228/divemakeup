@@ -109,7 +109,7 @@ func RunDoctor(ctx context.Context, configPath string) DoctorReport {
 		rep.Microphone = string(mygoadapter.PermissionUnknown)
 	}
 
-	obs := observe.New(observe.Options{})
+	obs := observe.New(observe.Options{PortalTokenStore: newPortalTokenStore()})
 	defer obs.Close()
 	if displays, err := obs.Displays(ctx); err != nil {
 		rep.DisplayErr = telemetry.RedactUserHomePath(err.Error())
