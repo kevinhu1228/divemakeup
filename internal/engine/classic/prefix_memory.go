@@ -25,7 +25,7 @@ const (
 	MaxPrefixMaxInputTokens         = 131072
 	DefaultPrefixHighWatermarkRatio = 0.85
 	DefaultPrefixLowWatermarkRatio  = 0.50
-	DefaultMaxInPrefixImages        = 3
+	DefaultMaxInPrefixImages        = 2
 	MaxInPrefixImagesCeiling        = 6
 	DefaultMaxWirePayloadBytes      = 900 * 1024 // 900 KiB raw JPEG (~1.2 MiB base64)
 	DefaultPrefixReserveOutTokens   = 2048
@@ -883,7 +883,9 @@ func (m *SharedPrefixMemory) AppendTurn(turn PrefixTurn, isSensitive bool) {
 	if cp.GoalVersion <= 0 {
 		cp.GoalVersion = m.goalVersion
 	}
-	if !cp.SensitiveBlocked && len(cp.ImageJPEG) > 0 {
+	if cp.SensitiveBlocked || len(cp.ImageJPEG) == 0 || m.cfg.MaxInPrefixImages < 3 {
+		cp.AnchorImage = false
+	} else if cp.AnchorImage {
 		hasAnchor := false
 		for i := range m.turns {
 			if (m.turns[i].AnchorImage || m.turns[i].Pinned) && len(m.turns[i].ImageJPEG) > 0 {
@@ -891,8 +893,8 @@ func (m *SharedPrefixMemory) AppendTurn(turn PrefixTurn, isSensitive bool) {
 				break
 			}
 		}
-		if !hasAnchor {
-			cp.AnchorImage = true
+		if hasAnchor {
+			cp.AnchorImage = false
 		}
 	}
 	if cp.Kind == TurnKindCompactedSummary {
@@ -969,6 +971,7 @@ func (m *SharedPrefixMemory) stripTurnImageLocked(idx int) bool {
 	m.turns[idx].ImageWidth = 0
 	m.turns[idx].ImageHeight = 0
 	m.turns[idx].ImageBytes = 0
+	m.turns[idx].AnchorImage = false
 	if !strings.Contains(m.turns[idx].Text, strippedImagePlaceholder) {
 		if strings.TrimSpace(m.turns[idx].Text) == "" {
 			m.turns[idx].Text = strippedImagePlaceholder
@@ -1054,7 +1057,7 @@ func (m *SharedPrefixMemory) CompactIfNeeded(nextImageBytes, nextImageW, nextIma
 				if curImgs+nextHasImg <= m.cfg.MaxInPrefixImages && curImgBytes+int64(nextImageBytes) <= int64(m.cfg.MaxWirePayloadBytes) {
 					break
 				}
-				if pass == 0 && (m.turns[i].Pinned || m.turns[i].AnchorImage) {
+				if pass == 0 && (m.turns[i].Pinned || (m.turns[i].AnchorImage && m.cfg.MaxInPrefixImages >= 3)) {
 					continue
 				}
 				if m.stripTurnImageLocked(i) {
@@ -1212,7 +1215,7 @@ func (m *SharedPrefixMemory) CompactIfNeeded(nextImageBytes, nextImageW, nextIma
 			if !stillOver {
 				break
 			}
-			if pass == 0 && (m.turns[i].Pinned || m.turns[i].AnchorImage) {
+			if pass == 0 && (m.turns[i].Pinned || (m.turns[i].AnchorImage && m.cfg.MaxInPrefixImages >= 3)) {
 				continue
 			}
 			if m.stripTurnImageLocked(i) {

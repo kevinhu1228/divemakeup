@@ -16,6 +16,9 @@ import (
 )
 
 func TestV093AnchorImagePinningAndGracefulDegrade(t *testing.T) {
+	if DefaultMaxInPrefixImages != 2 || config.DefaultPlannerMaxInPrefixImages != 2 {
+		t.Fatalf("expected default MaxInPrefixImages=2, got classic=%d config=%d", DefaultMaxInPrefixImages, config.DefaultPlannerMaxInPrefixImages)
+	}
 	img1 := encodeSolidTestJPEG(t, 128, 96, color.RGBA{R: 20, G: 40, B: 200, A: 255})
 	img2 := encodeSolidTestJPEG(t, 128, 96, color.RGBA{R: 40, G: 180, B: 40, A: 255})
 	img3 := encodeSolidTestJPEG(t, 128, 96, color.RGBA{R: 200, G: 160, B: 20, A: 255})
@@ -27,46 +30,69 @@ func TestV093AnchorImagePinningAndGracefulDegrade(t *testing.T) {
 		MaxWirePayloadBytes: 900 * 1024,
 		Protocol:            string(config.CustomProtocolOpenAI),
 	})
-	// Turn 0 is text-only GoalAnchor; Turn 1 is the first non-sensitive frame -> AnchorImage=true.
+	// Turn 0 is text-only GoalAnchor; Turn 1 is unmarked Start screen (NOT pinned);
+	// Turn 3 (Seq 2) is explicitly marked business frame -> AnchorImage=true.
 	mem.AppendTurn(PrefixTurn{Role: PrefixRoleUser, Kind: TurnKindGoalAnchor, Pinned: true, Text: "Goal: remember customer faces"}, false)
-	mem.AppendTurn(PrefixTurn{Role: PrefixRoleUser, Kind: TurnKindFastAct, Seq: 1, Text: "step 1", ImageJPEG: img1}, false)
-	mem.AppendTurn(PrefixTurn{Role: PrefixRoleAssistant, Kind: TurnKindFastAct, Seq: 1, Text: "saw order A"}, false)
-	mem.AppendTurn(PrefixTurn{Role: PrefixRoleUser, Kind: TurnKindFastAct, Seq: 2, Text: "step 2", ImageJPEG: img2}, false)
-	mem.AppendTurn(PrefixTurn{Role: PrefixRoleAssistant, Kind: TurnKindFastAct, Seq: 2, Text: "clicked bin"}, false)
-	mem.AppendTurn(PrefixTurn{Role: PrefixRoleUser, Kind: TurnKindFastAct, Seq: 3, Text: "step 3", ImageJPEG: img3}, false)
+	mem.AppendTurn(PrefixTurn{Role: PrefixRoleUser, Kind: TurnKindFastAct, Seq: 1, Text: "step 1 start splash", ImageJPEG: img1}, false)
+	mem.AppendTurn(PrefixTurn{Role: PrefixRoleAssistant, Kind: TurnKindFastAct, Seq: 1, Text: "clicked start"}, false)
+	mem.AppendTurn(PrefixTurn{Role: PrefixRoleUser, Kind: TurnKindFastAct, Seq: 2, Text: "step 2 business orders", ImageJPEG: img2, AnchorImage: true}, false)
+	mem.AppendTurn(PrefixTurn{Role: PrefixRoleAssistant, Kind: TurnKindFastAct, Seq: 2, Text: "saw order A"}, false)
+	mem.AppendTurn(PrefixTurn{Role: PrefixRoleUser, Kind: TurnKindFastAct, Seq: 3, Text: "step 3", ImageJPEG: img3, AnchorImage: true}, false)
 	mem.AppendTurn(PrefixTurn{Role: PrefixRoleAssistant, Kind: TurnKindFastAct, Seq: 3, Text: "packed item"}, false)
 
 	turns := mem.SnapshotTurns()
-	if !turns[1].AnchorImage {
-		t.Fatal("expected first non-sensitive image turn (index 1) to be marked AnchorImage=true")
+	if turns[1].AnchorImage {
+		t.Fatal("unmarked step 1 Start splash screen must NOT be auto-pinned as AnchorImage")
 	}
-	if turns[3].AnchorImage || turns[5].AnchorImage {
-		t.Fatal("only the first non-sensitive image turn should be marked AnchorImage=true")
+	if !turns[3].AnchorImage {
+		t.Fatal("expected explicitly marked business frame (index 3) to remain AnchorImage=true")
+	}
+	if turns[5].AnchorImage {
+		t.Fatal("at most one active AnchorImage should exist when index 3 already holds an image")
 	}
 
 	// Next call brings img4: 3 stored + 1 next = 4 > MaxInPrefixImages(3).
-	// Pass 1 must keep img1 (AnchorImage) and evict img2 (oldest non-anchor).
+	// Pass 1 must keep img2 (business AnchorImage) and evict img1 (unmarked Start screen).
 	if !mem.CompactIfNeeded(len(img4), 128, 96, false) {
 		t.Fatal("expected fast-path image eviction when 3+1 > MaxInPrefixImages(3)")
 	}
 	after := mem.SnapshotTurns()
-	if !bytes.Equal(after[1].ImageJPEG, img1) {
-		t.Fatal("anchor image (step 1) must survive routine image-cap eviction")
+	if len(after[1].ImageJPEG) != 0 {
+		t.Fatal("unmarked step 1 Start splash image should be evicted first")
 	}
-	if len(after[3].ImageJPEG) != 0 {
-		t.Fatal("oldest non-anchor image (step 2) should be evicted first")
+	if !bytes.Equal(after[3].ImageJPEG, img2) {
+		t.Fatal("explicit business anchor image (step 2) must survive routine image-cap eviction")
 	}
 	if !bytes.Equal(after[5].ImageJPEG, img3) {
 		t.Fatal("most recent historical image (step 3) should survive")
 	}
 
-	// Degradation test: MaxInPrefixImages=1 with next image present MUST strip even AnchorImage cleanly.
+	// Under default MaxInPrefixImages=2, AnchorImage is ignored so [Step N-1, Step N] continuity wins.
+	memTwo := NewSharedPrefixMemory("sys", PrefixMemoryConfig{
+		MaxInputTokens:      32768,
+		MaxInPrefixImages:   2,
+		MaxWirePayloadBytes: 900 * 1024,
+	})
+	memTwo.AppendTurn(PrefixTurn{Role: PrefixRoleUser, Kind: TurnKindFastAct, Seq: 1, Text: "step 1", ImageJPEG: img1, AnchorImage: true}, false)
+	memTwo.AppendTurn(PrefixTurn{Role: PrefixRoleUser, Kind: TurnKindFastAct, Seq: 2, Text: "step 2", ImageJPEG: img2}, false)
+	if memTwo.SnapshotTurns()[0].AnchorImage {
+		t.Fatal("MaxInPrefixImages=2 must never retain AnchorImage=true")
+	}
+	if !memTwo.CompactIfNeeded(len(img3), 128, 96, false) {
+		t.Fatal("expected oldest image stripped when MaxInPrefixImages=2 and next image arrives")
+	}
+	afterTwo := memTwo.SnapshotTurns()
+	if len(afterTwo[0].ImageJPEG) != 0 || !bytes.Equal(afterTwo[1].ImageJPEG, img2) {
+		t.Fatal("MaxInPrefixImages=2 must evict oldest (step 1) and keep most recent (step 2)")
+	}
+
+	// Degradation test: MaxInPrefixImages=1 with next image present MUST strip cleanly.
 	memOne := NewSharedPrefixMemory("sys", PrefixMemoryConfig{
 		MaxInputTokens:      32768,
 		MaxInPrefixImages:   1,
 		MaxWirePayloadBytes: 900 * 1024,
 	})
-	memOne.AppendTurn(PrefixTurn{Role: PrefixRoleUser, Kind: TurnKindFastAct, Seq: 1, Text: "step 1", ImageJPEG: img1}, false)
+	memOne.AppendTurn(PrefixTurn{Role: PrefixRoleUser, Kind: TurnKindFastAct, Seq: 1, Text: "step 1", ImageJPEG: img1, AnchorImage: true}, false)
 	if !memOne.CompactIfNeeded(len(img2), 128, 96, false) {
 		t.Fatal("expected anchor image stripped when MaxInPrefixImages=1 and next image arrives")
 	}
@@ -318,6 +344,14 @@ func TestV093MicroBatchSoftUnchangedFocusClickContinuesSafely(t *testing.T) {
 		Proposer:              &recordingProposer{inner: &outcomeProposer{outcome: domain.OutcomeSubmitted}, onPropose: func(a domain.Action) { seenKinds = append(seenKinds, a.Kind) }},
 		InterStepSettleDelay:  -1,
 		PostScrollSettleDelay: -1,
+		AXSnapshotFn: func(context.Context, int) ([]grounding.Element, bool) {
+			return []grounding.Element{{
+				ID:      "win-1",
+				Role:    "Chrome_RenderWidgetHostHWND",
+				Bounds:  domain.Rect{X: 0, Y: 0, Width: 320, Height: 240},
+				Enabled: true,
+			}}, false
+		},
 		PostVerifierEx: func(_ context.Context, _, after domain.ObservationSnapshot, act domain.Action) PostVerifyResult {
 			if act.Kind == domain.ActionClick {
 				// Simulate clicking an empty spreadsheet cell (1px caret -> SoftUnchanged).
@@ -393,6 +427,29 @@ func TestV093MicroBatchSoftUnchangedFocusClickContinuesSafely(t *testing.T) {
 	if err != nil || resBtn.Status != RunPausedUnverified || !resBtn.Checkpoint.HasAmbiguousPending || resBtn.Checkpoint.SafeToResume {
 		t.Fatalf("non-editable AXButton batch [click, text] MUST pause unverified fail-closed, got res=%+v err=%v", resBtn, err)
 	}
+	for _, tc := range []struct {
+		role string
+		want bool
+	}{
+		{"AXTextField", true},
+		{"AXTextArea", true},
+		{"Edit", true},
+		{"Chrome_RenderWidgetHostHWND", true},
+		{"AXTable", true},
+		{"Table", true},
+		{"AXStaticText", false},
+		{"StaticText", false},
+		{"Static", false},
+		{"", false},
+		{"AXButton", false},
+		{"AXLink", false},
+		{"AXTabGroup", false},
+		{"TabItem", false},
+	} {
+		if got := isEditableFocusAXRole(tc.role); got != tc.want {
+			t.Fatalf("isEditableFocusAXRole(%q) = %v, want %v", tc.role, got, tc.want)
+		}
+	}
 }
 
 func TestV093AnthropicRecallStepAndWorkingMemoryIn5ToolSet(t *testing.T) {
@@ -440,11 +497,14 @@ func TestV093PiReviewFixesPrefixInspectReanchorAndDesktopActionRecall(t *testing
 	imgA := encodeSolidTestJPEG(t, 100, 80, color.RGBA{R: 10, G: 20, B: 30, A: 255})
 	imgB := encodeSolidTestJPEG(t, 100, 80, color.RGBA{R: 60, G: 70, B: 80, A: 255})
 	mem := NewSharedPrefixMemory("sys", PrefixMemoryConfig{MaxInputTokens: 32768, MaxInPrefixImages: 3})
-	mem.AppendTurn(PrefixTurn{Role: PrefixRoleUser, Kind: TurnKindFastAct, Seq: 1, Text: "s1", ImageJPEG: imgA}, false)
+	mem.AppendTurn(PrefixTurn{Role: PrefixRoleUser, Kind: TurnKindFastAct, Seq: 1, Text: "s1", ImageJPEG: imgA, AnchorImage: true}, false)
 	mem.StripHistoricalImages()
-	mem.AppendTurn(PrefixTurn{Role: PrefixRoleUser, Kind: TurnKindFastAct, Seq: 2, Text: "s2", ImageJPEG: imgB}, false)
+	mem.AppendTurn(PrefixTurn{Role: PrefixRoleUser, Kind: TurnKindFastAct, Seq: 2, Text: "s2", ImageJPEG: imgB, AnchorImage: true}, false)
 	if !mem.SnapshotTurns()[1].AnchorImage {
 		t.Fatal("expected new non-sensitive image to re-anchor after prior anchor image was stripped")
+	}
+	if mem.SnapshotTurns()[0].AnchorImage {
+		t.Fatal("stripped turn must clear AnchorImage")
 	}
 
 	// 2. P2-2: FormatEarlierMilestones skips read-only recall_frame steps.
@@ -561,4 +621,72 @@ func (p *v093TestPrefixPlanner) PlanWithPrefix(ctx context.Context, req PrefixPl
 }
 func (p *v093TestPrefixPlanner) ReflectWithPrefix(context.Context, PrefixReflectRequest) (ReflectDecision, PrefixCallMeta, error) {
 	return ReflectDecision{GoalSatisfied: true, ShouldContinue: false}, PrefixCallMeta{Target: p.target}, nil
+}
+
+func TestV093EngineCommitTurnPairAnchorImageGate(t *testing.T) {
+	frame := encodeSolidTestJPEG(t, 128, 96, color.RGBA{R: 30, G: 90, B: 180, A: 255})
+	win := domain.WindowIdentity{WindowID: "w-anc", PID: 9, ProcessStartUnixNano: 1, Integrity: domain.IntegrityMedium, Bounds: domain.Rect{Width: 128, Height: 96}}
+	target := PlannerTargetKey{Protocol: "openai_compat", Endpoint: "https://api.deepseek.com/v1/chat/completions", Model: "deepseek-flash"}
+
+	runWithMax := func(maxImgs int) []PrefixTurn {
+		t.Helper()
+		call := 0
+		var captured []PrefixTurn
+		pp := &v093TestPrefixPlanner{
+			target: target,
+			planFn: func(_ context.Context, req PrefixPlanRequest) (PlanDecision, PrefixCallMeta, error) {
+				call++
+				captured = req.PrefixTurns
+				switch call {
+				case 1:
+					return PlanDecision{WorkingMemory: "start-note", Action: &domain.Action{Kind: domain.ActionWait, WaitMS: 1}}, PrefixCallMeta{Target: target}, nil
+				case 2:
+					return PlanDecision{WorkingMemory: "order=A", Action: &domain.Action{Kind: domain.ActionWait, WaitMS: 1}}, PrefixCallMeta{Target: target}, nil
+				default:
+					return PlanDecision{Done: true, Summary: "ok"}, PrefixCallMeta{Target: target}, nil
+				}
+			},
+		}
+		eng, err := NewEngine(Config{
+			SessionID:             "s-anc-gate",
+			ShareMode:             domain.ShareFollowActive,
+			ConversationMode:      config.PlannerConversationPrefixCache,
+			ReflectMode:           config.PlannerReflectOff,
+			MaxInPrefixImages:     maxImgs,
+			Observer:              &wave11SeqObserver{snaps: []domain.ObservationSnapshot{{ObservationID: "o1", EncodedJPEG: frame, ActiveWindow: win}}},
+			Proposer:              &outcomeProposer{outcome: domain.OutcomeVerified},
+			InterStepSettleDelay:  -1,
+			PostScrollSettleDelay: -1,
+			Planner:               pp,
+		})
+		if err != nil {
+			t.Fatalf("NewEngine(maxImgs=%d): %v", maxImgs, err)
+		}
+		res, err := eng.Run(context.Background(), "t-anc", "Test anchor gate", 4)
+		if err != nil || res.Status != RunCompleted {
+			t.Fatalf("Run(maxImgs=%d) failed: status=%s err=%v", maxImgs, res.Status, err)
+		}
+		return captured
+	}
+
+	turns2 := runWithMax(2)
+	for i, tr := range turns2 {
+		if tr.AnchorImage {
+			t.Fatalf("MaxInPrefixImages=2 must never set AnchorImage (turn %d seq=%d)", i, tr.Seq)
+		}
+	}
+
+	turns3 := runWithMax(3)
+	anchors := 0
+	for _, tr := range turns3 {
+		if tr.Seq == 1 && tr.AnchorImage {
+			t.Fatal("step 1 Start splash must never be anchored even with MaxInPrefixImages=3 and working_memory")
+		}
+		if tr.Seq == 2 && tr.AnchorImage {
+			anchors++
+		}
+	}
+	if anchors != 1 {
+		t.Fatalf("expected exactly 1 AnchorImage on verified business step 2 under MaxInPrefixImages=3, got %d", anchors)
+	}
 }

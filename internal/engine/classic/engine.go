@@ -269,7 +269,7 @@ type Config struct {
 	SkillGuidanceFn        func(activeWin domain.WindowIdentity, prompt string) string                       // Optional bounded non-authoritative built-in starter skill matcher.
 	ConversationMode       string                                                                            // "" / "prefix_cache" (default) or "single_turn".
 	ReflectMode            string                                                                            // "" / "smart" (default), "always", or "off".
-	MaxInPrefixImages      int                                                                               // Default 3, clamped to [1, 6].
+	MaxInPrefixImages      int                                                                               // Default 2, clamped to [1, 6].
 	PrefixMaxInputTokens   int                                                                               // Optional context token cap for prefix compaction (default DefaultPrefixMaxInputTokens).
 	UserInstructions       string                                                                            // Optional task-static user instructions included verbatim in immutable prefix system prompt.
 	WaitApproval           func(ctx context.Context, actionID string, expectedEpoch uint64) (domain.ActionResult, error)
@@ -1115,6 +1115,7 @@ func (e *Engine) runInternal(
 			Outcome:          turnOutcome,
 			Verified:         turnVerified,
 			SensitiveBlocked: isSens,
+			AnchorImage:      !isSens && !isZoomCrop && len(userImg) > 0 && turnSeq > 1 && turnVerified && sanitizeWorkingMemoryNote(assistantDec.WorkingMemory) != "" && prefixMem.Config().MaxInPrefixImages >= 3,
 			Protocol:         uProto,
 		}, isSens)
 		var aProto *ProtocolPayload
@@ -4570,7 +4571,26 @@ func filterAndCapAXElements(raw []grounding.Element, windowBounds domain.Rect, l
 
 func isEditableFocusAXRole(role string) bool {
 	r := strings.ToLower(strings.TrimSpace(role))
-	for _, tok := range []string{"textfield", "textarea", "searchfield", "combobox", "edit", "text", "gridcell", "cell", "document"} {
+	if r == "" {
+		return false
+	}
+	if r == "tab" || r == "axtab" || r == "axtabgroup" || r == "tabitem" || r == "tabcontrol" || r == "systabcontrol32" {
+		return false
+	}
+	for _, deny := range []string{
+		"static", "button", "checkbox", "check box", "menuitem", "menu item",
+		"menubar", "menu bar", "link", "slider", "switch",
+		"toolbar", "scrollbar", "scroll bar",
+	} {
+		if strings.Contains(r, deny) {
+			return false
+		}
+	}
+	for _, tok := range []string{
+		"textfield", "textarea", "searchfield", "combobox", "edit",
+		"text", "gridcell", "cell", "document", "webarea",
+		"renderwidget", "mozillawindowclass", "canvas", "sheet", "table", "grid",
+	} {
 		if strings.Contains(r, tok) {
 			return true
 		}

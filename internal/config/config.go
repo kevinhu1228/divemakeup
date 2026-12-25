@@ -293,7 +293,7 @@ const (
 	PlannerReflectSmart                = "smart"
 	PlannerReflectAlways               = "always"
 	PlannerReflectOff                  = "off"
-	DefaultPlannerMaxInPrefixImages    = 3
+	DefaultPlannerMaxInPrefixImages    = 2
 	MaxPlannerInPrefixImagesCeiling    = 6
 	DefaultServerVADSilenceMS          = 320
 	DefaultSpeculativePrestartMS       = 120
@@ -768,7 +768,7 @@ func (p PlannerConfig) EffectiveReflectMode() string {
 }
 
 // EffectiveMaxInPrefixImages returns the bounded per-request screenshot cap in multi-turn
-// prefix-cache mode (0 defaults to 3; valid configured range is 1..6).
+// prefix-cache mode (0 defaults to 2; valid configured range is 1..6).
 func (p PlannerConfig) EffectiveMaxInPrefixImages() int {
 	if p.MaxInPrefixImages <= 0 {
 		return DefaultPlannerMaxInPrefixImages
