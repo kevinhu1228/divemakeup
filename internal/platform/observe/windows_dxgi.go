@@ -495,24 +495,44 @@ func (s *dxgiOutputSession) acquireFrame(timeoutMs uint32, expectedW, expectedH 
 	}
 	var info dxgiOutDuplFrameInfo
 	var desktopRes uintptr
-	hr := uint32(comCall(s.dupl, vtblDXGIDupAcquireNextFrame,
-		uintptr(timeoutMs),
-		uintptr(unsafe.Pointer(&info)),
-		uintptr(unsafe.Pointer(&desktopRes)),
-	))
-	if hr == dxgiErrorWaitTimeout {
-		if cached, ok := s.frameCache.getOnTimeout(expectedW, expectedH); ok {
+	curTimeout := timeoutMs
+	for attempt := 0; attempt < 2; attempt++ {
+		info = dxgiOutDuplFrameInfo{}
+		desktopRes = 0
+		hr := uint32(comCall(s.dupl, vtblDXGIDupAcquireNextFrame,
+			uintptr(curTimeout),
+			uintptr(unsafe.Pointer(&info)),
+			uintptr(unsafe.Pointer(&desktopRes)),
+		))
+		if hr == dxgiErrorWaitTimeout {
+			if cached, ok := s.frameCache.getOnTimeout(expectedW, expectedH); ok {
+				return cached, hrOK, false, nil
+			}
+			return nil, hr, false, errDXGIWaitTimeout
+		}
+		if hr != hrOK || desktopRes == 0 {
+			return nil, hr, isRecoverableDXGIReset(hr), fmt.Errorf("dxgi: AcquireNextFrame failed (hr=0x%08x)", hr)
+		}
+		cached, hasDesktopUpdate := s.frameCache.onFrameAcquired(info.LastPresentTime, expectedW, expectedH)
+		if hasDesktopUpdate {
+			break
+		}
+		// Pointer-only DXGI update (LastPresentTime == 0): ppDesktopResource has no new desktop
+		// pixels, so release it immediately without invalidating the cached frame.
+		comRelease(desktopRes)
+		relHR := uint32(comCall(s.dupl, vtblDXGIDupReleaseFrame))
+		if relHR != hrOK && isRecoverableDXGIReset(relHR) {
+			return nil, relHR, true, fmt.Errorf("dxgi: ReleaseFrame after pointer-only update failed (hr=0x%08x)", relHR)
+		}
+		if cached != nil {
 			return cached, hrOK, false, nil
 		}
-		return nil, hr, false, errDXGIWaitTimeout
+		if attempt == 0 {
+			curTimeout = min(timeoutMs, uint32(60))
+			continue
+		}
+		return nil, dxgiErrorWaitTimeout, false, errDXGIWaitTimeout
 	}
-	if hr != hrOK || desktopRes == 0 {
-		return nil, hr, isRecoverableDXGIReset(hr), fmt.Errorf("dxgi: AcquireNextFrame failed (hr=0x%08x)", hr)
-	}
-	// A newer desktop frame has been acquired; invalidate any cached frame BEFORE fallible
-	// QueryInterface/GetDesc/format/copy steps so a failed read + GDI fallback can never resurrect
-	// a stale pre-change frame on a subsequent WAIT_TIMEOUT.
-	s.frameCache.clear()
 
 	// Strictly pair AcquireNextFrame with ReleaseFrame AND inspect ReleaseFrame HRESULT.
 	defer func() {

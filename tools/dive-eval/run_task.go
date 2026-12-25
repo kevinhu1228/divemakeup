@@ -549,9 +549,9 @@ func evalMintSourceTag() (uint64, error) {
 			return 0, err
 		}
 		if runtime.GOOS == "windows" {
-			u32 := binary.LittleEndian.Uint32(b[:4])
-			if u32 != 0 && (u32&0xFFFFFF00) != 0xFF515700 {
-				return uint64(u32), nil
+			u31 := binary.LittleEndian.Uint32(b[:4]) & 0x7FFFFFFF
+			if u31 != 0 {
+				return uint64(u31), nil
 			}
 			continue
 		}

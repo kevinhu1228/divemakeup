@@ -115,3 +115,38 @@ func TestDXGIFrameCacheClearedBeforeFallibleProcessingNoStaleResurrection(t *tes
 		t.Fatalf("stale frame resurrected on timeout after failed read: ok=%v img=%v", ok, got)
 	}
 }
+
+func TestDXGIFrameCachePointerOnlyUpdatePreservesCache(t *testing.T) {
+	var cache dxgiFrameCache
+	// 1. Cold cache + LastPresentTime == 0 returns (nil, false) cleanly.
+	if img, hasUpdate := cache.onFrameAcquired(0, 100, 60); hasUpdate || img != nil {
+		t.Fatalf("cold cache pointer-only update must return (nil, false), got img=%v hasUpdate=%v", img, hasUpdate)
+	}
+
+	// 2. Warm cache + LastPresentTime == 0 returns deep-copied frame and preserves cache.
+	src := makeSolidDXGITestFrame(100, 60, color.RGBA{R: 40, G: 120, B: 200, A: 255})
+	if !cache.store(src) {
+		t.Fatal("expected initial valid frame cached")
+	}
+	hit, hasUpdate := cache.onFrameAcquired(0, 100, 60)
+	if hasUpdate || hit == nil {
+		t.Fatalf("warm cache pointer-only update must return cached frame with hasDesktopUpdate=false, got img=%v hasUpdate=%v", hit, hasUpdate)
+	}
+	hit.SetRGBA(10, 10, color.RGBA{R: 255, G: 255, B: 0, A: 255})
+	hit2, hasUpdate2 := cache.onFrameAcquired(0, 100, 60)
+	if hasUpdate2 || hit2 == nil {
+		t.Fatal("subsequent pointer-only update must still hit preserved cache")
+	}
+	if got := hit2.RGBAAt(10, 10); got != (color.RGBA{R: 40, G: 120, B: 200, A: 255}) {
+		t.Fatalf("cached frame mutated through pointer-only copy: got %+v", got)
+	}
+
+	// 3. Real desktop update (LastPresentTime > 0) immediately invalidates cache before staging read.
+	img3, hasUpdate3 := cache.onFrameAcquired(123456, 100, 60)
+	if !hasUpdate3 || img3 != nil {
+		t.Fatalf("desktop update must return (nil, true), got img=%v hasUpdate=%v", img3, hasUpdate3)
+	}
+	if cache.lastFrame != nil {
+		t.Fatal("desktop update must clear lastFrame immediately before fallible staging read")
+	}
+}

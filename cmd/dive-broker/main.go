@@ -392,11 +392,12 @@ func mintRandomSourceTag() (uint64, error) {
 		}
 		if runtime.GOOS == "windows" {
 			// On 64-bit Windows 11 (26100+), win32kbase!SynthesizeMouseInput truncates
-			// MOUSEINPUT.dwExtraInfo to 32 bits before delivering to WH_MOUSE_LL; also avoid
-			// colliding with 0 or Windows Pen/Touch MI_WP_SIGNATURE (0xFF515700..0xFF5157FF).
-			u32 := binary.LittleEndian.Uint32(b[:4])
-			if u32 != 0 && (u32&0xFFFFFF00) != 0xFF515700 {
-				return uint64(u32), nil
+			// MOUSEINPUT.dwExtraInfo to 32 bits before delivering to WH_MOUSE_LL; mask to
+			// a non-zero 31-bit positive integer so zero-extension and sign-extension are
+			// identical and can never collide with Windows Pen/Touch MI_WP_SIGNATURE (0xFF5157xx).
+			u31 := binary.LittleEndian.Uint32(b[:4]) & 0x7FFFFFFF
+			if u31 != 0 {
+				return uint64(u31), nil
 			}
 			continue
 		}

@@ -269,7 +269,7 @@ type Config struct {
 	SkillGuidanceFn        func(activeWin domain.WindowIdentity, prompt string) string                       // Optional bounded non-authoritative built-in starter skill matcher.
 	ConversationMode       string                                                                            // "" / "prefix_cache" (default) or "single_turn".
 	ReflectMode            string                                                                            // "" / "smart" (default), "always", or "off".
-	MaxInPrefixImages      int                                                                               // Default 2, clamped to [1, 6].
+	MaxInPrefixImages      int                                                                               // Default 3, clamped to [1, 6].
 	PrefixMaxInputTokens   int                                                                               // Optional context token cap for prefix compaction (default DefaultPrefixMaxInputTokens).
 	UserInstructions       string                                                                            // Optional task-static user instructions included verbatim in immutable prefix system prompt.
 	WaitApproval           func(ctx context.Context, actionID string, expectedEpoch uint64) (domain.ActionResult, error)
@@ -1098,7 +1098,11 @@ func (e *Engine) runInternal(
 			histUserText = fmt.Sprintf("[Step #%d: sensitive target frame and screen context omitted from conversation history]", turnSeq)
 			userImg = nil
 		} else if isZoomCrop {
-			histUserText = histUserText + "\n[inspect_roi 2x zoom crop used transiently and omitted from history]"
+			if assistantDec.RecallStep > 0 {
+				histUserText = histUserText + "\n[recall_step archived screenshot used transiently and omitted from history]"
+			} else {
+				histUserText = histUserText + "\n[inspect_roi 2x zoom crop used transiently and omitted from history]"
+			}
 			userImg = nil
 		}
 		prefixMem.AppendTurn(PrefixTurn{
@@ -1183,6 +1187,48 @@ func (e *Engine) runInternal(
 		fullH       int
 		roiDigest   string
 	}
+	type recallFrameRecord struct {
+		seq  int
+		jpeg []byte
+	}
+	const maxRecallFrames = 12
+	var recallHistory []recallFrameRecord
+	defer func() {
+		for i := range recallHistory {
+			clear(recallHistory[i].jpeg)
+			recallHistory[i].jpeg = nil
+		}
+		recallHistory = nil
+	}()
+	recordRecallFrame := func(frameSeq int, img []byte) {
+		if frameSeq <= 0 || len(img) == 0 {
+			return
+		}
+		cp := bytes.Clone(img)
+		for i := range recallHistory {
+			if recallHistory[i].seq == frameSeq {
+				clear(recallHistory[i].jpeg)
+				recallHistory[i].jpeg = cp
+				return
+			}
+		}
+		if len(recallHistory) >= maxRecallFrames {
+			clear(recallHistory[0].jpeg)
+			recallHistory[0].jpeg = nil
+			recallHistory = append([]recallFrameRecord(nil), recallHistory[1:]...)
+		}
+		recallHistory = append(recallHistory, recallFrameRecord{seq: frameSeq, jpeg: cp})
+	}
+	findRecallFrame := func(targetSeq int) (recallFrameRecord, bool) {
+		for i := len(recallHistory) - 1; i >= 0; i-- {
+			if recallHistory[i].seq == targetSeq {
+				return recallHistory[i], true
+			}
+		}
+		return recallFrameRecord{}, false
+	}
+	var pendingRecall *recallFrameRecord
+	var latestWorkingMemory string
 	var pendingInspect *pendingInspectState
 	var lastScrollOrHighMotionAt time.Time
 	var lastObservedDigest *screenPerceptualDigest
@@ -1369,11 +1415,26 @@ func (e *Engine) runInternal(
 		}
 
 		activeImgLen := len(plannerObs.EncodedJPEG)
-		if len(inspectJPEG) > 0 {
+		isSensObs := IsSensitiveObservation(before)
+		if !isSensObs && !before.SelfPolluted && len(before.EncodedJPEG) > 0 {
+			recordRecallFrame(seq, before.EncodedJPEG)
+		}
+		var activeRecall *recallFrameRecord
+		if pendingRecall != nil {
+			if e.cfg.GroundingMode != "ax_only" && len(pendingRecall.jpeg) > 0 {
+				rc := *pendingRecall
+				activeRecall = &rc
+				inspectJPEG = nil
+				inspectTransform = nil
+			}
+			pendingRecall = nil
+		}
+		if activeRecall != nil {
+			activeImgLen = len(activeRecall.jpeg)
+		} else if len(inspectJPEG) > 0 {
 			activeImgLen = len(inspectJPEG)
 		}
 		imageAllowed := true
-		isSensObs := IsSensitiveObservation(before)
 		baseBudgetOmit := false
 		if activeImgLen > 0 && (e.cfg.MaxImagesPerTask > 0 || e.cfg.MaxImageBytesPerTask > 0) {
 			overCount := e.cfg.MaxImagesPerTask > 0 && plannerImagesSent >= e.cfg.MaxImagesPerTask
@@ -1389,6 +1450,7 @@ func (e *Engine) runInternal(
 				plannerObs.EncodedJPEG = nil
 				inspectJPEG = nil
 				inspectTransform = nil
+				activeRecall = nil
 				imageAllowed = false
 				baseBudgetOmit = true
 				if usePrefix && prefixMem != nil {
@@ -1410,7 +1472,7 @@ func (e *Engine) runInternal(
 				liveCursorPt = &cp
 			}
 		}
-		if imageAllowed && len(inspectJPEG) == 0 && len(plannerObs.EncodedJPEG) > 0 && (len(topAX) > 0 || liveCursorPt != nil) {
+		if imageAllowed && activeRecall == nil && len(inspectJPEG) == 0 && len(plannerObs.EncodedJPEG) > 0 && (len(topAX) > 0 || liveCursorPt != nil) {
 			if visJPEG, alignedAX, ok := buildPlannerVisualImage(before, topAX, liveCursorPt); ok {
 				if e.cfg.MaxImageBytesPerTask <= 0 || plannerImageBytesSent+base64EncodedBytes(int64(len(visJPEG))) <= e.cfg.MaxImageBytesPerTask {
 					plannerObs.EncodedJPEG = visJPEG
@@ -1591,14 +1653,25 @@ func (e *Engine) runInternal(
 			reqObs := plannerObs
 			reqInspectJPEG := inspectJPEG
 			reqInspectTransform := inspectTransform
+			var reqRecalledSeq int
+			var reqRecalledJPEG []byte
+			if activeRecall != nil && !baseBudgetOmit {
+				reqRecalledSeq = activeRecall.seq
+				reqRecalledJPEG = activeRecall.jpeg
+			}
 			omitScreenshot := baseBudgetOmit
 			if planAttempt > 0 {
-				// Privacy & budget invariant: inline schema-repair and anti-repeat retries NEVER resend screenshots.
+				// Privacy & budget invariant: inline schema-repair and anti-repeat retries NEVER resend screenshots,
+				// while preserving inspectTransform text bounds so crop-space coordinate repair can self-heal.
 				reqObs.EncodedJPEG = nil
 				reqInspectJPEG = nil
-				reqInspectTransform = nil
+				reqRecalledSeq = 0
+				reqRecalledJPEG = nil
 				omitScreenshot = true
 			}
+			// Surface working memory across single-turn mode, post-compaction turns, and cross-provider fallbacks
+			// (without mutating prior committed turns in prefix_cache mode).
+			reqWorkingMem := latestWorkingMemory
 			planReq := PlanRequest{
 				TaskID:           taskID,
 				Prompt:           curPrompt,
@@ -1612,6 +1685,9 @@ func (e *Engine) runInternal(
 				FocusedContext:   focusedCtxSummary,
 				InspectJPEG:      reqInspectJPEG,
 				InspectTransform: reqInspectTransform,
+				WorkingMemory:    reqWorkingMem,
+				RecalledStepSeq:  reqRecalledSeq,
+				RecalledJPEG:     reqRecalledJPEG,
 				AdvisoryHint:     repairHint,
 				SkillGuidance:    reqSkillGuidance,
 				OmitScreenshot:   omitScreenshot,
@@ -1640,12 +1716,18 @@ func (e *Engine) runInternal(
 				if omitScreenshot {
 					reqObs.EncodedJPEG = nil
 					reqInspectJPEG = nil
-					reqInspectTransform = nil
+					reqRecalledSeq = 0
+					reqRecalledJPEG = nil
 					activeImg = nil
 					nextImgBytes = 0
 					planReq.Observation = reqObs
 					planReq.InspectJPEG = nil
-					planReq.InspectTransform = nil
+					planReq.RecalledStepSeq = 0
+					planReq.RecalledJPEG = nil
+					if planAttempt == 0 {
+						reqInspectTransform = nil
+						planReq.InspectTransform = nil
+					}
 					planReq.OmitScreenshot = true
 				}
 				syncMetrics()
@@ -1672,7 +1754,9 @@ func (e *Engine) runInternal(
 					if !compacted && stripped == 0 && !omitScreenshot && len(activeImg) > 0 {
 						if shrunkJPEG, ok := shrinkJPEGFor413SameDim(activeImg); ok && len(shrunkJPEG) < len(activeImg) &&
 							(e.cfg.MaxImageBytesPerTask <= 0 || plannerImageBytesSent+base64EncodedBytes(int64(len(shrunkJPEG))) <= e.cfg.MaxImageBytesPerTask) {
-							if len(reqInspectJPEG) > 0 {
+							if len(reqRecalledJPEG) > 0 {
+								reqRecalledJPEG = shrunkJPEG
+							} else if len(reqInspectJPEG) > 0 {
 								reqInspectJPEG = shrunkJPEG
 							} else {
 								reqObs.EncodedJPEG = shrunkJPEG
@@ -1681,17 +1765,22 @@ func (e *Engine) runInternal(
 							nextImgBytes = len(shrunkJPEG)
 							planReq.Observation = reqObs
 							planReq.InspectJPEG = reqInspectJPEG
+							planReq.RecalledJPEG = reqRecalledJPEG
 							retryUseful = true
 						} else {
 							omitScreenshot = true
 							reqObs.EncodedJPEG = nil
 							reqInspectJPEG = nil
 							reqInspectTransform = nil
+							reqRecalledSeq = 0
+							reqRecalledJPEG = nil
 							activeImg = nil
 							nextImgBytes = 0
 							planReq.Observation = reqObs
 							planReq.InspectJPEG = nil
 							planReq.InspectTransform = nil
+							planReq.RecalledStepSeq = 0
+							planReq.RecalledJPEG = nil
 							planReq.OmitScreenshot = true
 							retryUseful = true
 						}
@@ -1728,7 +1817,7 @@ func (e *Engine) runInternal(
 					}
 				}
 				turnReqUserText = buildFastActUserPromptText(planReq)
-				turnUsedZoomCrop = len(reqInspectJPEG) > 0
+				turnUsedZoomCrop = len(reqInspectJPEG) > 0 || len(reqRecalledJPEG) > 0
 				if !omitScreenshot && !isSensObs && !turnUsedZoomCrop && len(reqObs.EncodedJPEG) > 0 {
 					turnHistImg = reqObs.EncodedJPEG
 				} else {
@@ -1757,6 +1846,15 @@ func (e *Engine) runInternal(
 				res.Detail = pErr.Error()
 				res.Checkpoint = buildCheckpoint(false, true)
 				return res, pErr
+			}
+			// Never persist model-emitted working_memory from sensitive observations (even in full_auto).
+			if !isSensObs {
+				if wm := sanitizeWorkingMemoryNote(plan.WorkingMemory); wm != "" {
+					latestWorkingMemory = wm
+					if prefixMem != nil {
+						prefixMem.SetWorkingMemory(wm)
+					}
+				}
 			}
 			if cq := sanitizePlannerText(plan.ClarifyQuestion); cq != "" {
 				res.Status = RunPausedClarification
@@ -1858,6 +1956,10 @@ func (e *Engine) runInternal(
 				res.Checkpoint = buildCheckpoint(false, true)
 				return res, nil
 			}
+			if plan.RecallStep > 0 && plan.Action == nil {
+				planTerminal = true
+				break
+			}
 			if plan.InspectROI != nil && plan.Action == nil {
 				planTerminal = true
 				break
@@ -1908,6 +2010,26 @@ func (e *Engine) runInternal(
 				res.Checkpoint = buildCheckpoint(false, true)
 				return res, vErr
 			}
+			if inspectTransform != nil && len(batchActions) > 0 && batchElemIDs[0] == 0 {
+				probeAct := batchActions[0]
+				if mapErr := mapActionCropToFull(&probeAct, *inspectTransform); mapErr != nil {
+					maxX := max(inspectTransform.OutputWidth-1, 0)
+					maxY := max(inspectTransform.OutputHeight-1, 0)
+					cErr := &SchemaValidationError{
+						Reason: fmt.Sprintf("Inspect Zoom Active crop dimensions are %dx%d px (valid x: 0..%d, y: 0..%d), but action[0] coordinates fell outside zoomed image bounds (%v); return coordinates strictly inside 0..%d x 0..%d of the zoomed crop or specify a 1-based element_id",
+							inspectTransform.OutputWidth, inspectTransform.OutputHeight, maxX, maxY, mapErr, maxX, maxY),
+					}
+					if schemaRetries < maxSchemaRepairRetries {
+						schemaRetries++
+						repairHint = formatSchemaRepairHint(cErr)
+						continue
+					}
+					res.Status = RunPausedRejected
+					res.Detail = fmt.Sprintf("classic: map inspect crop coordinates to full frame failed: %v", mapErr)
+					res.Checkpoint = buildCheckpoint(false, true)
+					return res, cErr
+				}
+			}
 			if softUnchangedAntiRepeatActive && consecutiveUnchanged > 0 && strings.TrimSpace(lastUnchangedActionKey) != "" && batchActions[0].Kind != domain.ActionWait {
 				candFirst, _, rErr := resolveActionTarget(0, batchActions[0], batchElemIDs[0], before, plan.Summary)
 				if rErr != nil {
@@ -1946,6 +2068,60 @@ func (e *Engine) runInternal(
 				return res, nil
 			}
 			advisoryHint = "Previous planning turn refused without proposing a safe action; either propose a valid bounded action, ask a clarification question, or return done=true."
+			continue
+		}
+		// 2a-0. Zero-side-effect read-only historical frame recall step (purely in-memory, zero OS write).
+		if planTerminal && plan.RecallStep > 0 && plan.Action == nil {
+			if e.cfg.GroundingMode == "ax_only" {
+				res.Status = RunPausedPrivacy
+				res.Detail = "classic: recall_step screenshot access is forbidden in ax_only mode"
+				res.Checkpoint = buildCheckpoint(false, true)
+				return res, errors.New(res.Detail)
+			}
+			actionID := fmt.Sprintf("%s-s%03d", taskID, seq)
+			res.StepsRun++
+			lastStepWasVerifiedProgress = false
+			found, ok := findRecallFrame(plan.RecallStep)
+			if !ok || plan.RecallStep >= seq {
+				var avail []string
+				for _, rf := range recallHistory {
+					if rf.seq < seq {
+						avail = append(avail, fmt.Sprintf("#%d", rf.seq))
+					}
+				}
+				msg := fmt.Sprintf("recall_step %d is unavailable", plan.RecallStep)
+				if len(avail) > 0 {
+					msg += " (available steps: " + strings.Join(avail, ", ") + ")"
+				}
+				res.Transcript = append(res.Transcript, StepTranscript{
+					Seq:        seq,
+					ActionID:   actionID,
+					ActionKind: "recall_frame",
+					Summary:    sanitizePlannerText(msg),
+					Outcome:    "failed",
+					Verified:   false,
+				})
+				commitTurnPair(seq, curGoalVer, turnReqUserText, turnHistImg, isSensObs, true, turnCallTarget, plan, turnCallMeta, "recall_frame unavailable", "failed", false)
+				advisoryHint = msg + "; continue with the live screen or choose an available step number."
+				seq++
+				continue
+			}
+			rcCopy := recallFrameRecord{seq: found.seq, jpeg: bytes.Clone(found.jpeg)}
+			pendingRecall = &rcCopy
+			sum := firstNonEmpty(plan.Summary, fmt.Sprintf("recalled archived screenshot from step #%d", found.seq))
+			recEntry := StepTranscript{
+				Seq:        seq,
+				ActionID:   actionID,
+				ActionKind: "recall_frame",
+				Summary:    sum,
+				Outcome:    "verified",
+				Verified:   true,
+			}
+			res.Transcript = append(res.Transcript, recEntry)
+			commitTurnPair(seq, curGoalVer, turnReqUserText, turnHistImg, isSensObs, true, turnCallTarget, plan, turnCallMeta, sum, "verified", true)
+			oscillating = false
+			advisoryHint = textInterruptNotePending
+			seq++
 			continue
 		}
 		// 2a. Zero-side-effect read-only 2x zoom inspect step (v0.5.3): consumes 1 step budget,
@@ -2754,58 +2930,73 @@ func (e *Engine) runInternal(
 					isDiscretePointerClick(act.Kind) &&
 					!act.Irreversible &&
 					act.BaseRisk < domain.RiskL3HighRisk &&
-					len(batchActions) == 1 &&
 					(pvRes.LatestSnapshot == nil || (!pvRes.LatestSnapshot.SelfPolluted && (len(stepBefore.EncodedJPEG) == 0 || len(pvRes.LatestSnapshot.EncodedJPEG) > 0))) {
-					if fErr := finalizeWithLabel(domain.OutcomeSubmitted, outcomeSubmittedNoVisualDelta, false, textInterruptNote); fErr != nil {
-						res.Status = RunPausedUnknown
-						res.Detail = fmt.Sprintf("finalize soft-unchanged step failed: %v", fErr)
-						res.Checkpoint = buildCheckpoint(true, false)
-						return res, fErr
+					clickedEl := resolveClickAXElement(batchElemIDs[bi], topAX, rawAXEls, act.TargetPoint, stepBefore)
+					isEditableOrUnknownAX := clickedEl == nil || isEditableFocusAXRole(clickedEl.Role)
+					isSameWindowFollowupInput := bi+1 < len(batchActions) &&
+						batchActions[bi+1].Kind == domain.ActionText &&
+						!IsSensitiveObservation(after) &&
+						after.ActiveWindow.WindowID != "" &&
+						after.ActiveWindow.WindowID == stepBefore.ActiveWindow.WindowID &&
+						after.ActiveWindow.PID == stepBefore.ActiveWindow.PID &&
+						after.ActiveWindow.Title == stepBefore.ActiveWindow.Title &&
+						after.TopModalWindow == nil &&
+						isEditableOrUnknownAX
+					if len(batchActions) == 1 || isSameWindowFollowupInput {
+						if fErr := finalizeWithLabel(domain.OutcomeSubmitted, outcomeSubmittedNoVisualDelta, false, textInterruptNote); fErr != nil {
+							res.Status = RunPausedUnknown
+							res.Detail = fmt.Sprintf("finalize soft-unchanged step failed: %v", fErr)
+							res.Checkpoint = buildCheckpoint(true, false)
+							return res, fErr
+						}
+						consecutiveDriftRetries = 0
+						batchTurnOutcome = outcomeSubmittedNoVisualDelta
+						batchTurnVerified = false
+						batchTurnSummary = firstNonEmpty(act.Summary, batchTurnSummary)
+						latestObsForReflect = after
+						seq++
+						nextSeq = seq
+						bucket := actionBucketKey(act)
+						consecutiveUnchanged++
+						if lastUnchangedActionKey == bucket {
+							sameActionUnchanged++
+						} else {
+							sameActionUnchanged = 1
+							lastUnchangedActionKey = bucket
+						}
+						softUnchangedAntiRepeatActive = true
+						lastStepWasVerifiedProgress = false
+						lastActionUnconfirmedHighRisk = false
+						consecutiveWaits = 0
+						pendingWaitBaseline = nil
+						batchHasNonWait = true
+						recordActionForOscillation(bucket, false)
+						stepBefore = after
+						prevSubActionKind = act.Kind
+						lastBatchActionKey = bucket
+						lastNonWaitActionKey = bucket
+						pendingVerifiedBefore = nil
+						if consecutiveUnchanged >= e.cfg.UnchangedScreenLimit {
+							res.Status = RunPausedUnchangedScreen
+							res.Detail = fmt.Sprintf("click produced no visible UI change across %d consecutive attempts (%s)", consecutiveUnchanged, detail)
+							res.Checkpoint = buildCheckpoint(false, true)
+							return res, nil
+						}
+						if consecutiveOscillations >= maxConsecutiveOscillations {
+							res.Status = RunPausedUnchangedScreen
+							res.Detail = fmt.Sprintf("repeated action oscillation detected across %d consecutive turns; paused safely", consecutiveOscillations)
+							res.Checkpoint = buildCheckpoint(false, true)
+							return res, nil
+						}
+						if isSameWindowFollowupInput && e.epochValid(startEpoch) {
+							continue
+						}
+						advisoryHint = appendAdvisoryIfMissing(
+							fmt.Sprintf("Reflection [Level %d/3]: Previous click at (%.0f, %.0f) produced no visible UI change after 480ms; do NOT click the exact same coordinates again — try inspect_roi (2x zoom), wait (for page load/animation), a keyboard shortcut, scrolling, switching window focus, or finish if the goal is already satisfied.", min(consecutiveUnchanged, 2), act.TargetPoint.X, act.TargetPoint.Y),
+							textInterruptNote,
+						)
+						break batchLoop
 					}
-					consecutiveDriftRetries = 0
-					batchTurnOutcome = outcomeSubmittedNoVisualDelta
-					batchTurnVerified = false
-					batchTurnSummary = firstNonEmpty(act.Summary, batchTurnSummary)
-					latestObsForReflect = after
-					seq++
-					nextSeq = seq
-					bucket := actionBucketKey(act)
-					consecutiveUnchanged++
-					if lastUnchangedActionKey == bucket {
-						sameActionUnchanged++
-					} else {
-						sameActionUnchanged = 1
-						lastUnchangedActionKey = bucket
-					}
-					softUnchangedAntiRepeatActive = true
-					lastStepWasVerifiedProgress = false
-					lastActionUnconfirmedHighRisk = false
-					consecutiveWaits = 0
-					pendingWaitBaseline = nil
-					batchHasNonWait = true
-					recordActionForOscillation(bucket, false)
-					stepBefore = after
-					prevSubActionKind = act.Kind
-					lastBatchActionKey = bucket
-					lastNonWaitActionKey = bucket
-					pendingVerifiedBefore = nil
-					if consecutiveUnchanged >= e.cfg.UnchangedScreenLimit {
-						res.Status = RunPausedUnchangedScreen
-						res.Detail = fmt.Sprintf("click produced no visible UI change across %d consecutive attempts (%s)", consecutiveUnchanged, detail)
-						res.Checkpoint = buildCheckpoint(false, true)
-						return res, nil
-					}
-					if consecutiveOscillations >= maxConsecutiveOscillations {
-						res.Status = RunPausedUnchangedScreen
-						res.Detail = fmt.Sprintf("repeated action oscillation detected across %d consecutive turns; paused safely", consecutiveOscillations)
-						res.Checkpoint = buildCheckpoint(false, true)
-						return res, nil
-					}
-					advisoryHint = appendAdvisoryIfMissing(
-						fmt.Sprintf("Reflection [Level %d/3]: Previous click at (%.0f, %.0f) produced no visible UI change after 480ms; do NOT click the exact same coordinates again — try inspect_roi (2x zoom), wait (for page load/animation), a keyboard shortcut, scrolling, switching window focus, or finish if the goal is already satisfied.", min(consecutiveUnchanged, 2), act.TargetPoint.X, act.TargetPoint.Y),
-						textInterruptNote,
-					)
-					break batchLoop
 				}
 				if ok && pvRes.SoftUnchanged && !act.Irreversible && act.BaseRisk < domain.RiskL3HighRisk {
 					softLabel := outcomeSubmittedSoftUnchanged
@@ -4375,6 +4566,16 @@ func filterAndCapAXElements(raw []grounding.Element, windowBounds domain.Rect, l
 		out[i] = r.el
 	}
 	return out
+}
+
+func isEditableFocusAXRole(role string) bool {
+	r := strings.ToLower(strings.TrimSpace(role))
+	for _, tok := range []string{"textfield", "textarea", "searchfield", "combobox", "edit", "text", "gridcell", "cell", "document"} {
+		if strings.Contains(r, tok) {
+			return true
+		}
+	}
+	return false
 }
 
 func resolveClickAXElement(

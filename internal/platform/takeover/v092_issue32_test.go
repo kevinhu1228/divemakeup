@@ -110,6 +110,48 @@ func TestV092WindowsStrippedInjectedEventBoundaries(t *testing.T) {
 		t.Fatalf("armed injected click with wrong 32-bit ExtraInfo must trigger takeover, got fired=%v sig=%+v", fired, sig)
 	}
 
+	// 1c. Armed + same-IL injected + win32k 32-bit sign-extended dwExtraInfo MUST pass when bit 31 is set,
+	// while mismatched low-32 or corrupted high-32 MUST reject.
+	const signExtExpected uint64 = 0x51A7BEEF87654321
+	wSign := newWithRunner(&fakeRunner{}, Options{ExpectedSourceTag: signExtExpected})
+	wSign.SetAutomationActive(true)
+	if sig, fired := wSign.processRawEvent(rawInputEvent{
+		kind:      rawMouseClick,
+		sourceTag: 0xFFFFFFFF87654321,
+		injected:  true,
+		winFlags:  0x01,
+		extraZero: false,
+		hasPoint:  true,
+		point:     domain.Point{X: 320, Y: 240},
+		detail:    "windows physical mouse click",
+	}); fired {
+		t.Fatalf("armed same-IL injected click with sign-extended 32-bit ExtraInfo must not trigger takeover, got %+v", sig)
+	}
+	if sig, fired := wSign.processRawEvent(rawInputEvent{
+		kind:      rawMouseClick,
+		sourceTag: 0xFFFFFFFF87654322,
+		injected:  true,
+		winFlags:  0x01,
+		extraZero: false,
+		hasPoint:  true,
+		point:     domain.Point{X: 320, Y: 240},
+		detail:    "windows physical mouse click",
+	}); !fired || sig.Reason != domain.RevokeHumanTakeover {
+		t.Fatalf("mismatched sign-extended 32-bit ExtraInfo must trigger takeover, got fired=%v sig=%+v", fired, sig)
+	}
+	if sig, fired := wSign.processRawEvent(rawInputEvent{
+		kind:      rawMouseClick,
+		sourceTag: 0xDEADBEEF87654321,
+		injected:  true,
+		winFlags:  0x01,
+		extraZero: false,
+		hasPoint:  true,
+		point:     domain.Point{X: 320, Y: 240},
+		detail:    "windows physical mouse click",
+	}); !fired || sig.Reason != domain.RevokeHumanTakeover {
+		t.Fatalf("corrupted high-32 ExtraInfo must trigger takeover, got fired=%v sig=%+v", fired, sig)
+	}
+
 	// Also exempted during post-automation grace window.
 	w.SetAutomationActive(false)
 	advance(200 * time.Millisecond)

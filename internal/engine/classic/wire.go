@@ -205,6 +205,8 @@ type PlanWire struct {
 	Done            bool            `json:"done"`
 	Summary         string          `json:"summary"`
 	Thought         string          `json:"thought,omitempty"`
+	WorkingMemory   string          `json:"working_memory,omitempty"`
+	RecallStep      int             `json:"recall_step,omitempty"`
 	ClarifyQuestion string          `json:"clarify_question,omitempty"`
 	Refused         bool            `json:"refused,omitempty"`
 	InspectROI      *InspectROIWire `json:"inspect_roi,omitempty"`
@@ -393,10 +395,18 @@ func (w PlanWire) toDecision() (PlanDecision, error) {
 		Done:            w.Done,
 		Summary:         sanitizePlannerText(w.Summary),
 		Thought:         sanitizePlannerText(w.Thought),
+		WorkingMemory:   sanitizeWorkingMemoryNote(w.WorkingMemory),
 		ClarifyQuestion: sanitizePlannerText(w.ClarifyQuestion),
 		Refused:         w.Refused,
 	}
 	if dec.Done || dec.ClarifyQuestion != "" || dec.Refused {
+		return dec, nil
+	}
+	if w.RecallStep != 0 {
+		if w.RecallStep < 1 {
+			return PlanDecision{}, &SchemaValidationError{Reason: "recall_step must be a positive 1-based step number"}
+		}
+		dec.RecallStep = w.RecallStep
 		return dec, nil
 	}
 	if w.InspectROI != nil {

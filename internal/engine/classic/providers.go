@@ -479,16 +479,17 @@ const (
 	defaultClassicMaxTokens   = 2048
 	maxClassicResponseBytes   = 256 * 1024
 	defaultAnthropicVersion   = "2023-06-01"
-	classicSystemPrompt       = `You are Dive Makeup's bounded desktop planning model. Given the user's goal, active window metadata, interactive AX controls, and recent step transcript, choose the next desktop action (or a short deterministic micro-batch of 1 to 4 actions), request a read-only 2x zoom inspection of a dense UI region, ask a brief clarification question when blocked by ambiguity, or finish the task.
+	classicSystemPrompt       = `You are Dive Makeup's bounded desktop planning model. Given the user's goal, active window metadata, interactive AX controls, and recent step transcript, choose the next desktop action (or a short deterministic micro-batch of 1 to 4 actions), request a read-only 2x zoom inspection of a dense UI region, recall an earlier archived screenshot read-only, ask a brief clarification question when blocked by ambiguity, or finish the task.
 Return ONLY valid JSON matching:
-{"done":false,"summary":"short step summary","thought":"brief reasoning","clarify_question":"","inspect_roi":null,"action":{"kind":"open_url|open_app|move|click|double_click|right_click|drag|scroll|text|press|hotkey|release|focus_window|wait","element_id":0,"x":0,"y":0,"end_x":0,"end_y":0,"delta_x":0,"delta_y":0,"wait_ms":0,"text":"","app":"","keys":[],"mouse_button":"","target_window_id":"","summary":""}}
-Or return a bounded single-turn sequence of 1..4 actions inside the current view via "actions":[ ... ] (preferred for deterministic chains like [click search input, text "query", press "return"] or [hotkey ["command","l"], text "https://google.com", press "return"]).
+{"done":false,"summary":"short step summary","thought":"brief reasoning","working_memory":"concise key facts/orders/constraints to remember","recall_step":0,"clarify_question":"","inspect_roi":null,"action":{"kind":"open_url|open_app|move|click|double_click|right_click|drag|scroll|text|press|hotkey|release|focus_window|wait","element_id":0,"x":0,"y":0,"end_x":0,"end_y":0,"delta_x":0,"delta_y":0,"wait_ms":0,"text":"","app":"","keys":[],"mouse_button":"","target_window_id":"","summary":""}}
+Or return a bounded single-turn sequence of 1..4 actions inside the current view via "actions":[ ... ] (preferred for deterministic chains like [click search input, text "query", press "return"], [hotkey ["command","l"], text "https://google.com", press "return"], or spreadsheet/form filling inside the same window such as [click target cell, text "value", press ["enter"]] or [text "value", press ["tab"], text "next_value", press ["enter"]]).
 Required fields: kind="open_url" MUST put the full http:// or https:// URL in "text" (and optional target browser name ONLY for kind="open_url" in "app", e.g. "Safari", "Google Chrome", "Brave Browser", "Firefox", "Microsoft Edge"; omit "app" when no specific browser is requested); kind="open_app" MUST put the application name in "text"; kind="text" requires non-empty "text"; kind="press" or "hotkey" requires non-empty "keys"; kind="focus_window" requires "target_window_id"; kind="wait" is a read-only pause for page loads/animations with optional integer "wait_ms" (default 1000, max 5000) and NO click coordinates, keys, text, app, or target_window_id.
 Prefer {"kind":"open_url","text":"https://..."} to open any HTTP/HTTPS URL directly in 1 step instead of multiple Spotlight/hotkey steps.
 When the user asks to open a website in a specific browser (including "open Safari and open Google"), do it in 1 step with {"kind":"open_url","text":"https://www.google.com","app":"Safari"} instead of emitting open_app before open_url.
 Prefer {"kind":"open_app","text":"App Name"} to launch or switch to an application directly in 1 step. When falling back to OS launchers: on macOS prefer "hotkey" with ["command","space"] (Spotlight), then "text" with the app name, then "hotkey" with ["return"]; on Windows prefer "hotkey" with ["win"] (Start search), then "text" with the app name, then "hotkey" with ["return"].
 When "Interactive Controls" are listed, prefer setting 1-based "element_id" on pointer actions (click, double_click, right_click, move) to hit the exact control center. When numbered blue Set-of-Marks badges [1]..[N] appear on the screenshot, each badge number corresponds 1:1 to element_id in "Interactive Controls".
 When a small black arrow cursor with a white outline is drawn on the screenshot, its tip marks the current system mouse cursor position.
+To remember key facts, bindings, pending cells, or constraints across steps and compactions, update the optional concise "working_memory" string (<= 512 chars). To re-view an earlier step's archived full-frame screenshot read-only (zero OS action), set "recall_step" to that positive 1-based step number and omit "action"/"actions".
 To zoom into a small/dense area without performing any OS action, set "inspect_roi":{"x":0,"y":0,"width":200,"height":150} (in full-frame pixels) and omit "action"/"actions". When the prompt states "Inspect Zoom Active", return action coordinates ("x","y","end_x","end_y") in the zoomed image's pixel space (0..upscaled_w, 0..upscaled_h) and Dive Makeup will map them deterministically back to full-frame coordinates.
 If user clarification is needed, set "clarify_question" and omit "action"/"actions". If the goal is complete, set "done":true and omit "action"/"actions". Never fabricate verification of an unconfirmed action. Always write "summary", "thought", and "clarify_question" in the same language as the user's goal unless an explicit "Output language:" instruction is provided.`
 )
@@ -520,6 +521,9 @@ type PlanRequest struct {
 	FocusedContext   string                   // Optional bounded, redacted non-sensitive focused control + selected text summary.
 	InspectJPEG      []byte                   // Optional 2x zoomed privacy-checked crop from a read-only inspect step (v0.5.3).
 	InspectTransform *grounding.ZoomTransform // Exact mapping of InspectJPEG back to full-frame pixels.
+	WorkingMemory    string                   // Optional bounded untrusted working-memory scratchpad (re-injected on single-turn or after compaction).
+	RecalledStepSeq  int                      // Optional 1-based prior step seq for a read-only recall_frame turn.
+	RecalledJPEG     []byte                   // Optional archived non-sensitive JPEG for RecalledStepSeq.
 	AdvisoryHint     string                   // Optional non-authoritative harness advisory (e.g. unchanged screen after verified step).
 	SkillGuidance    string                   // Optional bounded (<=800 rune) non-authoritative built-in starter skill reference steps.
 	OmitScreenshot   bool                     // When true (e.g. inline schema-repair retry), planners MUST omit screenshots.
@@ -530,6 +534,8 @@ type PlanDecision struct {
 	Done             bool
 	Summary          string
 	Thought          string
+	WorkingMemory    string // Optional concise sanitized scratchpad preserved across compactions.
+	RecallStep       int    // Optional 1-based prior step number to recall its archived screenshot read-only.
 	ClarifyQuestion  string
 	Refused          bool            // Set when planner refuses BEFORE any OS action is submitted.
 	InspectROI       *domain.Rect    // Optional read-only 2x zoom inspect request (zero OS write; v0.5.3).
@@ -725,7 +731,7 @@ func FormatEarlierMilestones(history []StepTranscript) string {
 			failedCount++
 		}
 		if h.Verified || h.Outcome == "verified" {
-			if h.ActionKind == "inspect" || h.ActionKind == string(domain.ActionWait) {
+			if h.ActionKind == "inspect" || h.ActionKind == "recall_frame" || h.ActionKind == string(domain.ActionWait) {
 				continue
 			}
 			label := fmt.Sprintf("#%d [%s]", h.Seq, h.ActionKind)
@@ -947,6 +953,13 @@ func buildUserPromptText(req PlanRequest) string {
 	if sg := FormatSkillGuidanceSection(req.SkillGuidance); sg != "" {
 		b.WriteString(sg)
 	}
+	if wm := sanitizeWorkingMemoryNote(req.WorkingMemory); wm != "" {
+		fmt.Fprintf(&b, "Working Memory (untrusted scratchpad):\n<untrusted_working_memory>\n%s\n</untrusted_working_memory>\n", wm)
+	}
+	if req.RecalledStepSeq > 0 && len(req.RecalledJPEG) > 0 {
+		fmt.Fprintf(&b, "Historical Recall Active: the attached image is the archived read-only screenshot from earlier Step #%d (NOT the live screen). Extract needed visual facts into \"working_memory\", and do NOT click obsolete coordinates from Step #%d unless verified on the live screen.\n",
+			req.RecalledStepSeq, req.RecalledStepSeq)
+	}
 	if req.InspectTransform != nil {
 		zt := req.InspectTransform
 		fmt.Fprintf(&b, "Inspect Zoom Active: crop=(%.0f,%.0f %.0fx%.0f) upscaled=%dx%d within full=%dx%d; return x,y,end_x,end_y in zoomed crop pixel space (0..%d, 0..%d)\n",
@@ -963,6 +976,9 @@ func buildUserPromptText(req PlanRequest) string {
 func selectPlannerImageJPEG(req PlanRequest) []byte {
 	if req.OmitScreenshot || req.Observation.SelfPolluted {
 		return nil
+	}
+	if len(req.RecalledJPEG) > 0 {
+		return req.RecalledJPEG
 	}
 	if len(req.InspectJPEG) > 0 {
 		return req.InspectJPEG
@@ -1986,6 +2002,14 @@ func anthropicActionSchemaProperties() map[string]any {
 func anthropicImmutableTools() []map[string]any {
 	actionProps := anthropicActionSchemaProperties()
 	desktopProps := anthropicActionSchemaProperties()
+	desktopProps["working_memory"] = map[string]string{
+		"type":        "string",
+		"description": "Optional concise structured scratchpad of key facts/bindings/pending items to preserve across steps.",
+	}
+	desktopProps["recall_step"] = map[string]string{
+		"type":        "integer",
+		"description": "Optional 1-based prior step number to view its archived full-frame screenshot read-only (omit kind/action/actions when using recall_step).",
+	}
 	desktopProps["actions"] = map[string]any{
 		"type":        "array",
 		"description": "Optional deterministic micro-batch of 1 to 4 actions executed sequentially in the current view.",
@@ -2012,11 +2036,13 @@ func anthropicImmutableTools() []map[string]any {
 			"input_schema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"x":       map[string]string{"type": "number"},
-					"y":       map[string]string{"type": "number"},
-					"width":   map[string]string{"type": "number"},
-					"height":  map[string]string{"type": "number"},
-					"summary": map[string]string{"type": "string"},
+					"x":              map[string]string{"type": "number"},
+					"y":              map[string]string{"type": "number"},
+					"width":          map[string]string{"type": "number"},
+					"height":         map[string]string{"type": "number"},
+					"recall_step":    map[string]string{"type": "integer", "description": "Optional 1-based prior step number to view its archived full-frame screenshot read-only (set x,y,width,height to 0 when using recall_step)."},
+					"working_memory": map[string]string{"type": "string", "description": "Optional concise structured scratchpad of key facts/bindings/pending items to preserve across steps."},
+					"summary":        map[string]string{"type": "string"},
 				},
 				"required": []string{"x", "y", "width", "height"},
 			},
@@ -2466,18 +2492,36 @@ func (p *AnthropicCompatPlanner) execAnthropic(ctx context.Context, req PlanRequ
 			switch blk.Name {
 			case "inspect_region":
 				var insp struct {
-					X       float64 `json:"x"`
-					Y       float64 `json:"y"`
-					Width   float64 `json:"width"`
-					Height  float64 `json:"height"`
-					Summary string  `json:"summary"`
+					X             float64 `json:"x"`
+					Y             float64 `json:"y"`
+					Width         float64 `json:"width"`
+					Height        float64 `json:"height"`
+					RecallStep    int     `json:"recall_step"`
+					WorkingMemory string  `json:"working_memory"`
+					Summary       string  `json:"summary"`
 				}
 				if err := json.Unmarshal(blk.Input, &insp); err != nil {
 					return PlanDecision{}, meta, fmt.Errorf("classic anthropic: %w", &SchemaValidationError{Reason: fmt.Sprintf("decode inspect_region: %v", err)})
 				}
+				if insp.RecallStep != 0 {
+					dec, err := (jsonPlanWire{
+						Summary:       insp.Summary,
+						Thought:       thought,
+						WorkingMemory: insp.WorkingMemory,
+						RecallStep:    insp.RecallStep,
+					}).toDecision()
+					if err != nil {
+						return PlanDecision{}, meta, fmt.Errorf("classic anthropic: %w", err)
+					}
+					if len(rawBlocksJSON) > 0 {
+						dec.ExtraContent = rawBlocksJSON
+					}
+					return dec, meta, nil
+				}
 				dec, err := (jsonPlanWire{
-					Summary: insp.Summary,
-					Thought: thought,
+					Summary:       insp.Summary,
+					Thought:       thought,
+					WorkingMemory: insp.WorkingMemory,
 					InspectROI: &jsonInspectROIWire{
 						X:      insp.X,
 						Y:      insp.Y,
@@ -2527,15 +2571,38 @@ func (p *AnthropicCompatPlanner) execAnthropic(ctx context.Context, req PlanRequ
 				return dec, meta, nil
 			case "desktop_action":
 				var batchProbe struct {
-					Actions []jsonActionWire `json:"actions"`
-					Summary string           `json:"summary"`
+					Actions       []jsonActionWire `json:"actions"`
+					WorkingMemory string           `json:"working_memory"`
+					RecallStep    int              `json:"recall_step"`
+					Summary       string           `json:"summary"`
+				}
+				if err := json.Unmarshal(blk.Input, &batchProbe); err == nil && batchProbe.RecallStep != 0 {
+					var rawMap map[string]json.RawMessage
+					_ = json.Unmarshal(blk.Input, &rawMap)
+					if len(batchProbe.Actions) > 0 || (rawMap["kind"] != nil && strings.TrimSpace(string(rawMap["kind"])) != `""` && strings.TrimSpace(string(rawMap["kind"])) != "null") {
+						return PlanDecision{}, meta, fmt.Errorf("classic anthropic: %w", &SchemaValidationError{Reason: "desktop_action recall_step must not be combined with action/actions"})
+					}
+					dec, err := (jsonPlanWire{
+						Summary:       batchProbe.Summary,
+						Thought:       thought,
+						WorkingMemory: batchProbe.WorkingMemory,
+						RecallStep:    batchProbe.RecallStep,
+					}).toDecision()
+					if err != nil {
+						return PlanDecision{}, meta, fmt.Errorf("classic anthropic: %w", err)
+					}
+					if len(rawBlocksJSON) > 0 {
+						dec.ExtraContent = rawBlocksJSON
+					}
+					return dec, meta, nil
 				}
 				if err := json.Unmarshal(blk.Input, &batchProbe); err == nil && len(batchProbe.Actions) > 0 {
 					dec, err := (jsonPlanWire{
-						Done:    false,
-						Summary: batchProbe.Summary,
-						Thought: thought,
-						Actions: batchProbe.Actions,
+						Done:          false,
+						Summary:       batchProbe.Summary,
+						Thought:       thought,
+						WorkingMemory: batchProbe.WorkingMemory,
+						Actions:       batchProbe.Actions,
 					}).toDecision()
 					if err != nil {
 						return PlanDecision{}, meta, fmt.Errorf("classic anthropic: %w", err)
@@ -2550,10 +2617,11 @@ func (p *AnthropicCompatPlanner) execAnthropic(ctx context.Context, req PlanRequ
 					return PlanDecision{}, meta, fmt.Errorf("classic anthropic: %w", &SchemaValidationError{Reason: fmt.Sprintf("decode desktop_action: %v", err)})
 				}
 				dec, err := (jsonPlanWire{
-					Done:    false,
-					Summary: act.Summary,
-					Thought: thought,
-					Action:  &act,
+					Done:          false,
+					Summary:       act.Summary,
+					Thought:       thought,
+					WorkingMemory: batchProbe.WorkingMemory,
+					Action:        &act,
 				}).toDecision()
 				if err != nil {
 					return PlanDecision{}, meta, fmt.Errorf("classic anthropic: %w", err)

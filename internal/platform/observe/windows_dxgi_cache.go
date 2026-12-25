@@ -60,3 +60,21 @@ func (c *dxgiFrameCache) clear() {
 	}
 	c.lastFrame = nil
 }
+
+// onFrameAcquired classifies a successful AcquireNextFrame call using MSDN's
+// DXGI_OUTDUPL_FRAME_INFO.LastPresentTime contract:
+//   - lastPresentTime == 0: pointer-only update (desktop image did NOT change). Preserve
+//     lastFrame and return a deep copy when warm (or nil when cold) with hasDesktopUpdate=false.
+//   - lastPresentTime != 0: real desktop update arrived. Clear lastFrame immediately before
+//     fallible texture mapping so a failed read + GDI fallback can never resurrect a stale frame.
+func (c *dxgiFrameCache) onFrameAcquired(lastPresentTime int64, expectedW, expectedH int) (cached *image.RGBA, hasDesktopUpdate bool) {
+	if lastPresentTime == 0 {
+		img, ok := c.getOnTimeout(expectedW, expectedH)
+		if ok {
+			return img, false
+		}
+		return nil, false
+	}
+	c.clear()
+	return nil, true
+}
