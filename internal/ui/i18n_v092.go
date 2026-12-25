@@ -353,6 +353,26 @@ var v092I18nDict = map[string]locale8{
 		es: "Conexión lenta, esperando respuesta…",
 		fr: "Connexion lente, réponse en attente…",
 	},
+	"voice_reply_timeout_draft_restored": {
+		zh: "语音回复超时，已将你的话保留到输入框，可直接编辑或重试",
+		tw: "語音回覆逾時，已將你的話保留到輸入框，可直接編輯或重試",
+		en: "Voice reply timed out. Your words were saved in the input box to edit or retry.",
+		ja: "音声の応答がタイムアウトしました。内容は入力欄に保持されているため、編集または再試行できます。",
+		de: "Sprachantwort abgelaufen. Deine Eingabe wurde im Textfeld behalten – bearbeite oder versuche es erneut.",
+		ko: "음성 응답 시간이 초과되었습니다. 말씀하신 내용을 입력창에 남겨 두었으니 수정하거나 다시 시도하세요.",
+		es: "La respuesta de voz agotó el tiempo. Tu mensaje quedó en el cuadro para editarlo o reintentarlo.",
+		fr: "Délai de réponse vocale dépassé. Vos paroles ont été conservées dans le champ pour les modifier ou réessayer.",
+	},
+	"handsfree_silence_auto_paused": {
+		zh: "5 分钟未说话，已自动暂停持续聆听",
+		tw: "5 分鐘未說話，已自動暫停持續聆聽",
+		en: "Paused continuous listening after 5 minutes of silence.",
+		ja: "5分間発話がなかったため、連続リスニングを自動一時停止しました。",
+		de: "Dauerzuhören nach 5 Minuten Stille automatisch pausiert.",
+		ko: "5분 동안 음성이 없어 연속 듣기를 자동으로 일시 중지했습니다.",
+		es: "Escucha continua pausada automáticamente tras 5 minutos de silencio.",
+		fr: "Écoute continue mise en pause automatiquement après 5 minutes de silence.",
+	},
 }
 
 func v092Label(lang Language, key string) string {

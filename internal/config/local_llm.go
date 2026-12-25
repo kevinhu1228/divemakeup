@@ -503,6 +503,49 @@ func StripInjectedDisableThinkingPayload(payload map[string]any, stripReasoningE
 	}
 }
 
+// IsOpenAIMaxCompletionTokensModel reports whether model belongs to OpenAI's o-series or
+// GPT-5 / GPT-6 Chat Completions families (o1, o1-*, o3, o3-*, o4-*, gpt-5*, gpt-6*)
+// that require max_completion_tokens instead of max_tokens and reject explicit temperature=0.
+func IsOpenAIMaxCompletionTokensModel(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	m = strings.TrimPrefix(m, "openai/")
+	if m == "" {
+		return false
+	}
+	switch m {
+	case "o1", "o3":
+		return true
+	}
+	return strings.HasPrefix(m, "o1-") ||
+		strings.HasPrefix(m, "o3-") ||
+		strings.HasPrefix(m, "o4-") ||
+		strings.HasPrefix(m, "gpt-5") ||
+		strings.HasPrefix(m, "gpt-6")
+}
+
+// ApplyOpenAICompatModelParams rewrites OpenAI-compatible Chat Completions payloads for
+// OpenAI reasoning/frontier models (o1/o3/o4/gpt-5/gpt-6): replaces max_tokens with
+// max_completion_tokens (when maxTokens > 0), deletes temperature, and sets
+// reasoning_effort="none" when hasTools is true on gpt-6* models if unset.
+func ApplyOpenAICompatModelParams(payload map[string]any, baseURL, model string, maxTokens int, hasTools bool) bool {
+	_ = baseURL
+	if payload == nil || !IsOpenAIMaxCompletionTokensModel(model) {
+		return false
+	}
+	delete(payload, "max_tokens")
+	if maxTokens > 0 {
+		payload["max_completion_tokens"] = maxTokens
+	}
+	delete(payload, "temperature")
+	m := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(model)), "openai/")
+	if hasTools && strings.HasPrefix(m, "gpt-6") {
+		if _, exists := payload["reasoning_effort"]; !exists {
+			payload["reasoning_effort"] = "none"
+		}
+	}
+	return true
+}
+
 // HasCuratedLlamaRuntime reports whether an official prebuilt llama-server archive exists for goos/goarch.
 func HasCuratedLlamaRuntime(goos, goarch string) bool {
 	_, ok := CuratedLlamaRuntime(goos, goarch)

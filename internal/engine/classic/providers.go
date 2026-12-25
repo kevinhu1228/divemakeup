@@ -1054,6 +1054,7 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 	if p.disableThinking {
 		thinkingInjected = config.ApplyDisableThinkingForModel(bodyObj, p.endpoint, p.model, config.LocalLLMConfig{})
 	}
+	config.ApplyOpenAICompatModelParams(bodyObj, p.endpoint, p.model, p.maxTokens, false)
 
 	sendOnce := func(payload map[string]any) (int, time.Duration, []byte, error) {
 		rawReq, err := json.Marshal(payload)
@@ -1160,6 +1161,14 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 		}
 		if strings.Contains(errLower, "temperature") {
 			if _, hasTemp := retryObj["temperature"]; hasTemp {
+				delete(retryObj, "temperature")
+				changed = true
+			}
+		}
+		if strings.Contains(errLower, "max_completion_tokens") {
+			if maxTokVal, hasMaxTok := retryObj["max_tokens"]; hasMaxTok {
+				delete(retryObj, "max_tokens")
+				retryObj["max_completion_tokens"] = maxTokVal
 				delete(retryObj, "temperature")
 				changed = true
 			}

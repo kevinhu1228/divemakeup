@@ -279,9 +279,12 @@ func (j *OpenAICompatTurnJudge) callClassifier(ctx context.Context, apiKey []byt
 		if withDisableThinking {
 			injected = config.ApplyDisableThinkingForModel(payload, j.endpoint, j.model, j.localLLM)
 		}
+		curMaxTokens := 512
 		if injected && !config.IsMOSSEndpoint(j.endpoint) && !config.IsMOSSReasoningModel(j.model) {
-			payload["max_tokens"] = 128
+			curMaxTokens = 128
+			payload["max_tokens"] = curMaxTokens
 		}
+		config.ApplyOpenAICompatModelParams(payload, j.endpoint, j.model, curMaxTokens, false)
 		body, err := json.Marshal(payload)
 		if err != nil {
 			return 0, nil, injected, err

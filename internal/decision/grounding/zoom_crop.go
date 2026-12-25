@@ -19,6 +19,8 @@ const (
 	MaxZoomFactor = 4.0
 	// MaxZoomOutputDimension caps zoomed crop width/height to 1280px (v0.5.3).
 	MaxZoomOutputDimension = 1280
+	// InspectZoomJPEGQuality is the JPEG encoding quality used for 2x inspect_roi zoom crops.
+	InspectZoomJPEGQuality = 90
 	// MaxInspectSourceDimension & MaxInspectSourcePixels bound decoded source image allocation
 	// BEFORE calling image.Decode to prevent compressed JPEG decompression-bomb OOM (Codex B P1-3).
 	MaxInspectSourceDimension = 8192
@@ -137,7 +139,7 @@ func CropAndZoomJPEG(encodedJPEG []byte, roi domain.Rect, sensitiveRects []domai
 
 	dst := bilinearCropScale(src, sb.Min.X+int(x1), sb.Min.Y+int(y1), int(cropW), int(cropH), outW, outH)
 	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 88}); err != nil {
+	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: InspectZoomJPEGQuality}); err != nil {
 		return nil, ZoomTransform{}, fmt.Errorf("grounding: encode zoomed JPEG: %w", err)
 	}
 	zt := ZoomTransform{

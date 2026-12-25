@@ -249,6 +249,7 @@ func (r *OpenAICompatVLMResolver) Resolve(ctx context.Context, target string, fr
 			},
 		}
 		thinkingInjected = config.ApplyDisableThinkingForModel(payload, r.endpoint, r.model, config.LocalLLMConfig{})
+		config.ApplyOpenAICompatModelParams(payload, r.endpoint, r.model, 1024, false)
 	}
 
 	sendOnce := func(bodyObj map[string]any) (int, []byte, error) {

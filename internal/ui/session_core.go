@@ -148,6 +148,7 @@ type SessionCoreCallbacks struct {
 	OnVoiceRetryAvailable          func(available bool)
 	OnLocalSTTInFlight             func(inFlight bool)
 	OnPTTAudioCommitted            func(source PTTSource)
+	OnHandsFreeAutoPaused          func()
 }
 
 // SessionCoreOptions configures the pure-Go, zero-MyGo M1 Tutor session orchestrator.
@@ -183,28 +184,29 @@ type SessionCoreOptions struct {
 //   - Onboarding state machine + bounded TCC restart + rollback-safe persistence + 3 offline sandboxes
 //   - Optional hands-free EnergyVAD + EchoGate processing loop
 type SessionCore struct {
-	cfgStore          *config.Store
-	onbStore          *config.OnboardingStore
-	secrets           config.SecretStore
-	observer          DetailedObserver
-	mic               MicCaptureHandle
-	audio             tutor.AudioSink
-	clock             *media.PlaybackClock
-	playbackRef       *media.PlaybackReference
-	echoGate          *media.EchoGate
-	permissions       PermissionInspector
-	useDefaultProv    bool
-	buildProv         ProviderBuilder
-	overlays          *OverlayManager
-	epochs            *domain.EpochController
-	state             *control.StateMachine
-	exclHealth        *privacy.ExclusionHealthMachine
-	logger            *slog.Logger
-	hostOS            string
-	markerOn          bool
-	cb                SessionCoreCallbacks
-	nowFn             func() time.Time
-	idleCheckInterval time.Duration
+	cfgStore              *config.Store
+	onbStore              *config.OnboardingStore
+	secrets               config.SecretStore
+	observer              DetailedObserver
+	mic                   MicCaptureHandle
+	audio                 tutor.AudioSink
+	clock                 *media.PlaybackClock
+	playbackRef           *media.PlaybackReference
+	echoGate              *media.EchoGate
+	permissions           PermissionInspector
+	useDefaultProv        bool
+	buildProv             ProviderBuilder
+	overlays              *OverlayManager
+	epochs                *domain.EpochController
+	state                 *control.StateMachine
+	exclHealth            *privacy.ExclusionHealthMachine
+	logger                *slog.Logger
+	hostOS                string
+	markerOn              bool
+	cb                    SessionCoreCallbacks
+	nowFn                 func() time.Time
+	idleCheckInterval     time.Duration
+	handsFreeSilenceLimit time.Duration // defaults to defaultHandsFreeSilencePause (5m); injectable for tests
 
 	// opMu + transitioning serialize ALL session lifecycle mutations (Start/Reauth/SaveConfig/SaveAPIKey)
 	// so concurrent starts or saves can NEVER leak dual providers or start with stale authorization (Pi P1-2).
@@ -4194,8 +4196,12 @@ func (c *SessionCore) startIdlePowerWatcher(sessionID string) {
 	}()
 }
 
-// CheckIdlePowerState evaluates two-tier idle token protection for the active session (v0.5.1 Batch 4.1):
+const defaultHandsFreeSilencePause = 5 * time.Minute
+
+// CheckIdlePowerState evaluates three-tier idle token protection for the active session:
 //   - Tier 1 (IdleSleepSeconds): transitions SleepWakeController -> VoiceSleeping (local wake only, zero cloud calls).
+//   - Hands-Free Silence Pause (defaultHandsFreeSilencePause = 5m): releases the Hands-Free mic lease and aborts capture
+//     while keeping the session alive so the user can resume speaking anytime.
 //   - Tier 2 (IdleTimeoutMinutes): triggers authoritative StopSession(StopSourceIdleTimeout) to end billing.
 func (c *SessionCore) CheckIdlePowerState(now time.Time) (enteredSleep bool, timedOut bool) {
 	if now.IsZero() {
@@ -4221,6 +4227,43 @@ func (c *SessionCore) CheckIdlePowerState(now time.Time) (enteredSleep bool, tim
 	if hardMins := pol.IdleTimeoutMinutes(); hardMins > 0 && idleDur >= time.Duration(hardMins)*time.Minute {
 		c.StopSession(control.StopSourceIdleTimeout, "session idle timeout")
 		return false, true
+	}
+
+	// Hands-Free silence auto-pause releases the local mic stream after 5m of silence
+	// while keeping the session alive for instant resumption.
+	hfLimit := c.handsFreeSilenceLimit
+	if hfLimit <= 0 {
+		hfLimit = defaultHandsFreeSilencePause
+	}
+	if idleDur >= hfLimit && (c.clock == nil || !c.clock.IsEchoSuppressed()) {
+		var hfCancel context.CancelFunc
+		c.pttMu.Lock()
+		autoPaused := c.pttLease.Active && c.pttLease.Source == PTTSourceHandsFree
+		if autoPaused {
+			hfCancel = c.hfCancel
+			c.hfCancel = nil
+			c.pttLease = PTTLease{}
+		}
+		c.pttMu.Unlock()
+		if autoPaused {
+			if hfCancel != nil {
+				hfCancel()
+			}
+			if c.mic != nil {
+				c.mic.Abort()
+			}
+			eng.SetMicMutedHint(context.Background(), true)
+			if c.state != nil {
+				c.state.SetMedia(control.MediaMuted)
+			}
+			if c.cb.OnPTTChanged != nil {
+				c.cb.OnPTTChanged(false, PTTSourceHandsFree)
+			}
+			if c.cb.OnHandsFreeAutoPaused != nil {
+				c.cb.OnHandsFreeAutoPaused()
+			}
+			return false, false
+		}
 	}
 
 	// Tier 1 soft voice sleep (only when idle >= IdleSleepSeconds and not currently playing audio).

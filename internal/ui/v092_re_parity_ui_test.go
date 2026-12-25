@@ -498,6 +498,8 @@ func TestV092ParityKeysAll8Locales(t *testing.T) {
 		"shortcut_test_mismatch",
 		"shortcut_fallback_failed",
 		"slow_connection_hint",
+		"voice_reply_timeout_draft_restored",
+		"handsfree_silence_auto_paused",
 	}
 	for _, k := range keys {
 		for _, lang := range all8GateLangs {

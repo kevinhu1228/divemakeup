@@ -39,6 +39,9 @@ func encodeTestJPEG(t *testing.T, w, h int) []byte {
 }
 
 func TestV053CropAndZoomJPEGAndPrivacyGuard(t *testing.T) {
+	if InspectZoomJPEGQuality != 90 {
+		t.Fatalf("InspectZoomJPEGQuality = %d, want 90", InspectZoomJPEGQuality)
+	}
 	frame := encodeTestJPEG(t, 800, 600)
 
 	// 1. Standard 2x zoom crop + exact MapCropToFull round-trip.

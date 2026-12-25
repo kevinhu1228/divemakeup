@@ -906,6 +906,7 @@ type DesktopApp struct {
 	execTaskMu             sync.Mutex
 	execTaskGen            uint64
 	execTaskSubmitting     bool
+	execTaskIsResume       bool
 	execTaskSubmitCancel   context.CancelFunc
 	execTaskCancel         context.CancelFunc
 	execTaskDone           chan struct{}
@@ -996,6 +997,8 @@ type DesktopApp struct {
 	voiceReplyWaitGen                  atomic.Uint64
 	voiceReplyWaitMu                   sync.Mutex
 	voiceReplyWaitTimer                *time.Timer
+	voiceReplyLastText                 string
+	voiceReplyWaitTimeout              time.Duration // optional test override; defaults to voiceReplyWaitLimit
 	forceSTTCoalescer                  atomic.Bool
 	hoverMu                            sync.Mutex
 	hoverAnchor                        hoverAnchor
@@ -1236,6 +1239,21 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 			},
 			OnPTTAudioCommitted: func(_ PTTSource) {
 				app.playEarcon(EarconAck)
+			},
+			OnHandsFreeAutoPaused: func() {
+				if app.Dispatcher != nil && app.LiveBar != nil {
+					app.Dispatcher.Post(WindowRoleLiveBar, func() {
+						if app.LiveBar == nil {
+							return
+						}
+						lang := app.currentLangSnapshot()
+						if app.LiveBar.Lang != nil {
+							lang = app.LiveBar.Lang.Get()
+						}
+						app.LiveBar.SetTranscript(v092Label(lang, "handsfree_silence_auto_paused"))
+					})
+				}
+				app.triggerTrayRefresh()
 			},
 			OnIssue: func(iss control.Issue) {
 				app.setVoiceConnecting(PTTSourceAny, false)
@@ -1899,6 +1917,7 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 			app.showAINotConnected()
 			return
 		}
+		app.cancelVoiceReplyWait()
 		app.enqueueSessionAction(func() {
 			if err := app.Core.StartLiveSession(context.Background()); err != nil {
 				app.Logger.Warn("start live session failed", "err", err)
@@ -1934,6 +1953,7 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 				}(pendingPrompt)
 				return
 			}
+			app.cancelVoiceReplyWait()
 			if err := app.Core.StartLiveSession(context.Background()); err != nil {
 				app.Logger.Warn("start live session after AI consent failed", "err", err)
 			}
@@ -4272,6 +4292,7 @@ func (a *DesktopApp) markExplicitPTTCommitFor(sessionID string, epoch uint64) {
 	a.explicitPTTCommitSessionID = sid
 	a.explicitPTTCommitEpoch = epoch
 	a.explicitPTTMu.Unlock()
+	a.interruptPendingResumeForNewSpeech()
 	a.capturePTTPointerIfMissing(sid, epoch)
 }
 
@@ -5952,6 +5973,7 @@ func (a *DesktopApp) launchControlledExecTask(ctx context.Context, resumeTaskID,
 	a.execCancelWasVoice.Store(false)
 	a.execCancelVoiceGen.Store(0)
 	a.execTaskSubmitting = true
+	a.execTaskIsResume = resumeID != ""
 	a.execTaskSubmitCancel = submitCancel
 	prevResumableID := strings.TrimSpace(a.execResumableTaskID)
 	a.execResumableTaskID = ""
@@ -6024,6 +6046,7 @@ func (a *DesktopApp) launchControlledExecTask(ctx context.Context, resumeTaskID,
 	stale := a.execTaskGen != myGen
 	if !stale {
 		a.execTaskSubmitting = false
+		a.execTaskIsResume = false
 		a.execTaskSubmitCancel = nil
 	}
 	if stale || err != nil {
@@ -6164,6 +6187,56 @@ func (a *DesktopApp) cancelControlledExecTaskByVoice() {
 	a.cancelControlledExecTaskInternal(false, true)
 }
 
+// interruptPendingResumeForNewSpeech cancels an in-flight Continue/Resume submission
+// when new user speech arrives so a late resume RPC response cannot overwrite the new utterance.
+func (a *DesktopApp) interruptPendingResumeForNewSpeech() bool {
+	if a == nil {
+		return false
+	}
+	a.execTaskMu.Lock()
+	if !a.execTaskSubmitting || !a.execTaskIsResume {
+		a.execTaskMu.Unlock()
+		return false
+	}
+	submitCancel := a.execTaskSubmitCancel
+	execCancel := a.execTaskCancel
+	jobID := strings.TrimSpace(a.execTaskJobID)
+	a.execTaskGen++
+	myCancelGen := a.execTaskGen
+	a.execCancelWasVoice.Store(true)
+	a.execCancelVoiceGen.Store(myCancelGen)
+	a.execTaskSubmitting = false
+	a.execTaskIsResume = false
+	a.execTaskSubmitCancel = nil
+	a.execTaskCancel = nil
+	a.execTaskDone = nil
+	a.execTaskJobID = ""
+	a.lastSubmittedDraft = ""
+	a.lastSubmittedDraftGen = 0
+	a.execTaskMu.Unlock()
+
+	if submitCancel != nil {
+		submitCancel()
+	}
+	if execCancel != nil {
+		execCancel()
+	}
+	a.clearPendingClarification()
+	a.clearExecTaskUIStateForGen(myCancelGen, false)
+	if jobID != "" {
+		if client := a.activeExecTaskClient(); client != nil {
+			go func(c execTaskClient, id string) {
+				callCtx, callCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer callCancel()
+				if _, err := c.CancelExecTask(callCtx, id); err != nil && a.Logger != nil {
+					a.Logger.Warn("cancel interrupted resume exec task failed", "err", err)
+				}
+			}(client, jobID)
+		}
+	}
+	return true
+}
+
 func (a *DesktopApp) cancelControlledExecTaskInternal(alwaysNotify, byVoice bool) {
 	a.execTaskMu.Lock()
 	submitting := a.execTaskSubmitting
@@ -6182,6 +6255,7 @@ func (a *DesktopApp) cancelControlledExecTaskInternal(alwaysNotify, byVoice bool
 			a.execCancelVoiceGen.Store(0)
 		}
 		a.execTaskSubmitting = false
+		a.execTaskIsResume = false
 		a.execTaskSubmitCancel = nil
 		a.execTaskCancel = nil
 		a.execTaskDone = nil
@@ -7717,6 +7791,9 @@ func (a *DesktopApp) handleUserTranscript(ep uint64, turnID, text string) {
 		}
 		return
 	}
+	if ep == 0 || a.Epochs == nil || a.Epochs.IsValid(ep) {
+		a.interruptPendingResumeForNewSpeech()
+	}
 	// Mid-flight revision ("不对，改成..." / "wait, click...") cancels the active job and submits
 	// the merged revised goal preserving completed steps; only shows queued notice on submit success.
 	if analysis.HasRevisionCue && (a.turnBusy.Load() || a.isExecTaskActiveOrSubmitting()) {
@@ -7741,7 +7818,11 @@ func (a *DesktopApp) handleUserTranscript(ep uint64, turnID, text string) {
 	}
 	if !a.isExecModeActive() {
 		a.clearPTTPointer()
-		a.awaitVoiceReply(waited)
+		heard := ""
+		if ep == 0 || a.Epochs == nil || a.Epochs.IsValid(ep) {
+			heard = trimmed
+		}
+		a.awaitVoiceReplyWithText(waited, heard)
 		return
 	}
 	if resolved, handledLocal, hint := a.resolveFollowUpOrBadgePrompt(trimmed); handledLocal {
@@ -9741,6 +9822,7 @@ func (a *DesktopApp) cancelVoiceReplyWait() {
 		a.voiceReplyWaitTimer.Stop()
 		a.voiceReplyWaitTimer = nil
 	}
+	a.voiceReplyLastText = ""
 	a.voiceReplyWaitMu.Unlock()
 }
 
@@ -9749,6 +9831,10 @@ func (a *DesktopApp) cancelVoiceReplyWait() {
 // resetLiveBarOrb; the time limit only covers a model that never answers.
 // waited is written and read on the LiveBar UI thread.
 func (a *DesktopApp) awaitVoiceReply(waited *bool) {
+	a.awaitVoiceReplyWithText(waited, "")
+}
+
+func (a *DesktopApp) awaitVoiceReplyWithText(waited *bool, userText string) {
 	if a == nil || a.Dispatcher == nil || a.LiveBar == nil {
 		return
 	}
@@ -9767,18 +9853,66 @@ func (a *DesktopApp) awaitVoiceReply(waited *bool) {
 		a.voiceReplyWaitMu.Unlock()
 		return
 	}
+	a.voiceReplyLastText = strings.TrimSpace(userText)
+	waitLimit := a.voiceReplyWaitTimeout
+	if waitLimit <= 0 {
+		waitLimit = voiceReplyWaitLimit
+	}
 	if a.voiceReplyWaitTimer != nil {
 		a.voiceReplyWaitTimer.Stop()
 	}
-	a.voiceReplyWaitTimer = time.AfterFunc(voiceReplyWaitLimit, func() {
-		if a.voiceReplyWaitGen.Load() != gen || a.Dispatcher == nil {
+	a.voiceReplyWaitTimer = time.AfterFunc(waitLimit, func() {
+		if a.voiceReplyWaitGen.Load() != gen {
 			return
 		}
-		a.Dispatcher.Post(WindowRoleLiveBar, func() {
-			if a.LiveBar != nil && a.voiceReplyWaitGen.Load() == gen {
-				a.LiveBar.AwaitingReply.Set(false)
-			}
-		})
+		a.voiceReplyWaitMu.Lock()
+		if a.voiceReplyWaitGen.Load() != gen {
+			a.voiceReplyWaitMu.Unlock()
+			return
+		}
+		lastText := strings.TrimSpace(a.voiceReplyLastText)
+		a.voiceReplyLastText = ""
+		a.voiceReplyWaitTimer = nil
+		a.voiceReplyWaitMu.Unlock()
+
+		a.cancelSlowConnRequest()
+		if a.Dispatcher == nil {
+			return
+		}
+		if a.LiveBar != nil {
+			a.Dispatcher.Post(WindowRoleLiveBar, func() {
+				if a.LiveBar == nil || a.voiceReplyWaitGen.Load() != gen {
+					return
+				}
+				if a.LiveBar.AwaitingReply != nil {
+					a.LiveBar.AwaitingReply.Set(false)
+				}
+				if lastText != "" {
+					lang := a.currentLangSnapshot()
+					if a.LiveBar.Lang != nil {
+						lang = a.LiveBar.Lang.Get()
+					}
+					a.LiveBar.SetTranscript(v092Label(lang, "voice_reply_timeout_draft_restored"))
+				}
+			})
+		}
+		if lastText != "" && a.QuickInput != nil {
+			a.Dispatcher.Post(WindowRoleQuickInput, func() {
+				if a.QuickInput == nil || a.voiceReplyWaitGen.Load() != gen {
+					return
+				}
+				if a.QuickInput.Draft != nil && strings.TrimSpace(a.QuickInput.Draft.Get()) == "" {
+					a.QuickInput.Draft.Set(lastText)
+				}
+				if a.QuickInput.StatusHint != nil {
+					lang := a.currentLangSnapshot()
+					if a.QuickInput.Lang != nil {
+						lang = a.QuickInput.Lang.Get()
+					}
+					a.QuickInput.StatusHint.Set(v092Label(lang, "voice_reply_timeout_draft_restored"))
+				}
+			})
+		}
 	})
 	a.voiceReplyWaitMu.Unlock()
 }
