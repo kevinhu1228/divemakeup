@@ -288,6 +288,13 @@ const (
 	MaxPlannerImagesPerTaskCeiling     = 32
 	DefaultPlannerMaxImageBytesPerTask = 2 * 1024 * 1024
 	MaxPlannerImageBytesCeiling        = 16 * 1024 * 1024
+	PlannerConversationPrefixCache     = "prefix_cache"
+	PlannerConversationSingleTurn      = "single_turn"
+	PlannerReflectSmart                = "smart"
+	PlannerReflectAlways               = "always"
+	PlannerReflectOff                  = "off"
+	DefaultPlannerMaxInPrefixImages    = 2
+	MaxPlannerInPrefixImagesCeiling    = 6
 	DefaultServerVADSilenceMS          = 320
 	DefaultSpeculativePrestartMS       = 120
 	DefaultPreRollMillis               = 400
@@ -725,6 +732,51 @@ type PlannerConfig struct {
 	SendImage            bool           `json:"send_image,omitempty"`
 	MaxImagesPerTask     int            `json:"max_images_per_task,omitempty"`
 	MaxImageBytesPerTask int64          `json:"max_image_bytes_per_task,omitempty"`
+	ConversationMode     string         `json:"conversation_mode,omitempty"`
+	ReflectMode          string         `json:"reflect_mode,omitempty"`
+	MaxInPrefixImages    int            `json:"max_in_prefix_images,omitempty"`
+}
+
+// EffectiveConversationMode returns the normalized planner conversation mode.
+// Empty/unset defaults to "prefix_cache"; unrecognized values fail closed to "single_turn"
+// (Config.Validate rejects invalid persisted values).
+func (p PlannerConfig) EffectiveConversationMode() string {
+	switch strings.ToLower(strings.TrimSpace(p.ConversationMode)) {
+	case "", PlannerConversationPrefixCache:
+		return PlannerConversationPrefixCache
+	case PlannerConversationSingleTurn:
+		return PlannerConversationSingleTurn
+	default:
+		return PlannerConversationSingleTurn
+	}
+}
+
+// EffectiveReflectMode returns the normalized planner reflection mode.
+// Empty/unset defaults to "smart"; unrecognized values fail closed to "off"
+// (Config.Validate rejects invalid persisted values).
+func (p PlannerConfig) EffectiveReflectMode() string {
+	switch strings.ToLower(strings.TrimSpace(p.ReflectMode)) {
+	case "", PlannerReflectSmart:
+		return PlannerReflectSmart
+	case PlannerReflectAlways:
+		return PlannerReflectAlways
+	case PlannerReflectOff:
+		return PlannerReflectOff
+	default:
+		return PlannerReflectOff
+	}
+}
+
+// EffectiveMaxInPrefixImages returns the bounded per-request screenshot cap in multi-turn
+// prefix-cache mode (0 defaults to 2; valid configured range is 1..6).
+func (p PlannerConfig) EffectiveMaxInPrefixImages() int {
+	if p.MaxInPrefixImages <= 0 {
+		return DefaultPlannerMaxInPrefixImages
+	}
+	if p.MaxInPrefixImages > MaxPlannerInPrefixImagesCeiling {
+		return MaxPlannerInPrefixImagesCeiling
+	}
+	return p.MaxInPrefixImages
 }
 
 // EffectiveMaxImagesPerTask returns the bounded per-task screenshot upload cap when Planner.SendImage is enabled.

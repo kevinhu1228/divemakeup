@@ -20,30 +20,33 @@ const (
 
 // UsageRecord reports sanitized token counts for a single model request.
 // NEVER include prompts, screenshots, audio bytes, API keys, or user identifiers.
-// InputTokens MUST be the total prompt/input token count (including CachedInputTokens).
+// InputTokens MUST be the total prompt/input token count (including CachedInputTokens
+// and CacheCreationInputTokens).
 type UsageRecord struct {
-	Provider          string
-	Model             string
-	InputTokens       int64
-	OutputTokens      int64
-	CachedInputTokens int64
-	AudioInputTokens  int64
-	ImageTokens       int64
-	Estimated         bool
+	Provider                 string
+	Model                    string
+	InputTokens              int64
+	OutputTokens             int64
+	CachedInputTokens        int64
+	CacheCreationInputTokens int64
+	AudioInputTokens         int64
+	ImageTokens              int64
+	Estimated                bool
 }
 
 // CostSnapshot is an immutable snapshot of cumulative session token and nanodollar cost totals.
 type CostSnapshot struct {
-	InputTokens       int64 `json:"input_tokens"`
-	OutputTokens      int64 `json:"output_tokens"`
-	CachedInputTokens int64 `json:"cached_input_tokens"`
-	AudioInputTokens  int64 `json:"audio_input_tokens"`
-	ImageTokens       int64 `json:"image_tokens"`
-	Requests          int64 `json:"requests"`
-	PricedRequests    int64 `json:"priced_requests"`
-	UnpricedRequests  int64 `json:"unpriced_requests"`
-	EstimatedRequests int64 `json:"estimated_requests"`
-	TotalNanoUSD      int64 `json:"total_nano_usd"`
+	InputTokens              int64 `json:"input_tokens"`
+	OutputTokens             int64 `json:"output_tokens"`
+	CachedInputTokens        int64 `json:"cached_input_tokens"`
+	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens,omitempty"`
+	AudioInputTokens         int64 `json:"audio_input_tokens"`
+	ImageTokens              int64 `json:"image_tokens"`
+	Requests                 int64 `json:"requests"`
+	PricedRequests           int64 `json:"priced_requests"`
+	UnpricedRequests         int64 `json:"unpriced_requests"`
+	EstimatedRequests        int64 `json:"estimated_requests"`
+	TotalNanoUSD             int64 `json:"total_nano_usd"`
 }
 
 // TotalTokens returns the saturating sum of non-overlapping prompt, output, audio, and image tokens.
@@ -106,11 +109,12 @@ func formatCompactTokens(n int64) string {
 
 // ModelPricing stores integer nanoUSD-per-1M-token rates to eliminate floating-point drift.
 type ModelPricing struct {
-	InputNanoPer1M       int64
-	CachedInputNanoPer1M int64
-	OutputNanoPer1M      int64
-	AudioInputNanoPer1M  int64
-	ImageNanoPer1M       int64
+	InputNanoPer1M              int64
+	CachedInputNanoPer1M        int64
+	CacheCreationInputNanoPer1M int64
+	OutputNanoPer1M             int64
+	AudioInputNanoPer1M         int64
+	ImageNanoPer1M              int64
 }
 
 func rate(milliUSDPer1M int64) int64 {
@@ -145,11 +149,11 @@ var builtinPricingRules = []pricingRule{
 	{"o3", ModelPricing{InputNanoPer1M: rate(2000), CachedInputNanoPer1M: rate(500), OutputNanoPer1M: rate(8000), ImageNanoPer1M: rate(2000)}},
 	{"codex", ModelPricing{InputNanoPer1M: rate(1500), CachedInputNanoPer1M: rate(375), OutputNanoPer1M: rate(6000), ImageNanoPer1M: rate(1500)}},
 
-	// Anthropic Claude
-	{"claude-opus", ModelPricing{InputNanoPer1M: rate(15000), CachedInputNanoPer1M: rate(1500), OutputNanoPer1M: rate(75000), ImageNanoPer1M: rate(15000)}},
-	{"claude-haiku", ModelPricing{InputNanoPer1M: rate(800), CachedInputNanoPer1M: rate(80), OutputNanoPer1M: rate(4000), ImageNanoPer1M: rate(800)}},
-	{"claude-sonnet", ModelPricing{InputNanoPer1M: rate(3000), CachedInputNanoPer1M: rate(300), OutputNanoPer1M: rate(15000), ImageNanoPer1M: rate(3000)}},
-	{"claude-", ModelPricing{InputNanoPer1M: rate(3000), CachedInputNanoPer1M: rate(300), OutputNanoPer1M: rate(15000), ImageNanoPer1M: rate(3000)}},
+	// Anthropic Claude (prompt cache write is billed at 1.25x input rate; read at 0.1x input rate).
+	{"claude-opus", ModelPricing{InputNanoPer1M: rate(15000), CachedInputNanoPer1M: rate(1500), CacheCreationInputNanoPer1M: rate(18750), OutputNanoPer1M: rate(75000), ImageNanoPer1M: rate(15000)}},
+	{"claude-haiku", ModelPricing{InputNanoPer1M: rate(800), CachedInputNanoPer1M: rate(80), CacheCreationInputNanoPer1M: rate(1000), OutputNanoPer1M: rate(4000), ImageNanoPer1M: rate(800)}},
+	{"claude-sonnet", ModelPricing{InputNanoPer1M: rate(3000), CachedInputNanoPer1M: rate(300), CacheCreationInputNanoPer1M: rate(3750), OutputNanoPer1M: rate(15000), ImageNanoPer1M: rate(3000)}},
+	{"claude-", ModelPricing{InputNanoPer1M: rate(3000), CachedInputNanoPer1M: rate(300), CacheCreationInputNanoPer1M: rate(3750), OutputNanoPer1M: rate(15000), ImageNanoPer1M: rate(3000)}},
 
 	// Google Gemini
 	{"gemini-2.5-flash-lite", ModelPricing{InputNanoPer1M: rate(100), CachedInputNanoPer1M: rate(10), OutputNanoPer1M: rate(400), AudioInputNanoPer1M: rate(300), ImageNanoPer1M: rate(100)}},
@@ -245,7 +249,12 @@ func (t *CostTracker) Record(rec UsageRecord) (CostSnapshot, bool) {
 	if cachedTok > inTok {
 		cachedTok = inTok
 	}
-	uncachedTok := inTok - cachedTok
+	cacheCreateTok := max(rec.CacheCreationInputTokens, 0)
+	rem := inTok - cachedTok
+	if cacheCreateTok > rem {
+		cacheCreateTok = rem
+	}
+	uncachedTok := rem - cacheCreateTok
 	audioTok := max(rec.AudioInputTokens, 0)
 	imgTok := max(rec.ImageTokens, 0)
 
@@ -254,6 +263,15 @@ func (t *CostTracker) Record(rec UsageRecord) (CostSnapshot, bool) {
 	if priced {
 		reqCost = satAdd(reqCost, mulDivNano(uncachedTok, pricing.InputNanoPer1M))
 		reqCost = satAdd(reqCost, mulDivNano(cachedTok, pricing.CachedInputNanoPer1M))
+		cacheCreateRate := pricing.CacheCreationInputNanoPer1M
+		if cacheCreateRate == 0 {
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(rec.Provider)), "anthropic") {
+				cacheCreateRate = satAdd(pricing.InputNanoPer1M, pricing.InputNanoPer1M/4)
+			} else {
+				cacheCreateRate = pricing.InputNanoPer1M
+			}
+		}
+		reqCost = satAdd(reqCost, mulDivNano(cacheCreateTok, cacheCreateRate))
 		reqCost = satAdd(reqCost, mulDivNano(outTok, pricing.OutputNanoPer1M))
 		audioRate := pricing.AudioInputNanoPer1M
 		if audioRate == 0 {
@@ -272,6 +290,7 @@ func (t *CostTracker) Record(rec UsageRecord) (CostSnapshot, bool) {
 	t.snap.InputTokens = satAdd(t.snap.InputTokens, inTok)
 	t.snap.OutputTokens = satAdd(t.snap.OutputTokens, outTok)
 	t.snap.CachedInputTokens = satAdd(t.snap.CachedInputTokens, cachedTok)
+	t.snap.CacheCreationInputTokens = satAdd(t.snap.CacheCreationInputTokens, cacheCreateTok)
 	t.snap.AudioInputTokens = satAdd(t.snap.AudioInputTokens, audioTok)
 	t.snap.ImageTokens = satAdd(t.snap.ImageTokens, imgTok)
 	t.snap.Requests = satAdd(t.snap.Requests, 1)

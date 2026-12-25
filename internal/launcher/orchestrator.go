@@ -754,6 +754,69 @@ func (o *Orchestrator) configuredUILang() string {
 	return norm
 }
 
+func (o *Orchestrator) configuredPlannerRuntimeArgs() (conversationMode, reflectMode string, maxPrefixImages int) {
+	conversationMode = config.PlannerConversationPrefixCache
+	reflectMode = config.PlannerReflectSmart
+	maxPrefixImages = config.DefaultPlannerMaxInPrefixImages
+
+	o.mu.Lock()
+	cfgPath := strings.TrimSpace(o.configPath)
+	o.mu.Unlock()
+	cs, err := config.NewStore(cfgPath)
+	if err != nil {
+		return conversationMode, reflectMode, maxPrefixImages
+	}
+	if _, statErr := os.Stat(cs.Path()); statErr != nil {
+		return conversationMode, reflectMode, maxPrefixImages
+	}
+	res, err := cs.Load()
+	if err != nil {
+		return conversationMode, reflectMode, maxPrefixImages
+	}
+	return res.Config.Planner.EffectiveConversationMode(),
+		res.Config.Planner.EffectiveReflectMode(),
+		res.Config.Planner.EffectiveMaxInPrefixImages()
+}
+
+func buildExecTaskArgs(
+	params execTaskLaunchParams,
+	customConfigPath, uiLang, conversationMode, reflectMode string,
+	maxPrefixImages int,
+	exclCSV string,
+) []string {
+	args := []string{
+		"-stdin-bootstrap",
+		"-classic-task-id", params.taskID,
+		"-classic-share-mode", params.shareMode,
+		"-classic-max-steps", strconv.Itoa(params.maxSteps),
+	}
+	if strings.TrimSpace(conversationMode) != "" {
+		args = append(args, "-classic-conversation-mode", strings.TrimSpace(conversationMode))
+	}
+	if strings.TrimSpace(reflectMode) != "" {
+		args = append(args, "-classic-reflect-mode", strings.TrimSpace(reflectMode))
+	}
+	if maxPrefixImages > 0 {
+		args = append(args, "-classic-max-prefix-images", strconv.Itoa(maxPrefixImages))
+	}
+	if params.resumeCheckpointPath != "" {
+		args = append(args, "-classic-resume-checkpoint", params.resumeCheckpointPath)
+	}
+	if customConfigPath != "" {
+		args = append(args, "-config", customConfigPath)
+	}
+	if strings.TrimSpace(uiLang) != "" {
+		args = append(args, "-classic-ui-lang", strings.TrimSpace(uiLang))
+	}
+	if len(params.displayIDs) > 0 {
+		args = append(args, "-classic-display-ids", strings.Join(params.displayIDs, ","))
+	}
+	if exclCSV != "" {
+		args = append(args, "-classic-exclude-pids", exclCSV)
+	}
+	return args
+}
+
 // RunUI starts cmd/dive in read-only Tutor mode, optionally enables controlled execution if
 // initialConsent is explicitly true, and waits until either cmd/dive exits or ctx is cancelled.
 func (o *Orchestrator) RunUI(ctx context.Context, uiArgs []string, initialConsent bool) error {
@@ -3462,27 +3525,16 @@ func (o *Orchestrator) runExecTaskAsync(
 	customConfigPath := strings.TrimSpace(o.configPath)
 	o.mu.Unlock()
 
-	args := []string{
-		"-stdin-bootstrap",
-		"-classic-task-id", taskID,
-		"-classic-share-mode", shareMode,
-		"-classic-max-steps", strconv.Itoa(maxSteps),
-	}
-	if params.resumeCheckpointPath != "" {
-		args = append(args, "-classic-resume-checkpoint", params.resumeCheckpointPath)
-	}
-	if customConfigPath != "" {
-		args = append(args, "-config", customConfigPath)
-	}
-	if lang := strings.TrimSpace(o.configuredUILang()); lang != "" {
-		args = append(args, "-classic-ui-lang", lang)
-	}
-	if len(displayIDs) > 0 {
-		args = append(args, "-classic-display-ids", strings.Join(displayIDs, ","))
-	}
-	if exclCSV := formatExcludePIDsArg(os.Getpid(), uiPID, appPID); exclCSV != "" {
-		args = append(args, "-classic-exclude-pids", exclCSV)
-	}
+	convMode, reflectMode, maxPrefixImgs := o.configuredPlannerRuntimeArgs()
+	args := buildExecTaskArgs(
+		params,
+		customConfigPath,
+		strings.TrimSpace(o.configuredUILang()),
+		convMode,
+		reflectMode,
+		maxPrefixImgs,
+		formatExcludePIDsArg(os.Getpid(), uiPID, appPID),
+	)
 
 	// Reset broker session web taint on every fresh human-initiated task (UI / voice bar),
 	// preserving windowLock and never exposing taint reset to RoleMCP.

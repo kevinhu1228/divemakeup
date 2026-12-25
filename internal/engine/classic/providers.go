@@ -11,6 +11,7 @@ import (
 	"image"
 	"image/jpeg"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -132,20 +133,343 @@ func sanitizeClassicTransportErr(prefix string, err error) error {
 }
 
 func recordUsageIfPresent(tracker *telemetry.CostTracker, endpoint, provider, model string, inTok, outTok, cachedTok, audioTok int64) {
-	if inTok <= 0 && outTok <= 0 && cachedTok <= 0 && audioTok <= 0 {
+	recordUsageWithCache(tracker, endpoint, provider, model, inTok, outTok, cachedTok, 0, audioTok)
+}
+
+func recordUsageWithCache(tracker *telemetry.CostTracker, endpoint, provider, model string, inTok, outTok, cachedTok, cacheCreateTok, audioTok int64) {
+	if inTok <= 0 && outTok <= 0 && cachedTok <= 0 && cacheCreateTok <= 0 && audioTok <= 0 {
 		return
 	}
 	if tracker == nil {
 		tracker = telemetry.DefaultSessionCostTracker()
 	}
 	tracker.Record(telemetry.UsageRecord{
-		Provider:          costProviderLabel(endpoint, provider),
-		Model:             model,
-		InputTokens:       inTok,
-		OutputTokens:      outTok,
-		CachedInputTokens: cachedTok,
-		AudioInputTokens:  audioTok,
+		Provider:                 costProviderLabel(endpoint, provider),
+		Model:                    model,
+		InputTokens:              inTok,
+		OutputTokens:             outTok,
+		CachedInputTokens:        cachedTok,
+		CacheCreationInputTokens: cacheCreateTok,
+		AudioInputTokens:         audioTok,
 	})
+}
+
+func wrapReflectTimeoutErr(parentCtx, reflectCtx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(parentCtx.Err(), context.Canceled) {
+		return parentCtx.Err()
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(reflectCtx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("%w: %v", ErrReflectTimeout, err)
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return fmt.Errorf("%w: %v", ErrReflectTimeout, err)
+	}
+	return err
+}
+
+func lastUserMessageIndex(msgs []map[string]any) int {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if role, _ := msgs[i]["role"].(string); role == "user" {
+			return i
+		}
+	}
+	return -1
+}
+
+func replaceLastUserImageChat(msgs []map[string]any, shrunkJPEG []byte, stripOnly bool) bool {
+	idx := lastUserMessageIndex(msgs)
+	if idx < 0 {
+		return false
+	}
+	parts, ok := msgs[idx]["content"].([]map[string]any)
+	if !ok {
+		return false
+	}
+	changed := false
+	if stripOnly {
+		kept := make([]map[string]any, 0, len(parts))
+		var textJoin strings.Builder
+		onlyText := true
+		for _, part := range parts {
+			if typ, _ := part["type"].(string); typ == "image_url" {
+				changed = true
+				continue
+			}
+			if typ, _ := part["type"].(string); typ == "text" {
+				if txt, _ := part["text"].(string); txt != "" {
+					if textJoin.Len() > 0 {
+						textJoin.WriteByte('\n')
+					}
+					textJoin.WriteString(txt)
+				}
+			} else {
+				onlyText = false
+			}
+			kept = append(kept, part)
+		}
+		if !changed {
+			return false
+		}
+		if onlyText && len(kept) <= 1 {
+			msgs[idx]["content"] = textJoin.String()
+		} else {
+			msgs[idx]["content"] = kept
+		}
+		return true
+	}
+	if len(shrunkJPEG) == 0 {
+		return false
+	}
+	dataURL := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(shrunkJPEG)
+	newParts := cloneMapSliceDeep(parts)
+	for i := len(newParts) - 1; i >= 0; i-- {
+		if typ, _ := newParts[i]["type"].(string); typ == "image_url" {
+			newParts[i]["image_url"] = map[string]string{"url": dataURL}
+			changed = true
+			break
+		}
+	}
+	if changed {
+		msgs[idx]["content"] = newParts
+	}
+	return changed
+}
+
+func replaceLastUserImageAnthropic(msgs []map[string]any, shrunkJPEG []byte, stripOnly bool) bool {
+	idx := lastUserMessageIndex(msgs)
+	if idx < 0 {
+		return false
+	}
+	blocks, ok := msgs[idx]["content"].([]map[string]any)
+	if !ok {
+		return false
+	}
+	changed := false
+	if stripOnly {
+		kept := make([]map[string]any, 0, len(blocks))
+		for _, blk := range blocks {
+			if typ, _ := blk["type"].(string); typ == "image" {
+				changed = true
+				continue
+			}
+			kept = append(kept, cloneMapDeep(blk))
+		}
+		if changed {
+			msgs[idx]["content"] = kept
+		}
+		return changed
+	}
+	if len(shrunkJPEG) == 0 {
+		return false
+	}
+	b64 := base64.StdEncoding.EncodeToString(shrunkJPEG)
+	newBlocks := cloneMapSliceDeep(blocks)
+	for i := len(newBlocks) - 1; i >= 0; i-- {
+		if typ, _ := newBlocks[i]["type"].(string); typ == "image" {
+			newBlocks[i]["source"] = map[string]string{
+				"type":       "base64",
+				"media_type": "image/jpeg",
+				"data":       b64,
+			}
+			changed = true
+			break
+		}
+	}
+	if changed {
+		msgs[idx]["content"] = newBlocks
+	}
+	return changed
+}
+
+func replaceLastUserImageResponses(items []map[string]any, shrunkJPEG []byte, stripOnly bool) bool {
+	idx := lastUserMessageIndex(items)
+	if idx < 0 {
+		return false
+	}
+	parts, ok := items[idx]["content"].([]map[string]any)
+	if !ok {
+		return false
+	}
+	changed := false
+	if stripOnly {
+		kept := make([]map[string]any, 0, len(parts))
+		for _, part := range parts {
+			if typ, _ := part["type"].(string); typ == "input_image" {
+				changed = true
+				continue
+			}
+			kept = append(kept, cloneMapDeep(part))
+		}
+		if changed {
+			items[idx]["content"] = kept
+		}
+		return changed
+	}
+	if len(shrunkJPEG) == 0 {
+		return false
+	}
+	dataURL := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(shrunkJPEG)
+	newParts := cloneMapSliceDeep(parts)
+	for i := len(newParts) - 1; i >= 0; i-- {
+		if typ, _ := newParts[i]["type"].(string); typ == "input_image" {
+			newParts[i]["image_url"] = dataURL
+			changed = true
+			break
+		}
+	}
+	if changed {
+		items[idx]["content"] = newParts
+	}
+	return changed
+}
+
+func stripAllUserImagesChat(msgs []map[string]any) bool {
+	changed := false
+	for idx := range msgs {
+		if role, _ := msgs[idx]["role"].(string); role != "user" {
+			continue
+		}
+		parts, ok := msgs[idx]["content"].([]map[string]any)
+		if !ok {
+			continue
+		}
+		msgChanged := false
+		kept := make([]map[string]any, 0, len(parts))
+		var textJoin strings.Builder
+		onlyText := true
+		for _, part := range parts {
+			if typ, _ := part["type"].(string); typ == "image_url" {
+				msgChanged = true
+				continue
+			}
+			if typ, _ := part["type"].(string); typ == "text" {
+				if txt, _ := part["text"].(string); txt != "" {
+					if textJoin.Len() > 0 {
+						textJoin.WriteByte('\n')
+					}
+					textJoin.WriteString(txt)
+				}
+			} else {
+				onlyText = false
+			}
+			kept = append(kept, cloneMapDeep(part))
+		}
+		if msgChanged {
+			changed = true
+			if onlyText && len(kept) <= 1 {
+				msgs[idx]["content"] = textJoin.String()
+			} else {
+				msgs[idx]["content"] = kept
+			}
+		}
+	}
+	return changed
+}
+
+func stripAllUserImagesAnthropic(msgs []map[string]any) bool {
+	changed := false
+	for idx := range msgs {
+		if role, _ := msgs[idx]["role"].(string); role != "user" {
+			continue
+		}
+		blocks, ok := msgs[idx]["content"].([]map[string]any)
+		if !ok {
+			continue
+		}
+		msgChanged := false
+		kept := make([]map[string]any, 0, len(blocks))
+		for _, blk := range blocks {
+			if typ, _ := blk["type"].(string); typ == "image" {
+				msgChanged = true
+				continue
+			}
+			kept = append(kept, cloneMapDeep(blk))
+		}
+		if msgChanged {
+			changed = true
+			msgs[idx]["content"] = kept
+		}
+	}
+	return changed
+}
+
+func stripAllUserImagesResponses(items []map[string]any) bool {
+	changed := false
+	for idx := range items {
+		if role, _ := items[idx]["role"].(string); role != "user" {
+			continue
+		}
+		parts, ok := items[idx]["content"].([]map[string]any)
+		if !ok {
+			continue
+		}
+		msgChanged := false
+		kept := make([]map[string]any, 0, len(parts))
+		for _, part := range parts {
+			if typ, _ := part["type"].(string); typ == "input_image" {
+				msgChanged = true
+				continue
+			}
+			kept = append(kept, cloneMapDeep(part))
+		}
+		if msgChanged {
+			changed = true
+			items[idx]["content"] = kept
+		}
+	}
+	return changed
+}
+
+func buildFastActUserPromptText(req PlanRequest) string {
+	return prefixModeFastActHeader + "\n" + buildUserPromptText(req)
+}
+
+func appendChatUserMessage(msgs []map[string]any, txt string, imgJPEG []byte) []map[string]any {
+	parts := []map[string]any{{"type": "text", "text": txt}}
+	if len(imgJPEG) > 0 {
+		parts = append(parts, map[string]any{
+			"type": "image_url",
+			"image_url": map[string]string{
+				"url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(imgJPEG),
+			},
+		})
+	}
+	if len(msgs) > 0 {
+		if prevRole, _ := msgs[len(msgs)-1]["role"].(string); prevRole == "user" {
+			var prevParts []map[string]any
+			switch cur := msgs[len(msgs)-1]["content"].(type) {
+			case []map[string]any:
+				prevParts = cur
+			case string:
+				prevParts = []map[string]any{{"type": "text", "text": cur}}
+			}
+			msgs[len(msgs)-1]["content"] = append(prevParts, parts...)
+			return msgs
+		}
+	}
+	if len(imgJPEG) == 0 {
+		return append(msgs, map[string]any{"role": "user", "content": txt})
+	}
+	return append(msgs, map[string]any{"role": "user", "content": parts})
+}
+
+func appendResponsesUserMessage(items []map[string]any, parts []map[string]any) []map[string]any {
+	if len(parts) == 0 {
+		return items
+	}
+	if len(items) > 0 {
+		if prevRole, _ := items[len(items)-1]["role"].(string); prevRole == "user" {
+			if prevParts, ok := items[len(items)-1]["content"].([]map[string]any); ok {
+				items[len(items)-1]["content"] = append(prevParts, parts...)
+				return items
+			}
+		}
+	}
+	return append(items, map[string]any{"type": "message", "role": "user", "content": parts})
 }
 
 const (
@@ -888,17 +1212,9 @@ func extractPlannerJSON(raw string) string {
 func clonePlannerBody(src map[string]any) map[string]any {
 	dst := make(map[string]any, len(src))
 	for k, v := range src {
-		if k == "messages" {
+		if k == "messages" || k == "input" {
 			if msgs, ok := v.([]map[string]any); ok {
-				cp := make([]map[string]any, len(msgs))
-				for i, m := range msgs {
-					mc := make(map[string]any, len(m))
-					for mk, mv := range m {
-						mc[mk] = mv
-					}
-					cp[i] = mc
-				}
-				dst[k] = cp
+				dst[k] = cloneMapSliceDeep(msgs)
 				continue
 			}
 		}
@@ -919,6 +1235,7 @@ type OpenAICompatConfig struct {
 	SendImage             bool
 	MaxTokens             int
 	DisableThinking       *bool // Defaults to true for structured Classic desktop JSON planning when nil.
+	ReasoningEffort       string
 	UserInstructions      string
 	ServiceTier           string
 	CostTracker           *telemetry.CostTracker
@@ -937,6 +1254,7 @@ type OpenAICompatPlanner struct {
 	sendImage        bool
 	maxTokens        int
 	disableThinking  bool
+	reasoningEffort  string
 	userInstructions string
 	serviceTier      string
 	costTracker      *telemetry.CostTracker
@@ -984,6 +1302,7 @@ func NewOpenAICompatPlanner(cfg OpenAICompatConfig) (*OpenAICompatPlanner, error
 		sendImage:        cfg.SendImage,
 		maxTokens:        maxTok,
 		disableThinking:  disableThinking,
+		reasoningEffort:  strings.ToLower(strings.TrimSpace(cfg.ReasoningEffort)),
 		userInstructions: config.FormatUserInstructionsPromptSection(cfg.UserInstructions),
 		serviceTier:      normalizeServiceTier(cfg.ServiceTier),
 		costTracker:      cfg.CostTracker,
@@ -1002,32 +1321,161 @@ func (p *OpenAICompatPlanner) Close() {
 
 func (p *OpenAICompatPlanner) Name() string { return "openai_compat:" + p.model }
 
+// TargetKey returns the normalized (Protocol, Endpoint, Model) key used to gate raw replay.
+func (p *OpenAICompatPlanner) TargetKey() PlannerTargetKey {
+	return normalizePlannerTargetKey(PlannerTargetKey{
+		Protocol: string(config.CustomProtocolOpenAI),
+		Endpoint: p.endpoint,
+		Model:    p.model,
+	})
+}
+
 func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDecision, error) {
+	dec, _, err := p.execChat(ctx, req, classicSystemPrompt+p.userInstructions, nil, false, false, false)
+	return dec, err
+}
+
+// PlanWithPrefix executes a read-only shared-prefix FAST_ACT request against OpenAI-compatible Chat Completions.
+func (p *OpenAICompatPlanner) PlanWithPrefix(ctx context.Context, req PrefixPlanRequest) (PlanDecision, PrefixCallMeta, error) {
+	sysPrompt := req.SystemPrompt
+	if sysPrompt == "" {
+		sysPrompt = ImmutablePrefixSystemPrompt(p.userInstructions)
+	}
+	return p.execChat(ctx, req.PlanRequest, sysPrompt, req.PrefixTurns, true, false, req.OmitScreenshot)
+}
+
+// ReflectWithPrefix executes a read-only same-prefix LOW_THINK_REFLECT call with identical
+// thinking parameters (preserving prompt cache prefix) and dedicated timeout isolation.
+func (p *OpenAICompatPlanner) ReflectWithPrefix(ctx context.Context, req PrefixReflectRequest) (ReflectDecision, PrefixCallMeta, error) {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		return PlanDecision{}, errors.New("classic openai: planner closed")
+		return ReflectDecision{}, PrefixCallMeta{Target: p.TargetKey()}, errors.New("classic openai: planner closed")
 	}
 	keyCopy := bytes.Clone(p.apiKey)
 	p.mu.Unlock()
 	defer clear(keyCopy)
-	userText := buildUserPromptText(req)
-	var userContent any = userText
-	sentImage := false
-	imgBytes := selectPlannerImageJPEG(req)
-	if p.sendImage && len(imgBytes) > 0 && !config.IsKnownTextOnlyModel(p.model) {
-		sentImage = true
-		userContent = []map[string]any{
-			{"type": "text", "text": userText},
-			{
-				"type": "image_url",
-				"image_url": map[string]string{
-					"url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(imgBytes),
-				},
-			},
+
+	reflectCtx, cancel := context.WithTimeout(ctx, defaultReflectTimeout)
+	defer cancel()
+
+	sysPrompt := req.SystemPrompt
+	if sysPrompt == "" {
+		sysPrompt = ImmutablePrefixSystemPrompt(p.userInstructions)
+	}
+	reflectUserText := buildReflectUserPromptText(req)
+	imgBytes := selectPlannerImageJPEG(PlanRequest{Observation: req.Observation, OmitScreenshot: req.OmitScreenshot})
+	msgs, wireImages, wireImgBytes := p.buildChatMessages(sysPrompt, req.PrefixTurns, reflectUserText, imgBytes, req.OmitScreenshot)
+	rawPlan, _, meta, err := p.sendChatPayload(reflectCtx, req.TaskID, msgs, imgBytes, wireImages > 0, req.OmitScreenshot, true, wireImages, wireImgBytes, keyCopy)
+	if err != nil {
+		return ReflectDecision{}, meta, wrapReflectTimeoutErr(ctx, reflectCtx, err)
+	}
+	dec, err := ParseReflectJSON(rawPlan)
+	if err != nil {
+		return ReflectDecision{}, meta, fmt.Errorf("classic openai reflect: %w", err)
+	}
+	return dec, meta, nil
+}
+
+func (p *OpenAICompatPlanner) buildChatMessages(sysPrompt string, history []PrefixTurn, userText string, activeImg []byte, omitImages bool) ([]map[string]any, int, int64) {
+	myKey := p.TargetKey()
+	allowImg := p.sendImage && !omitImages && !config.IsKnownTextOnlyModel(p.model)
+	msgs := make([]map[string]any, 0, len(history)+2)
+	msgs = append(msgs, map[string]any{"role": "system", "content": sysPrompt})
+	wireImages := 0
+	var wireImgBytes int64
+
+	for _, turn := range history {
+		switch turn.Role {
+		case PrefixRoleUser:
+			var img []byte
+			if allowImg && !turn.SensitiveBlocked && len(turn.ImageJPEG) > 0 {
+				img = turn.ImageJPEG
+				wireImages++
+				wireImgBytes += base64EncodedBytes(int64(len(img)))
+			}
+			msgs = appendChatUserMessage(msgs, turn.Text, img)
+		case PrefixRoleAssistant:
+			if turn.Protocol != nil && turn.Protocol.Target.Equal(myKey) {
+				m := map[string]any{"role": "assistant"}
+				if turn.Protocol.RawAssistantText != "" {
+					m["content"] = turn.Protocol.RawAssistantText
+				} else if turn.Text != "" {
+					m["content"] = turn.Text
+				}
+				if len(turn.Protocol.ToolCalls) > 0 {
+					tcCopy := make([]OpenAIToolCallWire, len(turn.Protocol.ToolCalls))
+					for i, tc := range turn.Protocol.ToolCalls {
+						c := tc
+						if len(tc.ExtraContent) > 0 {
+							c.ExtraContent = append(json.RawMessage(nil), tc.ExtraContent...)
+						}
+						tcCopy[i] = c
+					}
+					m["tool_calls"] = tcCopy
+				}
+				if len(turn.Protocol.ExtraContent) > 0 {
+					m["extra_content"] = append(json.RawMessage(nil), turn.Protocol.ExtraContent...)
+				}
+				msgs = append(msgs, m)
+			} else {
+				msgs = append(msgs, map[string]any{"role": "assistant", "content": sanitizePlannerText(turn.Text)})
+			}
 		}
 	}
 
+	var curImg []byte
+	if allowImg && len(activeImg) > 0 {
+		curImg = activeImg
+		wireImages++
+		wireImgBytes += base64EncodedBytes(int64(len(activeImg)))
+	}
+	msgs = appendChatUserMessage(msgs, userText, curImg)
+	return msgs, wireImages, wireImgBytes
+}
+
+func (p *OpenAICompatPlanner) execChat(ctx context.Context, req PlanRequest, sysPrompt string, history []PrefixTurn, isMultiTurn, isReflect, omitImages bool) (PlanDecision, PrefixCallMeta, error) {
+	_ = isReflect
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return PlanDecision{}, PrefixCallMeta{Target: p.TargetKey()}, errors.New("classic openai: planner closed")
+	}
+	keyCopy := bytes.Clone(p.apiKey)
+	p.mu.Unlock()
+	defer clear(keyCopy)
+
+	userText := buildUserPromptText(req)
+	if isMultiTurn {
+		userText = buildFastActUserPromptText(req)
+	}
+	imgBytes := selectPlannerImageJPEG(req)
+	if omitImages {
+		imgBytes = nil
+	}
+	msgs, wireImages, wireImgBytes := p.buildChatMessages(sysPrompt, history, userText, imgBytes, omitImages)
+	activeSentImg := p.sendImage && !omitImages && len(imgBytes) > 0 && !config.IsKnownTextOnlyModel(p.model)
+	rawPlan, extraContent, meta, err := p.sendChatPayload(ctx, req.TaskID, msgs, imgBytes, activeSentImg, omitImages, isMultiTurn, wireImages, wireImgBytes, keyCopy)
+	if err != nil {
+		return PlanDecision{}, meta, err
+	}
+
+	dec, err := ParsePlanJSON(rawPlan)
+	if err != nil {
+		return PlanDecision{}, meta, fmt.Errorf("classic openai: %w", err)
+	}
+	if len(extraContent) > 0 {
+		dec.ExtraContent = append(json.RawMessage(nil), extraContent...)
+	}
+	return dec, meta, nil
+}
+
+func (p *OpenAICompatPlanner) sendChatPayload(ctx context.Context, taskID string, msgs []map[string]any, activeImg []byte, activeSentImg, omitImages, isMultiTurn bool, wireImages int, wireImgBytes int64, keyCopy []byte) (string, json.RawMessage, PrefixCallMeta, error) {
+	baseMeta := PrefixCallMeta{
+		ImagesInWire:   wireImages,
+		WireImageBytes: wireImgBytes,
+		Target:         p.TargetKey(),
+	}
 	bodyObj := map[string]any{
 		"model":       p.model,
 		"temperature": 0,
@@ -1035,13 +1483,10 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 		"response_format": map[string]string{
 			"type": "json_object",
 		},
-		"messages": []map[string]any{
-			{"role": "system", "content": classicSystemPrompt + p.userInstructions},
-			{"role": "user", "content": userContent},
-		},
+		"messages": msgs,
 	}
 	if config.IsOfficialOpenAIEndpoint(p.endpoint) {
-		if key := config.StableAnonymousCacheKey("plan", req.TaskID); key != "" {
+		if key := config.StableAnonymousCacheKey("plan", taskID); key != "" {
 			bodyObj["prompt_cache_key"] = key
 		}
 	}
@@ -1051,8 +1496,12 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 		serviceTierSent = true
 	}
 	thinkingInjected := false
+	reasoningEffortInjected := false
 	if p.disableThinking {
 		thinkingInjected = config.ApplyDisableThinkingForModel(bodyObj, p.endpoint, p.model, config.LocalLLMConfig{})
+	} else if p.reasoningEffort != "" {
+		bodyObj["reasoning_effort"] = p.reasoningEffort
+		reasoningEffortInjected = true
 	}
 	config.ApplyOpenAICompatModelParams(bodyObj, p.endpoint, p.model, p.maxTokens, false)
 
@@ -1072,7 +1521,7 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 		for k, v := range p.extraHeaders {
 			httpReq.Header.Set(k, v)
 		}
-		if hk, hv, ok := config.OpenCodeSessionHeader(p.endpoint, "plan", req.TaskID); ok && httpReq.Header.Get(hk) == "" {
+		if hk, hv, ok := config.OpenCodeSessionHeader(p.endpoint, "plan", taskID); ok && httpReq.Header.Get(hk) == "" {
 			httpReq.Header.Set(hk, hv)
 		}
 		resp, err := p.client.Do(httpReq)
@@ -1096,25 +1545,23 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 
 	statusCode, retryAfter, rawResp, err := sendOnce(bodyObj)
 	if err != nil {
-		return PlanDecision{}, err
+		return "", nil, baseMeta, err
 	}
-	if statusCode == http.StatusRequestEntityTooLarge && sentImage && ctx.Err() == nil {
-		if shrunkJPEG, ok := shrinkJPEGFor413SameDim(imgBytes); ok {
-			shrunkObj := clonePlannerBody(bodyObj)
-			if msgs, okMsgs := shrunkObj["messages"].([]map[string]any); okMsgs && len(msgs) > 1 {
-				msgs[1]["content"] = []map[string]any{
-					{"type": "text", "text": userText},
-					{
-						"type": "image_url",
-						"image_url": map[string]string{
-							"url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(shrunkJPEG),
-						},
-					},
-				}
-				bodyObj = shrunkObj
-				statusCode, retryAfter, rawResp, err = sendOnce(shrunkObj)
-				if err != nil {
-					return PlanDecision{}, err
+	providerLabel := classicPlannerProviderLabel(p.endpoint, config.CustomProtocolOpenAI)
+	if statusCode == http.StatusRequestEntityTooLarge && ctx.Err() == nil {
+		if isMultiTurn {
+			return "", nil, baseMeta, fmt.Errorf("%w: %w", ErrPayloadTooLarge, &PlannerHTTPError{Provider: providerLabel, StatusCode: statusCode, RetryAfter: retryAfter})
+		}
+		if activeSentImg && !omitImages {
+			if shrunkJPEG, ok := shrinkJPEGFor413SameDim(activeImg); ok {
+				shrunkObj := clonePlannerBody(bodyObj)
+				if mList, okMsgs := shrunkObj["messages"].([]map[string]any); okMsgs && replaceLastUserImageChat(mList, shrunkJPEG, false) {
+					bodyObj = shrunkObj
+					baseMeta.WireImageBytes += base64EncodedBytes(int64(len(shrunkJPEG)))
+					statusCode, retryAfter, rawResp, err = sendOnce(shrunkObj)
+					if err != nil {
+						return "", nil, baseMeta, err
+					}
 				}
 			}
 		}
@@ -1124,15 +1571,16 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 		errLower := strings.ToLower(string(rawResp))
 		retryObj := clonePlannerBody(bodyObj)
 		changed := false
+		imagesStripped := false
 
-		if sentImage && (strings.Contains(errLower, "image_url") ||
+		if wireImages > 0 && (strings.Contains(errLower, "image_url") ||
 			strings.Contains(errLower, "vision") ||
 			strings.Contains(errLower, "multimodal") ||
 			strings.Contains(errLower, "image") ||
 			strings.Contains(errLower, "modality")) {
-			if msgs, ok := retryObj["messages"].([]map[string]any); ok && len(msgs) > 1 {
-				msgs[1]["content"] = userText
+			if mList, ok := retryObj["messages"].([]map[string]any); ok && stripAllUserImagesChat(mList) {
 				changed = true
+				imagesStripped = true
 			}
 		}
 		if thinkingInjected {
@@ -1151,6 +1599,11 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 					retryObj["reasoning_effort"] = "low"
 					changed = true
 				}
+			}
+		} else if reasoningEffortInjected && strings.Contains(errLower, "reasoning") {
+			if _, hasRE := retryObj["reasoning_effort"]; hasRE {
+				delete(retryObj, "reasoning_effort")
+				changed = true
 			}
 		}
 		if strings.Contains(errLower, "response_format") || strings.Contains(errLower, "json_object") {
@@ -1179,15 +1632,19 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 			changed = true
 		}
 		if changed {
+			if !imagesStripped {
+				baseMeta.WireImageBytes += wireImgBytes
+			} else {
+				baseMeta.ImagesInWire = 0
+			}
 			statusCode, retryAfter, rawResp, err = sendOnce(retryObj)
 			if err != nil {
-				return PlanDecision{}, err
+				return "", nil, baseMeta, err
 			}
 		}
 	}
-	providerLabel := classicPlannerProviderLabel(p.endpoint, config.CustomProtocolOpenAI)
 	if statusCode < 200 || statusCode >= 300 {
-		return PlanDecision{}, &PlannerHTTPError{Provider: providerLabel, StatusCode: statusCode, RetryAfter: retryAfter}
+		return "", nil, baseMeta, &PlannerHTTPError{Provider: providerLabel, StatusCode: statusCode, RetryAfter: retryAfter}
 	}
 
 	var parsed struct {
@@ -1198,52 +1655,71 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 		Usage struct {
 			PromptTokens        int64 `json:"prompt_tokens"`
 			CompletionTokens    int64 `json:"completion_tokens"`
-			PromptTokensDetails struct {
-				CachedTokens int64 `json:"cached_tokens"`
-				AudioTokens  int64 `json:"audio_tokens"`
+			PromptTokensDetails *struct {
+				CachedTokens *int64 `json:"cached_tokens"`
+				AudioTokens  int64  `json:"audio_tokens"`
 			} `json:"prompt_tokens_details"`
+			PromptCacheHitTokens *int64 `json:"prompt_cache_hit_tokens"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(rawResp, &parsed); err != nil {
-		return PlanDecision{}, fmt.Errorf("classic openai: decode envelope: %w", err)
+		return "", nil, baseMeta, fmt.Errorf("classic openai: decode envelope: %w", err)
 	}
-	recordUsageIfPresent(
+	var cachedTok, audioTok int64
+	cacheKnown := false
+	if parsed.Usage.PromptTokensDetails != nil {
+		audioTok = parsed.Usage.PromptTokensDetails.AudioTokens
+		if parsed.Usage.PromptTokensDetails.CachedTokens != nil {
+			cachedTok = max(*parsed.Usage.PromptTokensDetails.CachedTokens, 0)
+			cacheKnown = true
+		}
+	}
+	if cachedTok == 0 && parsed.Usage.PromptCacheHitTokens != nil && (*parsed.Usage.PromptCacheHitTokens > 0 || !cacheKnown) {
+		cachedTok = max(*parsed.Usage.PromptCacheHitTokens, 0)
+		cacheKnown = true
+	}
+	recordUsageWithCache(
 		p.costTracker,
 		p.endpoint,
 		providerLabel,
 		p.model,
 		parsed.Usage.PromptTokens,
 		parsed.Usage.CompletionTokens,
-		parsed.Usage.PromptTokensDetails.CachedTokens,
-		parsed.Usage.PromptTokensDetails.AudioTokens,
+		cachedTok,
+		0,
+		audioTok,
 	)
+	meta := PrefixCallMeta{
+		PromptTokens:     max(parsed.Usage.PromptTokens, 0),
+		CachedReadTokens: cachedTok,
+		OutputTokens:     max(parsed.Usage.CompletionTokens, 0),
+		CacheUsageKnown:  cacheKnown,
+		ImagesInWire:     baseMeta.ImagesInWire,
+		WireImageBytes:   baseMeta.WireImageBytes,
+		Target:           p.TargetKey(),
+	}
 	if len(parsed.Choices) == 0 {
-		return PlanDecision{}, errors.New("classic openai: empty completion content")
+		return "", nil, meta, errors.New("classic openai: empty completion content")
 	}
 	msg := parsed.Choices[0].Message
+	verbatimAssistantText := msg.Content
 	rawPlan := strings.TrimSpace(msg.Content)
 	extraContent := msg.ExtraContent
 	if rawPlan == "" && len(msg.ToolCalls) > 0 {
+		verbatimAssistantText = msg.ToolCalls[0].Function.Arguments
 		rawPlan = strings.TrimSpace(msg.ToolCalls[0].Function.Arguments)
 		if len(msg.ToolCalls[0].ExtraContent) > 0 {
 			extraContent = msg.ToolCalls[0].ExtraContent
 		}
 	}
+	meta.RawAssistantText = verbatimAssistantText
 	if rawPlan == "" {
 		if strings.EqualFold(strings.TrimSpace(parsed.Choices[0].FinishReason), "length") {
-			return PlanDecision{}, errors.New("classic openai: completion truncated by max_tokens during reasoning (finish_reason=length)")
+			return "", nil, meta, errors.New("classic openai: completion truncated by max_tokens during reasoning (finish_reason=length)")
 		}
-		return PlanDecision{}, errors.New("classic openai: empty completion content")
+		return "", nil, meta, errors.New("classic openai: empty completion content")
 	}
-
-	dec, err := ParsePlanJSON(rawPlan)
-	if err != nil {
-		return PlanDecision{}, fmt.Errorf("classic openai: %w", err)
-	}
-	if len(extraContent) > 0 {
-		dec.ExtraContent = append(json.RawMessage(nil), extraContent...)
-	}
-	return dec, nil
+	return rawPlan, extraContent, meta, nil
 }
 
 // AnthropicCompatConfig configures an Anthropic Messages API planner with strict security parity (Codex P1-4).
@@ -1342,35 +1818,631 @@ func (p *AnthropicCompatPlanner) Close() {
 
 func (p *AnthropicCompatPlanner) Name() string { return "anthropic_compat:" + p.model }
 
+// TargetKey returns the normalized (Protocol, Endpoint, Model) key used to gate raw replay.
+func (p *AnthropicCompatPlanner) TargetKey() PlannerTargetKey {
+	return normalizePlannerTargetKey(PlannerTargetKey{
+		Protocol: string(config.CustomProtocolAnthropic),
+		Endpoint: p.endpoint,
+		Model:    p.model,
+	})
+}
+
+func anthropicActionSchemaProperties() map[string]any {
+	return map[string]any{
+		"kind":             map[string]string{"type": "string", "description": "One of: open_url, open_app, move, click, double_click, right_click, drag, scroll, text, press, hotkey, release, focus_window, wait."},
+		"element_id":       map[string]string{"type": "integer", "description": "Optional 1-based interactive control ID from the Interactive Controls table."},
+		"x":                map[string]string{"type": "number", "description": "Target X coordinate."},
+		"y":                map[string]string{"type": "number", "description": "Target Y coordinate."},
+		"end_x":            map[string]string{"type": "number", "description": "Drag end X coordinate."},
+		"end_y":            map[string]string{"type": "number", "description": "Drag end Y coordinate."},
+		"delta_x":          map[string]string{"type": "number", "description": "Horizontal scroll delta (non-zero for horizontal scroll)."},
+		"delta_y":          map[string]string{"type": "number", "description": "Vertical scroll delta (non-zero for vertical scroll)."},
+		"wait_ms":          map[string]string{"type": "integer", "description": "Read-only wait duration in milliseconds (1..5000, default 1000) ONLY for kind=\"wait\"."},
+		"text":             map[string]string{"type": "string", "description": "Required payload: for kind=\"open_url\" put the full https://... (or http://...) URL here; for kind=\"open_app\" put the application name here; for kind=\"text\" put the exact text to type here."},
+		"app":              map[string]string{"type": "string", "description": "Optional target browser name ONLY for kind=\"open_url\" (e.g. \"Safari\", \"Google Chrome\", \"Brave Browser\", \"Firefox\", \"Microsoft Edge\"); omit when no specific browser is requested."},
+		"keys":             map[string]any{"type": "array", "items": map[string]string{"type": "string"}, "description": "Required non-empty key list for kind=\"press\" or kind=\"hotkey\"."},
+		"mouse_button":     map[string]string{"type": "string"},
+		"target_window_id": map[string]string{"type": "string", "description": "Required window ID for kind=\"focus_window\"."},
+		"summary":          map[string]string{"type": "string"},
+	}
+}
+
+// anthropicImmutableTools returns the fixed 5-tool definition set shared unchanged across
+// Plan, PlanWithPrefix, and ReflectWithPrefix so Anthropic prompt caching stays stable.
+func anthropicImmutableTools() []map[string]any {
+	actionProps := anthropicActionSchemaProperties()
+	desktopProps := anthropicActionSchemaProperties()
+	desktopProps["actions"] = map[string]any{
+		"type":        "array",
+		"description": "Optional deterministic micro-batch of 1 to 4 actions executed sequentially in the current view.",
+		"minItems":    1,
+		"maxItems":    MaxBatchActions,
+		"items": map[string]any{
+			"type":       "object",
+			"properties": actionProps,
+			"required":   []string{"kind"},
+		},
+	}
+	return []map[string]any{
+		{
+			"name":        "desktop_action",
+			"description": "Propose one bounded desktop action or a micro-batch of 1..4 actions for Dive Makeup SafetyBroker.",
+			"input_schema": map[string]any{
+				"type":       "object",
+				"properties": desktopProps,
+			},
+		},
+		{
+			"name":        "inspect_region",
+			"description": "Read-only 2x zoom inspection of a dense UI region without performing any OS action.",
+			"input_schema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"x":       map[string]string{"type": "number"},
+					"y":       map[string]string{"type": "number"},
+					"width":   map[string]string{"type": "number"},
+					"height":  map[string]string{"type": "number"},
+					"summary": map[string]string{"type": "string"},
+				},
+				"required": []string{"x", "y", "width", "height"},
+			},
+		},
+		{
+			"name":        "finish_task",
+			"description": "Mark the current task as completed after verifying the desktop state.",
+			"input_schema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"summary": map[string]string{"type": "string"},
+				},
+				"required": []string{"summary"},
+			},
+		},
+		{
+			"name":        "reflect_step",
+			"description": "Emit a read-only LOW_THINK_REFLECT progress diagnosis without proposing any OS action.",
+			"input_schema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"goal_satisfied":    map[string]string{"type": "boolean"},
+					"should_continue":   map[string]string{"type": "boolean"},
+					"verified_progress": map[string]string{"type": "boolean"},
+					"failure_diagnosis": map[string]string{"type": "string"},
+					"next_action_plan":  map[string]string{"type": "string"},
+				},
+				"required": []string{"goal_satisfied", "should_continue"},
+			},
+		},
+		{
+			"name":        "ask_clarification",
+			"description": "Ask the user a brief clarification question when blocked by ambiguity before performing any OS action.",
+			"input_schema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"question": map[string]string{"type": "string"},
+					"reason":   map[string]string{"type": "string"},
+				},
+				"required": []string{"question"},
+			},
+		},
+	}
+}
+
+func appendAnthropicMessage(msgs []map[string]any, role string, blocks []map[string]any) []map[string]any {
+	if len(blocks) == 0 {
+		return msgs
+	}
+	if len(msgs) > 0 {
+		if prevRole, _ := msgs[len(msgs)-1]["role"].(string); prevRole == role {
+			switch prevBlocks := msgs[len(msgs)-1]["content"].(type) {
+			case []map[string]any:
+				msgs[len(msgs)-1]["content"] = append(prevBlocks, blocks...)
+				return msgs
+			case []json.RawMessage:
+				merged := make([]any, 0, len(prevBlocks)+len(blocks))
+				for _, rm := range prevBlocks {
+					merged = append(merged, rm)
+				}
+				for _, blk := range blocks {
+					merged = append(merged, blk)
+				}
+				msgs[len(msgs)-1]["content"] = merged
+				return msgs
+			case []any:
+				for _, blk := range blocks {
+					prevBlocks = append(prevBlocks, blk)
+				}
+				msgs[len(msgs)-1]["content"] = prevBlocks
+				return msgs
+			}
+		}
+	}
+	return append(msgs, map[string]any{"role": role, "content": blocks})
+}
+
+func appendAnthropicRawMessage(msgs []map[string]any, role string, rawBlocks []json.RawMessage) []map[string]any {
+	if len(rawBlocks) == 0 {
+		return msgs
+	}
+	if len(msgs) > 0 {
+		if prevRole, _ := msgs[len(msgs)-1]["role"].(string); prevRole == role {
+			switch prevBlocks := msgs[len(msgs)-1]["content"].(type) {
+			case []json.RawMessage:
+				msgs[len(msgs)-1]["content"] = append(prevBlocks, rawBlocks...)
+				return msgs
+			case []map[string]any:
+				merged := make([]any, 0, len(prevBlocks)+len(rawBlocks))
+				for _, blk := range prevBlocks {
+					merged = append(merged, blk)
+				}
+				for _, rm := range rawBlocks {
+					merged = append(merged, rm)
+				}
+				msgs[len(msgs)-1]["content"] = merged
+				return msgs
+			case []any:
+				for _, rm := range rawBlocks {
+					prevBlocks = append(prevBlocks, rm)
+				}
+				msgs[len(msgs)-1]["content"] = prevBlocks
+				return msgs
+			}
+		}
+	}
+	return append(msgs, map[string]any{"role": role, "content": rawBlocks})
+}
+
+func isAnthropicThinkingBlockType(typ string) bool {
+	return typ == "thinking" || typ == "redacted_thinking"
+}
+
+func injectCacheControlRawBlock(raw json.RawMessage) (json.RawMessage, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+		return raw, false
+	}
+	var peek struct {
+		Type         string          `json:"type"`
+		CacheControl json.RawMessage `json:"cache_control"`
+	}
+	if err := json.Unmarshal(trimmed, &peek); err != nil {
+		return raw, false
+	}
+	if isAnthropicThinkingBlockType(peek.Type) {
+		return raw, false
+	}
+	if len(bytes.TrimSpace(peek.CacheControl)) > 0 {
+		return raw, true
+	}
+	const marker = `,"cache_control":{"type":"ephemeral"}`
+	if len(trimmed) == 2 {
+		return json.RawMessage(`{"cache_control":{"type":"ephemeral"}}`), true
+	}
+	patched := make([]byte, 0, len(trimmed)+len(marker))
+	patched = append(patched, trimmed[:len(trimmed)-1]...)
+	patched = append(patched, marker...)
+	patched = append(patched, '}')
+	if !json.Valid(patched) {
+		return raw, false
+	}
+	return json.RawMessage(patched), true
+}
+
+func applyAnthropicHistoryBreakpoint(msg map[string]any) {
+	switch blks := msg["content"].(type) {
+	case []map[string]any:
+		for i := len(blks) - 1; i >= 0; i-- {
+			if typ, _ := blks[i]["type"].(string); isAnthropicThinkingBlockType(typ) {
+				continue
+			}
+			blks[i]["cache_control"] = map[string]string{"type": "ephemeral"}
+			return
+		}
+	case []json.RawMessage:
+		for i := len(blks) - 1; i >= 0; i-- {
+			if patched, ok := injectCacheControlRawBlock(blks[i]); ok {
+				blks[i] = patched
+				return
+			}
+		}
+	case []any:
+		for i := len(blks) - 1; i >= 0; i-- {
+			switch item := blks[i].(type) {
+			case map[string]any:
+				if typ, _ := item["type"].(string); isAnthropicThinkingBlockType(typ) {
+					continue
+				}
+				item["cache_control"] = map[string]string{"type": "ephemeral"}
+				return
+			case json.RawMessage:
+				if patched, ok := injectCacheControlRawBlock(item); ok {
+					blks[i] = patched
+					return
+				}
+			}
+		}
+	}
+}
+
+func extractAnthropicToolUseIDs(blocks []map[string]any) []string {
+	var ids []string
+	for _, blk := range blocks {
+		if typ, _ := blk["type"].(string); typ == "tool_use" {
+			if id, _ := blk["id"].(string); strings.TrimSpace(id) != "" {
+				ids = append(ids, strings.TrimSpace(id))
+			}
+		}
+	}
+	return ids
+}
+
+func extractAnthropicToolUseIDsRaw(blocks []json.RawMessage) []string {
+	var ids []string
+	for _, raw := range blocks {
+		var peek struct {
+			Type string `json:"type"`
+			ID   string `json:"id"`
+		}
+		if err := json.Unmarshal(raw, &peek); err == nil && peek.Type == "tool_use" {
+			if id := strings.TrimSpace(peek.ID); id != "" {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}
+
+func (p *AnthropicCompatPlanner) buildAnthropicMessages(history []PrefixTurn, userText string, activeImg []byte, omitImages, addHistoryBreakpoint bool) ([]map[string]any, int, int64) {
+	myKey := p.TargetKey()
+	allowImg := p.sendImage && !omitImages
+	msgs := make([]map[string]any, 0, len(history)+1)
+	var pendingToolUseIDs []string
+	wireImages := 0
+	var wireImgBytes int64
+
+	flushToolResults := func(preferredID, content string) []map[string]any {
+		if len(pendingToolUseIDs) == 0 {
+			return nil
+		}
+		if strings.TrimSpace(content) == "" {
+			content = "step recorded"
+		}
+		out := make([]map[string]any, 0, len(pendingToolUseIDs))
+		for _, id := range pendingToolUseIDs {
+			text := content
+			if preferredID != "" && preferredID != id {
+				text = "recorded"
+			}
+			out = append(out, map[string]any{
+				"type":        "tool_result",
+				"tool_use_id": id,
+				"content":     text,
+			})
+		}
+		pendingToolUseIDs = nil
+		return out
+	}
+
+	for _, turn := range history {
+		switch turn.Role {
+		case PrefixRoleAssistant:
+			if turn.Protocol != nil && turn.Protocol.Target.Equal(myKey) && len(turn.Protocol.AnthropicBlocksRaw) > 0 {
+				cloned := cloneRawMessageSlice(turn.Protocol.AnthropicBlocksRaw)
+				pendingToolUseIDs = append(pendingToolUseIDs, extractAnthropicToolUseIDsRaw(cloned)...)
+				msgs = appendAnthropicRawMessage(msgs, "assistant", cloned)
+			} else if turn.Protocol != nil && turn.Protocol.Target.Equal(myKey) && len(turn.Protocol.AnthropicBlocks) > 0 {
+				cloned := cloneMapSliceDeep(turn.Protocol.AnthropicBlocks)
+				pendingToolUseIDs = append(pendingToolUseIDs, extractAnthropicToolUseIDs(cloned)...)
+				msgs = appendAnthropicMessage(msgs, "assistant", cloned)
+			} else {
+				txt := sanitizePlannerText(turn.Text)
+				if txt == "" {
+					txt = "ok"
+				}
+				msgs = appendAnthropicMessage(msgs, "assistant", []map[string]any{
+					{"type": "text", "text": txt},
+				})
+			}
+		case PrefixRoleUser:
+			txt := turn.Text
+			prefID := ""
+			if turn.Protocol != nil && turn.Protocol.Target.Equal(myKey) {
+				prefID = strings.TrimSpace(turn.Protocol.ToolResultForID)
+			}
+			var blocks []map[string]any
+			if len(pendingToolUseIDs) > 0 {
+				resText := txt
+				if strings.TrimSpace(resText) == "" {
+					resText = "step recorded"
+				}
+				blocks = append(blocks, flushToolResults(prefID, resText)...)
+			}
+			blocks = append(blocks, map[string]any{"type": "text", "text": txt})
+			if allowImg && !turn.SensitiveBlocked && len(turn.ImageJPEG) > 0 {
+				wireImages++
+				wireImgBytes += base64EncodedBytes(int64(len(turn.ImageJPEG)))
+				blocks = append(blocks, map[string]any{
+					"type": "image",
+					"source": map[string]string{
+						"type":       "base64",
+						"media_type": "image/jpeg",
+						"data":       base64.StdEncoding.EncodeToString(turn.ImageJPEG),
+					},
+				})
+			}
+			msgs = appendAnthropicMessage(msgs, "user", blocks)
+		}
+	}
+
+	var curBlocks []map[string]any
+	if len(pendingToolUseIDs) > 0 {
+		curBlocks = append(curBlocks, flushToolResults("", "step recorded")...)
+	}
+	curBlocks = append(curBlocks, map[string]any{"type": "text", "text": userText})
+	if allowImg && len(activeImg) > 0 {
+		wireImages++
+		wireImgBytes += base64EncodedBytes(int64(len(activeImg)))
+		curBlocks = append(curBlocks, map[string]any{
+			"type": "image",
+			"source": map[string]string{
+				"type":       "base64",
+				"media_type": "image/jpeg",
+				"data":       base64.StdEncoding.EncodeToString(activeImg),
+			},
+		})
+	}
+	msgs = appendAnthropicMessage(msgs, "user", curBlocks)
+
+	// Breakpoint 2 (official Anthropic endpoint only): mark the last non-thinking block of
+	// the latest stable history message (or the single initial user message when len==1).
+	if addHistoryBreakpoint && config.IsOfficialAnthropicEndpoint(p.endpoint) && len(msgs) > 0 {
+		bpMsgIdx := len(msgs) - 1
+		if len(msgs) >= 2 {
+			bpMsgIdx = len(msgs) - 2
+		}
+		applyAnthropicHistoryBreakpoint(msgs[bpMsgIdx])
+	}
+	return msgs, wireImages, wireImgBytes
+}
+
+type anthropicContentBlockWire struct {
+	Type  string          `json:"type"`
+	ID    string          `json:"id,omitempty"`
+	Text  string          `json:"text,omitempty"`
+	Name  string          `json:"name,omitempty"`
+	Input json.RawMessage `json:"input,omitempty"`
+}
+
 func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDecision, error) {
+	dec, _, err := p.execAnthropic(ctx, req, classicSystemPrompt+p.userInstructions, nil, false, req.OmitScreenshot)
+	return dec, err
+}
+
+// PlanWithPrefix executes a read-only shared-prefix FAST_ACT request against Anthropic Messages.
+func (p *AnthropicCompatPlanner) PlanWithPrefix(ctx context.Context, req PrefixPlanRequest) (PlanDecision, PrefixCallMeta, error) {
+	sysPrompt := req.SystemPrompt
+	if sysPrompt == "" {
+		sysPrompt = ImmutablePrefixSystemPrompt(p.userInstructions)
+	}
+	return p.execAnthropic(ctx, req.PlanRequest, sysPrompt, req.PrefixTurns, true, req.OmitScreenshot)
+}
+
+// ReflectWithPrefix executes a read-only LOW_THINK_REFLECT call using the exact same immutable
+// 5-tool set and tool_choice so Anthropic prompt cache prefixes remain intact.
+func (p *AnthropicCompatPlanner) ReflectWithPrefix(ctx context.Context, req PrefixReflectRequest) (ReflectDecision, PrefixCallMeta, error) {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		return PlanDecision{}, errors.New("classic anthropic: planner closed")
+		return ReflectDecision{}, PrefixCallMeta{Target: p.TargetKey()}, errors.New("classic anthropic: planner closed")
+	}
+	keyCopy := bytes.Clone(p.apiKey)
+	p.mu.Unlock()
+	defer clear(keyCopy)
+
+	reflectCtx, cancel := context.WithTimeout(ctx, defaultReflectTimeout)
+	defer cancel()
+
+	sysPrompt := req.SystemPrompt
+	if sysPrompt == "" {
+		sysPrompt = ImmutablePrefixSystemPrompt(p.userInstructions)
+	}
+	reflectUserText := buildReflectUserPromptText(req)
+	imgBytes := selectPlannerImageJPEG(PlanRequest{Observation: req.Observation, OmitScreenshot: req.OmitScreenshot})
+	if req.OmitScreenshot {
+		imgBytes = nil
+	}
+	msgs, wireImages, wireImgBytes := p.buildAnthropicMessages(req.PrefixTurns, reflectUserText, imgBytes, req.OmitScreenshot, true)
+	rawBlocks, meta, err := p.sendAnthropicPayload(reflectCtx, req.TaskID, sysPrompt, msgs, imgBytes, p.sendImage && !req.OmitScreenshot && len(imgBytes) > 0, true, wireImages, wireImgBytes, keyCopy)
+	if err != nil {
+		return ReflectDecision{}, meta, wrapReflectTimeoutErr(ctx, reflectCtx, err)
+	}
+	meta.AnthropicBlocksRaw = cloneRawMessageSlice(rawBlocks)
+
+	var textFallback string
+	for _, rawBlk := range rawBlocks {
+		var blk anthropicContentBlockWire
+		if err := json.Unmarshal(rawBlk, &blk); err != nil {
+			continue
+		}
+		if blk.Type == "tool_use" && blk.Name == "reflect_step" {
+			dec, err := ParseReflectJSON(string(blk.Input))
+			if err != nil {
+				return ReflectDecision{}, meta, fmt.Errorf("classic anthropic reflect: %w", err)
+			}
+			return dec, meta, nil
+		}
+		if blk.Type == "text" && textFallback == "" {
+			textFallback = strings.TrimSpace(blk.Text)
+		}
+	}
+	if textFallback != "" {
+		dec, err := ParseReflectJSON(textFallback)
+		if err == nil {
+			return dec, meta, nil
+		}
+	}
+	return ReflectDecision{}, meta, &SchemaValidationError{Reason: "anthropic reflect response missing reflect_step tool_use"}
+}
+
+func (p *AnthropicCompatPlanner) execAnthropic(ctx context.Context, req PlanRequest, sysPrompt string, history []PrefixTurn, isMultiTurn, omitImages bool) (PlanDecision, PrefixCallMeta, error) {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return PlanDecision{}, PrefixCallMeta{Target: p.TargetKey()}, errors.New("classic anthropic: planner closed")
 	}
 	keyCopy := bytes.Clone(p.apiKey)
 	p.mu.Unlock()
 	defer clear(keyCopy)
 
 	userText := buildUserPromptText(req)
-	blocks := []map[string]any{
-		{"type": "text", "text": userText},
+	if isMultiTurn {
+		userText = buildFastActUserPromptText(req)
 	}
 	imgBytes := selectPlannerImageJPEG(req)
-	sentImage := false
-	if p.sendImage && len(imgBytes) > 0 {
-		sentImage = true
-		blocks = append(blocks, map[string]any{
-			"type": "image",
-			"source": map[string]string{
-				"type":       "base64",
-				"media_type": "image/jpeg",
-				"data":       base64.StdEncoding.EncodeToString(imgBytes),
-			},
-		})
+	if omitImages {
+		imgBytes = nil
+	}
+	msgs, wireImages, wireImgBytes := p.buildAnthropicMessages(history, userText, imgBytes, omitImages, isMultiTurn)
+	activeSentImg := p.sendImage && !omitImages && len(imgBytes) > 0
+	rawBlocks, meta, err := p.sendAnthropicPayload(ctx, req.TaskID, sysPrompt, msgs, imgBytes, activeSentImg, isMultiTurn, wireImages, wireImgBytes, keyCopy)
+	if err != nil {
+		return PlanDecision{}, meta, err
 	}
 
-	sysPrompt := classicSystemPrompt + p.userInstructions
+	var rawBlocksJSON json.RawMessage
+	if isMultiTurn && len(rawBlocks) > 0 {
+		meta.AnthropicBlocksRaw = cloneRawMessageSlice(rawBlocks)
+		if encoded, err := json.Marshal(rawBlocks); err == nil {
+			rawBlocksJSON = encoded
+		}
+	}
+
+	var thought string
+	for _, rawBlk := range rawBlocks {
+		var blk anthropicContentBlockWire
+		if err := json.Unmarshal(rawBlk, &blk); err != nil {
+			continue
+		}
+		switch blk.Type {
+		case "text":
+			if thought == "" {
+				thought = strings.TrimSpace(blk.Text)
+			}
+		case "tool_use":
+			switch blk.Name {
+			case "inspect_region":
+				var insp struct {
+					X       float64 `json:"x"`
+					Y       float64 `json:"y"`
+					Width   float64 `json:"width"`
+					Height  float64 `json:"height"`
+					Summary string  `json:"summary"`
+				}
+				if err := json.Unmarshal(blk.Input, &insp); err != nil {
+					return PlanDecision{}, meta, fmt.Errorf("classic anthropic: %w", &SchemaValidationError{Reason: fmt.Sprintf("decode inspect_region: %v", err)})
+				}
+				dec, err := (jsonPlanWire{
+					Summary: insp.Summary,
+					Thought: thought,
+					InspectROI: &jsonInspectROIWire{
+						X:      insp.X,
+						Y:      insp.Y,
+						Width:  insp.Width,
+						Height: insp.Height,
+					},
+				}).toDecision()
+				if err != nil {
+					return PlanDecision{}, meta, fmt.Errorf("classic anthropic: %w", err)
+				}
+				if len(rawBlocksJSON) > 0 {
+					dec.ExtraContent = rawBlocksJSON
+				}
+				return dec, meta, nil
+			case "finish_task":
+				var fin struct {
+					Summary string `json:"summary"`
+				}
+				if err := json.Unmarshal(blk.Input, &fin); err != nil {
+					return PlanDecision{}, meta, fmt.Errorf("classic anthropic: %w", &SchemaValidationError{Reason: fmt.Sprintf("decode finish_task: %v", err)})
+				}
+				dec := PlanDecision{Done: true, Summary: sanitizePlannerText(fin.Summary), Thought: sanitizePlannerText(thought)}
+				if len(rawBlocksJSON) > 0 {
+					dec.ExtraContent = rawBlocksJSON
+				}
+				return dec, meta, nil
+			case "ask_clarification":
+				var ask struct {
+					Question string `json:"question"`
+					Reason   string `json:"reason"`
+				}
+				if err := json.Unmarshal(blk.Input, &ask); err != nil {
+					return PlanDecision{}, meta, fmt.Errorf("classic anthropic: %w", &SchemaValidationError{Reason: fmt.Sprintf("decode ask_clarification: %v", err)})
+				}
+				q := sanitizePlannerText(ask.Question)
+				if q == "" {
+					return PlanDecision{}, meta, fmt.Errorf("classic anthropic: %w", &SchemaValidationError{Reason: "ask_clarification requires non-empty question"})
+				}
+				dec := PlanDecision{
+					ClarifyQuestion: q,
+					Summary:         sanitizePlannerText(ask.Reason),
+					Thought:         sanitizePlannerText(thought),
+				}
+				if len(rawBlocksJSON) > 0 {
+					dec.ExtraContent = rawBlocksJSON
+				}
+				return dec, meta, nil
+			case "desktop_action":
+				var batchProbe struct {
+					Actions []jsonActionWire `json:"actions"`
+					Summary string           `json:"summary"`
+				}
+				if err := json.Unmarshal(blk.Input, &batchProbe); err == nil && len(batchProbe.Actions) > 0 {
+					dec, err := (jsonPlanWire{
+						Done:    false,
+						Summary: batchProbe.Summary,
+						Thought: thought,
+						Actions: batchProbe.Actions,
+					}).toDecision()
+					if err != nil {
+						return PlanDecision{}, meta, fmt.Errorf("classic anthropic: %w", err)
+					}
+					if len(rawBlocksJSON) > 0 {
+						dec.ExtraContent = rawBlocksJSON
+					}
+					return dec, meta, nil
+				}
+				var act jsonActionWire
+				if err := json.Unmarshal(blk.Input, &act); err != nil {
+					return PlanDecision{}, meta, fmt.Errorf("classic anthropic: %w", &SchemaValidationError{Reason: fmt.Sprintf("decode desktop_action: %v", err)})
+				}
+				dec, err := (jsonPlanWire{
+					Done:    false,
+					Summary: act.Summary,
+					Thought: thought,
+					Action:  &act,
+				}).toDecision()
+				if err != nil {
+					return PlanDecision{}, meta, fmt.Errorf("classic anthropic: %w", err)
+				}
+				if len(rawBlocksJSON) > 0 {
+					dec.ExtraContent = rawBlocksJSON
+				}
+				return dec, meta, nil
+			case "reflect_step":
+				return PlanDecision{}, meta, fmt.Errorf("classic anthropic: %w", &SchemaValidationError{Reason: "unexpected reflect_step tool_use during FAST_ACT planning"})
+			}
+		}
+	}
+	return PlanDecision{}, meta, errors.New("classic anthropic: response contained neither desktop_action, inspect_region, ask_clarification, nor finish_task tool_use")
+}
+
+func (p *AnthropicCompatPlanner) sendAnthropicPayload(ctx context.Context, taskID, sysPrompt string, msgs []map[string]any, activeImg []byte, activeSentImg, isMultiTurn bool, wireImages int, wireImgBytes int64, keyCopy []byte) ([]json.RawMessage, PrefixCallMeta, error) {
+	baseMeta := PrefixCallMeta{
+		ImagesInWire:   wireImages,
+		WireImageBytes: wireImgBytes,
+		Target:         p.TargetKey(),
+	}
+	// Breakpoint 1 (official Anthropic endpoint): system[0] covers immutable tools -> system prefix.
 	var systemField any = sysPrompt
 	if config.IsOfficialAnthropicEndpoint(p.endpoint) {
 		systemField = []map[string]any{
@@ -1387,62 +2459,8 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 		"temperature": 0,
 		"system":      systemField,
 		"tool_choice": map[string]string{"type": "any"},
-		"tools": []map[string]any{
-			{
-				"name":        "desktop_action",
-				"description": "Propose one bounded desktop action for Dive Makeup SafetyBroker.",
-				"input_schema": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"kind":             map[string]string{"type": "string", "description": "One of: open_url, open_app, move, click, double_click, right_click, drag, scroll, text, press, hotkey, release, focus_window, wait."},
-						"element_id":       map[string]string{"type": "integer", "description": "Optional 1-based interactive control ID from the Interactive Controls table."},
-						"x":                map[string]string{"type": "number", "description": "Target X coordinate."},
-						"y":                map[string]string{"type": "number", "description": "Target Y coordinate."},
-						"end_x":            map[string]string{"type": "number", "description": "Drag end X coordinate."},
-						"end_y":            map[string]string{"type": "number", "description": "Drag end Y coordinate."},
-						"delta_x":          map[string]string{"type": "number", "description": "Horizontal scroll delta (non-zero for horizontal scroll)."},
-						"delta_y":          map[string]string{"type": "number", "description": "Vertical scroll delta (non-zero for vertical scroll)."},
-						"wait_ms":          map[string]string{"type": "integer", "description": "Read-only wait duration in milliseconds (1..5000, default 1000) ONLY for kind=\"wait\"."},
-						"text":             map[string]string{"type": "string", "description": "Required payload: for kind=\"open_url\" put the full https://... (or http://...) URL here; for kind=\"open_app\" put the application name here; for kind=\"text\" put the exact text to type here."},
-						"app":              map[string]string{"type": "string", "description": "Optional target browser name ONLY for kind=\"open_url\" (e.g. \"Safari\", \"Google Chrome\", \"Brave Browser\", \"Firefox\", \"Microsoft Edge\"); omit when no specific browser is requested."},
-						"keys":             map[string]any{"type": "array", "items": map[string]string{"type": "string"}, "description": "Required non-empty key list for kind=\"press\" or kind=\"hotkey\"."},
-						"mouse_button":     map[string]string{"type": "string"},
-						"target_window_id": map[string]string{"type": "string", "description": "Required window ID for kind=\"focus_window\"."},
-						"summary":          map[string]string{"type": "string"},
-					},
-					"required": []string{"kind"},
-				},
-			},
-			{
-				"name":        "inspect_region",
-				"description": "Read-only 2x zoom inspection of a dense UI region without performing any OS action.",
-				"input_schema": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"x":       map[string]string{"type": "number"},
-						"y":       map[string]string{"type": "number"},
-						"width":   map[string]string{"type": "number"},
-						"height":  map[string]string{"type": "number"},
-						"summary": map[string]string{"type": "string"},
-					},
-					"required": []string{"x", "y", "width", "height"},
-				},
-			},
-			{
-				"name":        "finish_task",
-				"description": "Mark the current task as completed after verifying the desktop state.",
-				"input_schema": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"summary": map[string]string{"type": "string"},
-					},
-					"required": []string{"summary"},
-				},
-			},
-		},
-		"messages": []map[string]any{
-			{"role": "user", "content": blocks},
-		},
+		"tools":       anthropicImmutableTools(),
+		"messages":    msgs,
 	}
 
 	sendOnce := func(payload map[string]any) (int, time.Duration, []byte, error) {
@@ -1459,7 +2477,7 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 			httpReq.Header.Set("x-api-key", string(keyCopy))
 		}
 		httpReq.Header.Set("anthropic-version", p.anthropicVersion)
-		if hk, hv, ok := config.OpenCodeSessionHeader(p.endpoint, "plan", req.TaskID); ok && httpReq.Header.Get(hk) == "" {
+		if hk, hv, ok := config.OpenCodeSessionHeader(p.endpoint, "plan", taskID); ok && httpReq.Header.Get(hk) == "" {
 			httpReq.Header.Set(hk, hv)
 		}
 		resp, err := p.client.Do(httpReq)
@@ -1483,131 +2501,95 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 
 	statusCode, retryAfter, rawResp, err := sendOnce(bodyObj)
 	if err != nil {
-		return PlanDecision{}, err
+		return nil, baseMeta, err
 	}
-	if statusCode == http.StatusRequestEntityTooLarge && sentImage && ctx.Err() == nil {
-		if shrunkJPEG, ok := shrinkJPEGFor413SameDim(imgBytes); ok {
-			shrunkObj := clonePlannerBody(bodyObj)
-			shrunkObj["messages"] = []map[string]any{
-				{
-					"role": "user",
-					"content": []map[string]any{
-						{"type": "text", "text": userText},
-						{
-							"type": "image",
-							"source": map[string]string{
-								"type":       "base64",
-								"media_type": "image/jpeg",
-								"data":       base64.StdEncoding.EncodeToString(shrunkJPEG),
-							},
-						},
-					},
-				},
-			}
-			bodyObj = shrunkObj
-			statusCode, retryAfter, rawResp, err = sendOnce(shrunkObj)
-			if err != nil {
-				return PlanDecision{}, err
+	providerLabel := classicPlannerProviderLabel(p.endpoint, config.CustomProtocolAnthropic)
+	if statusCode == http.StatusRequestEntityTooLarge && ctx.Err() == nil {
+		if isMultiTurn {
+			return nil, baseMeta, fmt.Errorf("%w: %w", ErrPayloadTooLarge, &PlannerHTTPError{Provider: providerLabel, StatusCode: statusCode, RetryAfter: retryAfter})
+		}
+		if activeSentImg {
+			if shrunkJPEG, ok := shrinkJPEGFor413SameDim(activeImg); ok {
+				shrunkObj := clonePlannerBody(bodyObj)
+				if mList, okMsgs := shrunkObj["messages"].([]map[string]any); okMsgs && replaceLastUserImageAnthropic(mList, shrunkJPEG, false) {
+					bodyObj = shrunkObj
+					baseMeta.WireImageBytes += base64EncodedBytes(int64(len(shrunkJPEG)))
+					statusCode, retryAfter, rawResp, err = sendOnce(shrunkObj)
+					if err != nil {
+						return nil, baseMeta, err
+					}
+				}
 			}
 		}
 	}
-	providerLabel := classicPlannerProviderLabel(p.endpoint, config.CustomProtocolAnthropic)
+	if (statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity) && ctx.Err() == nil && wireImages > 0 {
+		errLower := strings.ToLower(string(rawResp))
+		if strings.Contains(errLower, "image") ||
+			strings.Contains(errLower, "vision") ||
+			strings.Contains(errLower, "multimodal") ||
+			strings.Contains(errLower, "media_type") ||
+			strings.Contains(errLower, "modality") {
+			retryObj := clonePlannerBody(bodyObj)
+			if mList, ok := retryObj["messages"].([]map[string]any); ok && stripAllUserImagesAnthropic(mList) {
+				baseMeta.ImagesInWire = 0
+				statusCode, retryAfter, rawResp, err = sendOnce(retryObj)
+				if err != nil {
+					return nil, baseMeta, err
+				}
+			}
+		}
+	}
 	if statusCode < 200 || statusCode >= 300 {
-		return PlanDecision{}, &PlannerHTTPError{Provider: providerLabel, StatusCode: statusCode, RetryAfter: retryAfter}
+		return nil, baseMeta, &PlannerHTTPError{Provider: providerLabel, StatusCode: statusCode, RetryAfter: retryAfter}
 	}
 
 	var parsed struct {
-		Content []struct {
-			Type  string          `json:"type"`
-			Text  string          `json:"text"`
-			Name  string          `json:"name"`
-			Input json.RawMessage `json:"input"`
-		} `json:"content"`
-		Usage struct {
-			InputTokens              int64 `json:"input_tokens"`
-			OutputTokens             int64 `json:"output_tokens"`
-			CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-			CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+		Content []json.RawMessage `json:"content"`
+		Usage   struct {
+			InputTokens              int64  `json:"input_tokens"`
+			OutputTokens             int64  `json:"output_tokens"`
+			CacheReadInputTokens     *int64 `json:"cache_read_input_tokens"`
+			CacheCreationInputTokens *int64 `json:"cache_creation_input_tokens"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(rawResp, &parsed); err != nil {
-		return PlanDecision{}, fmt.Errorf("classic anthropic: decode envelope: %w", err)
+		return nil, baseMeta, fmt.Errorf("classic anthropic: decode envelope: %w", err)
+	}
+	var cacheRead, cacheCreate int64
+	cacheKnown := false
+	if parsed.Usage.CacheReadInputTokens != nil {
+		cacheRead = max(*parsed.Usage.CacheReadInputTokens, 0)
+		cacheKnown = true
+	}
+	if parsed.Usage.CacheCreationInputTokens != nil {
+		cacheCreate = max(*parsed.Usage.CacheCreationInputTokens, 0)
+		cacheKnown = true
 	}
 	// Anthropic reports input_tokens excluding cache_read_input_tokens and cache_creation_input_tokens;
-	// normalize to total prompt tokens.
-	totalIn := max(parsed.Usage.InputTokens, 0) + max(parsed.Usage.CacheReadInputTokens, 0) + max(parsed.Usage.CacheCreationInputTokens, 0)
-	recordUsageIfPresent(
+	// normalize to total prompt tokens while keeping read vs creation strictly separate.
+	totalIn := max(parsed.Usage.InputTokens, 0) + cacheRead + cacheCreate
+	recordUsageWithCache(
 		p.costTracker,
 		p.endpoint,
 		providerLabel,
 		p.model,
 		totalIn,
 		parsed.Usage.OutputTokens,
-		parsed.Usage.CacheReadInputTokens,
+		cacheRead,
+		cacheCreate,
 		0,
 	)
-
-	var thought string
-	for _, blk := range parsed.Content {
-		switch blk.Type {
-		case "text":
-			if thought == "" {
-				thought = strings.TrimSpace(blk.Text)
-			}
-		case "tool_use":
-			switch blk.Name {
-			case "inspect_region":
-				var insp struct {
-					X       float64 `json:"x"`
-					Y       float64 `json:"y"`
-					Width   float64 `json:"width"`
-					Height  float64 `json:"height"`
-					Summary string  `json:"summary"`
-				}
-				if err := json.Unmarshal(blk.Input, &insp); err != nil {
-					return PlanDecision{}, fmt.Errorf("classic anthropic: %w", &SchemaValidationError{Reason: fmt.Sprintf("decode inspect_region: %v", err)})
-				}
-				dec, err := (jsonPlanWire{
-					Summary: insp.Summary,
-					Thought: thought,
-					InspectROI: &jsonInspectROIWire{
-						X:      insp.X,
-						Y:      insp.Y,
-						Width:  insp.Width,
-						Height: insp.Height,
-					},
-				}).toDecision()
-				if err != nil {
-					return PlanDecision{}, fmt.Errorf("classic anthropic: %w", err)
-				}
-				return dec, nil
-			case "finish_task":
-				var fin struct {
-					Summary string `json:"summary"`
-				}
-				if err := json.Unmarshal(blk.Input, &fin); err != nil {
-					return PlanDecision{}, fmt.Errorf("classic anthropic: %w", &SchemaValidationError{Reason: fmt.Sprintf("decode finish_task: %v", err)})
-				}
-				return PlanDecision{Done: true, Summary: sanitizePlannerText(fin.Summary), Thought: sanitizePlannerText(thought)}, nil
-			case "desktop_action":
-				var act jsonActionWire
-				if err := json.Unmarshal(blk.Input, &act); err != nil {
-					return PlanDecision{}, fmt.Errorf("classic anthropic: %w", &SchemaValidationError{Reason: fmt.Sprintf("decode desktop_action: %v", err)})
-				}
-				dec, err := (jsonPlanWire{
-					Done:    false,
-					Summary: act.Summary,
-					Thought: thought,
-					Action:  &act,
-				}).toDecision()
-				if err != nil {
-					return PlanDecision{}, fmt.Errorf("classic anthropic: %w", err)
-				}
-				return dec, nil
-			}
-		}
+	meta := PrefixCallMeta{
+		PromptTokens:        totalIn,
+		CachedReadTokens:    cacheRead,
+		CacheCreationTokens: cacheCreate,
+		OutputTokens:        max(parsed.Usage.OutputTokens, 0),
+		CacheUsageKnown:     cacheKnown,
+		ImagesInWire:        baseMeta.ImagesInWire,
+		WireImageBytes:      baseMeta.WireImageBytes,
+		Target:              p.TargetKey(),
 	}
-	return PlanDecision{}, errors.New("classic anthropic: response contained neither desktop_action nor finish_task tool_use")
+	return parsed.Content, meta, nil
 }
 
 // OpenAIResponsesPlanner implements Planner over OpenAI's /v1/responses API with mandatory
@@ -1623,6 +2605,7 @@ type OpenAIResponsesPlanner struct {
 	sendImage        bool
 	maxTokens        int
 	disableThinking  bool
+	reasoningEffort  string
 	userInstructions string
 	serviceTier      string
 	costTracker      *telemetry.CostTracker
@@ -1669,6 +2652,7 @@ func NewOpenAIResponsesPlanner(cfg OpenAICompatConfig) (*OpenAIResponsesPlanner,
 		sendImage:        cfg.SendImage,
 		maxTokens:        maxTok,
 		disableThinking:  disableThinking,
+		reasoningEffort:  strings.ToLower(strings.TrimSpace(cfg.ReasoningEffort)),
 		userInstructions: config.FormatUserInstructionsPromptSection(cfg.UserInstructions),
 		serviceTier:      normalizeServiceTier(cfg.ServiceTier),
 		costTracker:      cfg.CostTracker,
@@ -1687,47 +2671,190 @@ func (p *OpenAIResponsesPlanner) Close() {
 
 func (p *OpenAIResponsesPlanner) Name() string { return "openai_responses:" + p.model }
 
+// TargetKey returns the normalized (Protocol, Endpoint, Model) key used to gate raw replay.
+func (p *OpenAIResponsesPlanner) TargetKey() PlannerTargetKey {
+	return normalizePlannerTargetKey(PlannerTargetKey{
+		Protocol: string(config.CustomProtocolOpenAIResponses),
+		Endpoint: p.endpoint,
+		Model:    p.model,
+	})
+}
+
 func (p *OpenAIResponsesPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDecision, error) {
+	dec, _, err := p.execResponses(ctx, req, classicSystemPrompt+p.userInstructions, nil, false, req.OmitScreenshot)
+	return dec, err
+}
+
+// PlanWithPrefix executes a read-only shared-prefix FAST_ACT request against OpenAI /v1/responses.
+// Per GPT-6.2+ prompt caching rules, multi-turn mode places the immutable system prompt in
+// input[0] with role "developer" and omits top-level "instructions".
+func (p *OpenAIResponsesPlanner) PlanWithPrefix(ctx context.Context, req PrefixPlanRequest) (PlanDecision, PrefixCallMeta, error) {
+	sysPrompt := req.SystemPrompt
+	if sysPrompt == "" {
+		sysPrompt = ImmutablePrefixSystemPrompt(p.userInstructions)
+	}
+	return p.execResponses(ctx, req.PlanRequest, sysPrompt, req.PrefixTurns, true, req.OmitScreenshot)
+}
+
+// ReflectWithPrefix executes a read-only same-prefix LOW_THINK_REFLECT request against OpenAI /v1/responses.
+func (p *OpenAIResponsesPlanner) ReflectWithPrefix(ctx context.Context, req PrefixReflectRequest) (ReflectDecision, PrefixCallMeta, error) {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		return PlanDecision{}, errors.New("classic openai_responses: planner closed")
+		return ReflectDecision{}, PrefixCallMeta{Target: p.TargetKey()}, errors.New("classic openai_responses: planner closed")
+	}
+	keyCopy := bytes.Clone(p.apiKey)
+	p.mu.Unlock()
+	defer clear(keyCopy)
+
+	reflectCtx, cancel := context.WithTimeout(ctx, defaultReflectTimeout)
+	defer cancel()
+
+	sysPrompt := req.SystemPrompt
+	if sysPrompt == "" {
+		sysPrompt = ImmutablePrefixSystemPrompt(p.userInstructions)
+	}
+	reflectUserText := buildReflectUserPromptText(req)
+	imgBytes := selectPlannerImageJPEG(PlanRequest{Observation: req.Observation, OmitScreenshot: req.OmitScreenshot})
+	if req.OmitScreenshot {
+		imgBytes = nil
+	}
+	items, wireImages, wireImgBytes := p.buildResponsesInput(sysPrompt, req.PrefixTurns, reflectUserText, imgBytes, true, req.OmitScreenshot)
+	txt, refused, meta, err := p.sendResponsesPayload(reflectCtx, req.TaskID, sysPrompt, items, imgBytes, p.sendImage && !req.OmitScreenshot && len(imgBytes) > 0, true, wireImages, wireImgBytes, keyCopy)
+	if err != nil {
+		return ReflectDecision{}, meta, wrapReflectTimeoutErr(ctx, reflectCtx, err)
+	}
+	if refused {
+		return ReflectDecision{}, meta, errors.New("classic openai_responses reflect: request refused")
+	}
+	dec, err := ParseReflectJSON(txt)
+	if err != nil {
+		return ReflectDecision{}, meta, fmt.Errorf("classic openai_responses reflect: %w", err)
+	}
+	return dec, meta, nil
+}
+
+func (p *OpenAIResponsesPlanner) buildResponsesInput(sysPrompt string, history []PrefixTurn, userText string, activeImg []byte, isMultiTurn, omitImages bool) ([]map[string]any, int, int64) {
+	myKey := p.TargetKey()
+	allowImg := p.sendImage && !omitImages
+	items := make([]map[string]any, 0, len(history)+2)
+	if isMultiTurn {
+		items = append(items, map[string]any{
+			"type": "message",
+			"role": "developer",
+			"content": []map[string]any{
+				{"type": "input_text", "text": sysPrompt},
+			},
+		})
+	}
+	wireImages := 0
+	var wireImgBytes int64
+	for _, turn := range history {
+		switch turn.Role {
+		case PrefixRoleUser:
+			parts := []map[string]any{{"type": "input_text", "text": turn.Text}}
+			if allowImg && !turn.SensitiveBlocked && len(turn.ImageJPEG) > 0 {
+				wireImages++
+				wireImgBytes += base64EncodedBytes(int64(len(turn.ImageJPEG)))
+				parts = append(parts, map[string]any{
+					"type":      "input_image",
+					"image_url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(turn.ImageJPEG),
+				})
+			}
+			items = appendResponsesUserMessage(items, parts)
+		case PrefixRoleAssistant:
+			txt := sanitizePlannerText(turn.Text)
+			if turn.Protocol != nil && turn.Protocol.Target.Equal(myKey) && turn.Protocol.RawAssistantText != "" {
+				txt = turn.Protocol.RawAssistantText
+			}
+			if txt != "" {
+				items = append(items, map[string]any{
+					"type": "message",
+					"role": "assistant",
+					"content": []map[string]any{
+						{"type": "output_text", "text": txt},
+					},
+				})
+			}
+		}
+	}
+	curParts := []map[string]any{{"type": "input_text", "text": userText}}
+	if allowImg && len(activeImg) > 0 {
+		wireImages++
+		wireImgBytes += base64EncodedBytes(int64(len(activeImg)))
+		curParts = append(curParts, map[string]any{
+			"type":      "input_image",
+			"image_url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(activeImg),
+		})
+	}
+	items = appendResponsesUserMessage(items, curParts)
+	return items, wireImages, wireImgBytes
+}
+
+func (p *OpenAIResponsesPlanner) execResponses(ctx context.Context, req PlanRequest, sysPrompt string, history []PrefixTurn, isMultiTurn, omitImages bool) (PlanDecision, PrefixCallMeta, error) {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return PlanDecision{}, PrefixCallMeta{Target: p.TargetKey()}, errors.New("classic openai_responses: planner closed")
 	}
 	keyCopy := bytes.Clone(p.apiKey)
 	p.mu.Unlock()
 	defer clear(keyCopy)
 
 	userText := buildUserPromptText(req)
-	userParts := []map[string]any{
-		{"type": "input_text", "text": userText},
+	if isMultiTurn {
+		userText = buildFastActUserPromptText(req)
 	}
 	imgBytes := selectPlannerImageJPEG(req)
-	sentImage := false
-	if p.sendImage && len(imgBytes) > 0 {
-		sentImage = true
-		userParts = append(userParts, map[string]any{
-			"type":      "input_image",
-			"image_url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(imgBytes),
-		})
+	if omitImages {
+		imgBytes = nil
 	}
+	items, wireImages, wireImgBytes := p.buildResponsesInput(sysPrompt, history, userText, imgBytes, isMultiTurn, omitImages)
+	activeSentImg := p.sendImage && !omitImages && len(imgBytes) > 0
+	txt, refused, meta, err := p.sendResponsesPayload(ctx, req.TaskID, sysPrompt, items, imgBytes, activeSentImg, isMultiTurn, wireImages, wireImgBytes, keyCopy)
+	if err != nil {
+		return PlanDecision{}, meta, err
+	}
+	if refused {
+		return PlanDecision{Refused: true, Summary: "planner refused request"}, meta, nil
+	}
+	dec, err := ParsePlanJSON(txt)
+	if err != nil {
+		return PlanDecision{}, meta, fmt.Errorf("classic openai_responses: %w", err)
+	}
+	return dec, meta, nil
+}
 
+func (p *OpenAIResponsesPlanner) sendResponsesPayload(ctx context.Context, taskID, sysPrompt string, items []map[string]any, activeImg []byte, activeSentImg, isMultiTurn bool, wireImages int, wireImgBytes int64, keyCopy []byte) (string, bool, PrefixCallMeta, error) {
+	baseMeta := PrefixCallMeta{
+		ImagesInWire:   wireImages,
+		WireImageBytes: wireImgBytes,
+		Target:         p.TargetKey(),
+	}
 	bodyObj := map[string]any{
 		"model":             p.model,
 		"store":             false,
 		"temperature":       0,
 		"max_output_tokens": p.maxTokens,
-		"instructions":      classicSystemPrompt + p.userInstructions,
 		"text": map[string]any{
 			"format": map[string]string{"type": "json_object"},
 		},
-		"input": []map[string]any{
-			{"type": "message", "role": "user", "content": userParts},
-		},
+		"input": items,
+	}
+	if !isMultiTurn {
+		bodyObj["instructions"] = sysPrompt
 	}
 	if config.IsOfficialOpenAIEndpoint(p.endpoint) {
-		if key := config.StableAnonymousCacheKey("plan", req.TaskID); key != "" {
+		if key := config.StableAnonymousCacheKey("plan", taskID); key != "" {
 			bodyObj["prompt_cache_key"] = key
 		}
+	}
+	// Pass maxTokens=0 so max_output_tokens is preserved while temperature is stripped for o*/gpt-5*/gpt-6*.
+	config.ApplyOpenAICompatModelParams(bodyObj, p.endpoint, p.model, 0, false)
+	reasoningInjected := false
+	if !p.disableThinking && p.reasoningEffort != "" {
+		bodyObj["reasoning"] = map[string]any{"effort": p.reasoningEffort}
+		reasoningInjected = true
 	}
 	serviceTierSent := false
 	if p.serviceTier != "" && !isServiceTierUnsupported(p.endpoint, p.model) {
@@ -1751,7 +2878,7 @@ func (p *OpenAIResponsesPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 		for k, v := range p.extraHeaders {
 			httpReq.Header.Set(k, v)
 		}
-		if hk, hv, ok := config.OpenCodeSessionHeader(p.endpoint, "plan", req.TaskID); ok && httpReq.Header.Get(hk) == "" {
+		if hk, hv, ok := config.OpenCodeSessionHeader(p.endpoint, "plan", taskID); ok && httpReq.Header.Get(hk) == "" {
 			httpReq.Header.Set(hk, hv)
 		}
 		resp, err := p.client.Do(httpReq)
@@ -1775,44 +2902,66 @@ func (p *OpenAIResponsesPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 
 	statusCode, retryAfter, rawResp, err := sendOnce(bodyObj)
 	if err != nil {
-		return PlanDecision{}, err
-	}
-	if statusCode == http.StatusRequestEntityTooLarge && sentImage && ctx.Err() == nil {
-		if shrunkJPEG, ok := shrinkJPEGFor413SameDim(imgBytes); ok {
-			shrunkObj := clonePlannerBody(bodyObj)
-			shrunkObj["input"] = []map[string]any{
-				{
-					"type": "message",
-					"role": "user",
-					"content": []map[string]any{
-						{"type": "input_text", "text": userText},
-						{
-							"type":      "input_image",
-							"image_url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(shrunkJPEG),
-						},
-					},
-				},
-			}
-			bodyObj = shrunkObj
-			statusCode, retryAfter, rawResp, err = sendOnce(shrunkObj)
-			if err != nil {
-				return PlanDecision{}, err
-			}
-		}
-	}
-	if serviceTierSent && (statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity) && ctx.Err() == nil &&
-		strings.Contains(strings.ToLower(string(rawResp)), "service_tier") {
-		markServiceTierUnsupported(p.endpoint, p.model)
-		retryObj := clonePlannerBody(bodyObj)
-		delete(retryObj, "service_tier")
-		statusCode, retryAfter, rawResp, err = sendOnce(retryObj)
-		if err != nil {
-			return PlanDecision{}, err
-		}
+		return "", false, baseMeta, err
 	}
 	providerLabel := classicPlannerProviderLabel(p.endpoint, config.CustomProtocolOpenAIResponses)
+	if statusCode == http.StatusRequestEntityTooLarge && ctx.Err() == nil {
+		if isMultiTurn {
+			return "", false, baseMeta, fmt.Errorf("%w: %w", ErrPayloadTooLarge, &PlannerHTTPError{Provider: providerLabel, StatusCode: statusCode, RetryAfter: retryAfter})
+		}
+		if activeSentImg {
+			if shrunkJPEG, ok := shrinkJPEGFor413SameDim(activeImg); ok {
+				shrunkObj := clonePlannerBody(bodyObj)
+				if inList, okIn := shrunkObj["input"].([]map[string]any); okIn && replaceLastUserImageResponses(inList, shrunkJPEG, false) {
+					bodyObj = shrunkObj
+					baseMeta.WireImageBytes += base64EncodedBytes(int64(len(shrunkJPEG)))
+					statusCode, retryAfter, rawResp, err = sendOnce(shrunkObj)
+					if err != nil {
+						return "", false, baseMeta, err
+					}
+				}
+			}
+		}
+	}
+	if (statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity) && ctx.Err() == nil {
+		errLower := strings.ToLower(string(rawResp))
+		retryObj := clonePlannerBody(bodyObj)
+		changed := false
+		imagesStripped := false
+		if wireImages > 0 && (strings.Contains(errLower, "input_image") ||
+			strings.Contains(errLower, "image_url") ||
+			strings.Contains(errLower, "vision") ||
+			strings.Contains(errLower, "multimodal") ||
+			strings.Contains(errLower, "image") ||
+			strings.Contains(errLower, "modality")) {
+			if inList, ok := retryObj["input"].([]map[string]any); ok && stripAllUserImagesResponses(inList) {
+				changed = true
+				imagesStripped = true
+			}
+		}
+		if serviceTierSent && strings.Contains(errLower, "service_tier") {
+			markServiceTierUnsupported(p.endpoint, p.model)
+			delete(retryObj, "service_tier")
+			changed = true
+		}
+		if reasoningInjected && strings.Contains(errLower, "reasoning") {
+			delete(retryObj, "reasoning")
+			changed = true
+		}
+		if changed {
+			if !imagesStripped {
+				baseMeta.WireImageBytes += wireImgBytes
+			} else {
+				baseMeta.ImagesInWire = 0
+			}
+			statusCode, retryAfter, rawResp, err = sendOnce(retryObj)
+			if err != nil {
+				return "", false, baseMeta, err
+			}
+		}
+	}
 	if statusCode < 200 || statusCode >= 300 {
-		return PlanDecision{}, &PlannerHTTPError{Provider: providerLabel, StatusCode: statusCode, RetryAfter: retryAfter}
+		return "", false, baseMeta, &PlannerHTTPError{Provider: providerLabel, StatusCode: statusCode, RetryAfter: retryAfter}
 	}
 
 	var parsed struct {
@@ -1830,33 +2979,49 @@ func (p *OpenAIResponsesPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 		Usage struct {
 			InputTokens        int64 `json:"input_tokens"`
 			OutputTokens       int64 `json:"output_tokens"`
-			InputTokensDetails struct {
-				CachedTokens int64 `json:"cached_tokens"`
+			InputTokensDetails *struct {
+				CachedTokens *int64 `json:"cached_tokens"`
 			} `json:"input_tokens_details"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(rawResp, &parsed); err != nil {
-		return PlanDecision{}, fmt.Errorf("classic openai_responses: decode envelope: %w", err)
+		return "", false, baseMeta, fmt.Errorf("classic openai_responses: decode envelope: %w", err)
 	}
-	recordUsageIfPresent(
+	var cachedTok int64
+	cacheKnown := false
+	if parsed.Usage.InputTokensDetails != nil && parsed.Usage.InputTokensDetails.CachedTokens != nil {
+		cachedTok = max(*parsed.Usage.InputTokensDetails.CachedTokens, 0)
+		cacheKnown = true
+	}
+	recordUsageWithCache(
 		p.costTracker,
 		p.endpoint,
 		"openai",
 		p.model,
 		parsed.Usage.InputTokens,
 		parsed.Usage.OutputTokens,
-		parsed.Usage.InputTokensDetails.CachedTokens,
+		cachedTok,
+		0,
 		0,
 	)
+	meta := PrefixCallMeta{
+		PromptTokens:     max(parsed.Usage.InputTokens, 0),
+		CachedReadTokens: cachedTok,
+		OutputTokens:     max(parsed.Usage.OutputTokens, 0),
+		CacheUsageKnown:  cacheKnown,
+		ImagesInWire:     baseMeta.ImagesInWire,
+		WireImageBytes:   baseMeta.WireImageBytes,
+		Target:           p.TargetKey(),
+	}
 	if parsed.Error != nil {
-		return PlanDecision{}, errors.New("classic openai_responses: upstream returned error object")
+		return "", false, meta, errors.New("classic openai_responses: upstream returned error object")
 	}
 	switch strings.ToLower(strings.TrimSpace(parsed.Status)) {
 	case "", "completed":
 	case "incomplete", "failed", "cancelled":
-		return PlanDecision{}, fmt.Errorf("classic openai_responses: terminal status %s", parsed.Status)
+		return "", false, meta, fmt.Errorf("classic openai_responses: terminal status %s", parsed.Status)
 	default:
-		return PlanDecision{}, fmt.Errorf("classic openai_responses: unexpected status %q", parsed.Status)
+		return "", false, meta, fmt.Errorf("classic openai_responses: unexpected status %q", parsed.Status)
 	}
 
 	var content strings.Builder
@@ -1864,20 +3029,17 @@ func (p *OpenAIResponsesPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 		for _, part := range item.Content {
 			switch part.Type {
 			case "refusal":
-				return PlanDecision{Refused: true, Summary: "planner refused request"}, nil
+				return "", true, meta, nil
 			case "output_text":
 				content.WriteString(part.Text)
 			}
 		}
 	}
-	txt := strings.TrimSpace(content.String())
+	rawText := content.String()
+	meta.RawAssistantText = rawText
+	txt := strings.TrimSpace(rawText)
 	if txt == "" {
-		return PlanDecision{}, errors.New("classic openai_responses: empty output_text")
+		return "", false, meta, errors.New("classic openai_responses: empty output_text")
 	}
-
-	dec, err := ParsePlanJSON(txt)
-	if err != nil {
-		return PlanDecision{}, fmt.Errorf("classic openai_responses: %w", err)
-	}
-	return dec, nil
+	return txt, false, meta, nil
 }

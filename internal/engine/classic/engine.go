@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/decision"
 	"github.com/web-casa/divemakeup/internal/decision/grounding"
 	"github.com/web-casa/divemakeup/internal/domain"
@@ -85,6 +86,7 @@ const (
 // ResumeFromCheckpoint refuses to resume whenever HasAmbiguousPending is true or any
 // transcript step is unverified-submitted, pending, or unknown (Codex P0-3).
 type CheckpointState struct {
+	SchemaVersion          int              `json:"schema_version,omitempty"`
 	TaskID                 string           `json:"task_id"`
 	Prompt                 string           `json:"prompt"`
 	NextSeq                int              `json:"next_seq"`
@@ -96,11 +98,21 @@ type CheckpointState struct {
 	LastUnchangedActionKey string           `json:"last_unchanged_action_key,omitempty"`
 	AntiRepeatAdvisory     string           `json:"anti_repeat_advisory,omitempty"`
 	LastOpenedBrowser      string           `json:"last_opened_browser,omitempty"`
+	DoneRejections         int              `json:"done_rejections,omitempty"`
+	ReflectorCalls         int              `json:"reflector_calls,omitempty"`
+	VerifiedMutatingSteps  int              `json:"verified_mutating_steps,omitempty"`
+	TotalImageBytesSent    int64            `json:"total_image_bytes_sent,omitempty"`
+	UniqueImagesSent       int              `json:"unique_images_sent,omitempty"`
+	ConversationMode       string           `json:"conversation_mode,omitempty"`
+	ReflectMode            string           `json:"reflect_mode,omitempty"`
 }
 
 // ValidateForResume fails closed if checkpoint metadata is invalid, NextSeq regresses below
 // any recorded step Seq, or any step has unknown/corrupt/unverified OS state (Codex P0-3, Pi Shard 2 P1-3).
 func (c CheckpointState) ValidateForResume() error {
+	if c.SchemaVersion < 0 || c.SchemaVersion > CheckpointSchemaVersion {
+		return fmt.Errorf("classic: unsupported checkpoint schema_version %d", c.SchemaVersion)
+	}
 	if strings.TrimSpace(c.TaskID) == "" || strings.TrimSpace(c.Prompt) == "" || c.NextSeq < 1 {
 		return errors.New("classic: invalid checkpoint metadata")
 	}
@@ -109,6 +121,18 @@ func (c CheckpointState) ValidateForResume() error {
 	}
 	if c.ConsecutiveUnchanged < 0 || c.SameActionUnchanged < 0 {
 		return ErrCheckpointAmbiguousPending
+	}
+	if c.DoneRejections < 0 || c.ReflectorCalls < 0 || c.VerifiedMutatingSteps < 0 ||
+		c.TotalImageBytesSent < 0 || c.UniqueImagesSent < 0 {
+		return ErrCheckpointAmbiguousPending
+	}
+	if cm := strings.ToLower(strings.TrimSpace(c.ConversationMode)); cm != "" &&
+		cm != config.PlannerConversationPrefixCache && cm != config.PlannerConversationSingleTurn {
+		return fmt.Errorf("classic: invalid checkpoint conversation_mode %q", c.ConversationMode)
+	}
+	if rm := strings.ToLower(strings.TrimSpace(c.ReflectMode)); rm != "" &&
+		rm != config.PlannerReflectSmart && rm != config.PlannerReflectAlways && rm != config.PlannerReflectOff {
+		return fmt.Errorf("classic: invalid checkpoint reflect_mode %q", c.ReflectMode)
 	}
 	maxSeq := 0
 	for _, st := range c.Transcript {
@@ -243,6 +267,11 @@ type Config struct {
 	AllowSensitiveTargets  bool                                                                              // Allows observing/driving sensitive/secure-input targets in unattended full_auto VM mode (lockscreens remain blocked).
 	UserPointer            *domain.Point                                                                     // Optional cursor position captured at PTT start; injected strictly on StepSeq == 1 for deictic disambiguation.
 	SkillGuidanceFn        func(activeWin domain.WindowIdentity, prompt string) string                       // Optional bounded non-authoritative built-in starter skill matcher.
+	ConversationMode       string                                                                            // "" / "prefix_cache" (default) or "single_turn".
+	ReflectMode            string                                                                            // "" / "smart" (default), "always", or "off".
+	MaxInPrefixImages      int                                                                               // Default 2, clamped to [1, 6].
+	PrefixMaxInputTokens   int                                                                               // Optional context token cap for prefix compaction (default DefaultPrefixMaxInputTokens).
+	UserInstructions       string                                                                            // Optional task-static user instructions included verbatim in immutable prefix system prompt.
 	WaitApproval           func(ctx context.Context, actionID string, expectedEpoch uint64) (domain.ActionResult, error)
 	OnProgress             func(stage string, step int, detail string)
 	OnStage                func(stage string, step int, detail string)
@@ -259,6 +288,7 @@ type RunResult struct {
 	Detail          string
 	Transcript      []StepTranscript
 	Checkpoint      CheckpointState
+	Metrics         *EngineMetrics `json:"metrics,omitempty"`
 }
 
 // Engine executes bounded discrete Computer Use loops strictly through SafetyBroker's
@@ -267,6 +297,7 @@ type Engine struct {
 	cfg            Config
 	steerMu        sync.Mutex
 	activePrompt   string
+	goalVersion    int
 	completedSteps []StepTranscript
 }
 
@@ -282,17 +313,32 @@ func (e *Engine) Steer(revisedInstruction string) {
 	}
 	e.steerMu.Lock()
 	e.activePrompt = clean
+	e.goalVersion++
 	e.steerMu.Unlock()
+}
+
+func (e *Engine) currentGoalSnapshot() (string, int) {
+	if e == nil {
+		return "", 1
+	}
+	e.steerMu.Lock()
+	defer e.steerMu.Unlock()
+	gv := e.goalVersion
+	if gv <= 0 {
+		gv = 1
+	}
+	return e.activePrompt, gv
+}
+
+func (e *Engine) currentGoalVersion() int {
+	_, gv := e.currentGoalSnapshot()
+	return gv
 }
 
 // ActivePrompt returns the current active task goal (reflecting any mid-flight Steer update).
 func (e *Engine) ActivePrompt() string {
-	if e == nil {
-		return ""
-	}
-	e.steerMu.Lock()
-	defer e.steerMu.Unlock()
-	return e.activePrompt
+	p, _ := e.currentGoalSnapshot()
+	return p
 }
 
 // CompletedStepsSummary returns a snapshot of all already verified steps preserved across steering.
@@ -314,6 +360,7 @@ func (e *Engine) initSteerState(prompt string, priorTranscript []StepTranscript)
 	}
 	e.steerMu.Lock()
 	e.activePrompt = strings.TrimSpace(prompt)
+	e.goalVersion = 1
 	e.completedSteps = verified
 	e.steerMu.Unlock()
 }
@@ -480,6 +527,12 @@ type resumeAntiRepeatState struct {
 	lastUnchangedActionKey string
 	antiRepeatAdvisory     string
 	lastOpenedBrowser      string
+	doneRejections         int
+	reflectorCalls         int
+	verifiedMutatingSteps  int
+	totalImageBytesSent    int64
+	uniqueImagesSent       int
+	cp                     CheckpointState
 }
 
 // Run executes up to cfg.MaxSteps bounded iterations for taskID starting at startEpoch.
@@ -507,6 +560,12 @@ func (e *Engine) ResumeFromCheckpoint(ctx context.Context, cp CheckpointState, s
 		lastUnchangedActionKey: cp.LastUnchangedActionKey,
 		antiRepeatAdvisory:     cp.AntiRepeatAdvisory,
 		lastOpenedBrowser:      cp.LastOpenedBrowser,
+		doneRejections:         cp.DoneRejections,
+		reflectorCalls:         cp.ReflectorCalls,
+		verifiedMutatingSteps:  cp.VerifiedMutatingSteps,
+		totalImageBytesSent:    cp.TotalImageBytesSent,
+		uniqueImagesSent:       cp.UniqueImagesSent,
+		cp:                     cp,
 	}
 	return e.runInternal(ctx, cp.TaskID, cp.Prompt, startEpoch, cp.NextSeq, cp.Transcript, rs)
 }
@@ -533,7 +592,164 @@ func (e *Engine) runInternal(
 		Transcript: slices.Clone(priorTranscript),
 	}
 	e.initSteerState(prompt, priorTranscript)
-	lastPromptSeen := e.ActivePrompt()
+	lastPromptSeen, lastSeenGoalVer := e.currentGoalSnapshot()
+
+	conversationMode := normalizeConversationMode(e.cfg.ConversationMode)
+	reflectMode := normalizeReflectMode(e.cfg.ReflectMode)
+	prefixPlanner, hasPrefixPlanner := e.cfg.Planner.(PrefixPlanner)
+	usePrefix := conversationMode == config.PlannerConversationPrefixCache && hasPrefixPlanner
+	metrics := &EngineMetrics{
+		ConversationMode: conversationMode,
+		ReflectMode:      reflectMode,
+	}
+	res.Metrics = metrics
+
+	var prefixMem *SharedPrefixMemory
+	var prefixTarget PlannerTargetKey
+	var prevToolUseID string
+	var prevToolTarget PlannerTargetKey
+	goalAnchorText := buildGoalAnchorText(taskID, prompt, e.cfg.Language)
+	doneRejections := 0
+	extraDoneLoopMargin := 0
+	lastReflectMutatingStep := 0
+	uniqueImgOffset := 0
+	uniqueImgHashes := make(map[[32]byte]struct{})
+	plannerImagesSent := 0
+	var plannerImageBytesSent int64
+
+	if resumeState != nil {
+		doneRejections = resumeState.doneRejections
+		metrics.ReflectorCalls = resumeState.reflectorCalls
+		metrics.VerifiedMutatingSteps = resumeState.verifiedMutatingSteps
+		metrics.TotalImageBytesSent = resumeState.totalImageBytesSent
+		plannerImageBytesSent = resumeState.totalImageBytesSent
+		uniqueImgOffset = resumeState.uniqueImagesSent
+		metrics.UniqueImagesSent = uniqueImgOffset
+		plannerImagesSent = uniqueImgOffset
+		lastReflectMutatingStep = resumeState.verifiedMutatingSteps
+		goalAnchorText = buildGoalAnchorText(resumeState.cp.TaskID, resumeState.cp.Prompt, e.cfg.Language)
+	}
+	if usePrefix {
+		prefixTarget = normalizePlannerTargetKey(prefixPlanner.TargetKey())
+		sysPrompt := ImmutablePrefixSystemPrompt(config.FormatUserInstructionsPromptSection(e.cfg.UserInstructions))
+		prefixMem = NewSharedPrefixMemory(sysPrompt, PrefixMemoryConfig{
+			MaxInputTokens:    e.cfg.PrefixMaxInputTokens,
+			MaxInPrefixImages: e.cfg.MaxInPrefixImages,
+			Protocol:          prefixTarget.Protocol,
+		})
+		if resumeState != nil {
+			for _, rt := range buildResumeColdStartTurns(resumeState.cp, e.cfg.Language) {
+				prefixMem.AppendTurn(rt, false)
+			}
+		} else {
+			prefixMem.AppendTurn(PrefixTurn{
+				Role:        PrefixRoleUser,
+				Kind:        TurnKindGoalAnchor,
+				GoalVersion: lastSeenGoalVer,
+				Pinned:      true,
+				Text:        goalAnchorText,
+			}, false)
+		}
+		metrics.PrefixEpoch = prefixMem.PrefixEpoch()
+	}
+	syncMetrics := func() {
+		if prefixMem != nil {
+			metrics.PrefixCompactions = prefixMem.CompactionEvents()
+			metrics.PrefixEpoch = prefixMem.PrefixEpoch()
+		}
+		res.Metrics = metrics
+	}
+	trackUniqueFrame := func(raw []byte) {
+		if len(raw) == 0 {
+			return
+		}
+		h := sha256.Sum256(raw)
+		if _, exists := uniqueImgHashes[h]; !exists {
+			uniqueImgHashes[h] = struct{}{}
+			metrics.UniqueImagesSent = uniqueImgOffset + len(uniqueImgHashes)
+			plannerImagesSent = metrics.UniqueImagesSent
+		}
+	}
+	handleTargetSwitch := func(actualTarget PlannerTargetKey) {
+		nt := normalizePlannerTargetKey(actualTarget)
+		if nt.IsZero() {
+			return
+		}
+		if !prefixTarget.IsZero() && !nt.Equal(prefixTarget) {
+			if usePrefix && prefixMem != nil {
+				prefixMem.ResetToColdSummary(goalAnchorText)
+				prefixMem.SetProtocol(nt.Protocol)
+			}
+			prevToolUseID = ""
+			prevToolTarget = PlannerTargetKey{}
+			syncMetrics()
+		}
+		prefixTarget = nt
+	}
+	enforceWireImageBudget := func(curOmit bool, activeRawBytes int64) (bool, bool) {
+		if curOmit {
+			if usePrefix && prefixMem != nil {
+				prefixMem.StripHistoricalImages()
+				syncMetrics()
+			}
+			return true, false
+		}
+		if e.cfg.MaxImageBytesPerTask <= 0 {
+			return false, false
+		}
+		activeB64 := base64EncodedBytes(activeRawBytes)
+		var histB64 int64
+		if usePrefix && prefixMem != nil {
+			histB64 = prefixMem.InPrefixBase64ImageBytes()
+		}
+		if plannerImageBytesSent+histB64+activeB64 <= e.cfg.MaxImageBytesPerTask {
+			return false, false
+		}
+		if usePrefix && prefixMem != nil && histB64 > 0 {
+			prefixMem.StripHistoricalImages()
+			syncMetrics()
+			if plannerImageBytesSent+activeB64 <= e.cfg.MaxImageBytesPerTask {
+				return false, false
+			}
+		}
+		return true, true
+	}
+	recordMetaForCall := func(meta PrefixCallMeta, callErr error, activeImg []byte, omitScreenshot bool) {
+		hasUsageOrWire := callErr == nil || meta.PromptTokens > 0 || meta.OutputTokens > 0 || meta.WireImageBytes > 0 || meta.ImagesInWire > 0
+		if !hasUsageOrWire {
+			return
+		}
+		recordPrefixCallMeta(metrics, meta)
+		plannerImageBytesSent = metrics.TotalImageBytesSent
+		if !omitScreenshot && len(activeImg) > 0 && (callErr == nil || meta.ImagesInWire > 0) {
+			trackUniqueFrame(activeImg)
+		}
+		if !meta.Target.IsZero() {
+			handleTargetSwitch(meta.Target)
+		}
+	}
+	syncGoalUpdateSnapshot := func(snapPrompt string, snapGoalVer int) (changed bool, curPrompt string, curGoalVer int) {
+		curPrompt = snapPrompt
+		if curPrompt == "" {
+			curPrompt = prompt
+		}
+		curGoalVer = snapGoalVer
+		if curGoalVer != lastSeenGoalVer || curPrompt != lastPromptSeen {
+			changed = true
+			if usePrefix && prefixMem != nil {
+				prefixMem.AppendGoalUpdate(curGoalVer, curPrompt)
+				syncMetrics()
+			}
+			doneRejections = 0
+			lastSeenGoalVer = curGoalVer
+			lastPromptSeen = curPrompt
+		}
+		return changed, curPrompt, curGoalVer
+	}
+	syncGoalUpdate := func() (changed bool, curPrompt string, curGoalVer int) {
+		snapPrompt, snapGoalVer := e.currentGoalSnapshot()
+		return syncGoalUpdateSnapshot(snapPrompt, snapGoalVer)
+	}
 
 	consecutiveRefusals := 0
 	consecutiveDriftRetries := 0
@@ -576,11 +792,13 @@ func (e *Engine) runInternal(
 
 	nextSeq := startSeq
 	buildCheckpoint := func(ambiguous bool, safe bool) CheckpointState {
-		curPrompt := e.ActivePrompt()
+		syncMetrics()
+		curPrompt, _ := e.currentGoalSnapshot()
 		if curPrompt == "" {
 			curPrompt = prompt
 		}
 		return CheckpointState{
+			SchemaVersion:          CheckpointSchemaVersion,
 			TaskID:                 taskID,
 			Prompt:                 curPrompt,
 			NextSeq:                nextSeq,
@@ -592,6 +810,13 @@ func (e *Engine) runInternal(
 			LastUnchangedActionKey: lastUnchangedActionKey,
 			AntiRepeatAdvisory:     advisoryHint,
 			LastOpenedBrowser:      lastOpenedBrowser,
+			DoneRejections:         doneRejections,
+			ReflectorCalls:         metrics.ReflectorCalls,
+			VerifiedMutatingSteps:  metrics.VerifiedMutatingSteps,
+			TotalImageBytesSent:    metrics.TotalImageBytesSent,
+			UniqueImagesSent:       metrics.UniqueImagesSent,
+			ConversationMode:       conversationMode,
+			ReflectMode:            reflectMode,
 		}
 	}
 
@@ -755,8 +980,197 @@ func (e *Engine) runInternal(
 		}
 		return false, ""
 	}
-	plannerImagesSent := 0
-	var plannerImageBytesSent int64
+	type reflectStatus uint8
+	const (
+		reflectStatusOK reflectStatus = iota
+		reflectStatusDegraded
+		reflectStatusStaleGoal
+		reflectStatusEpochLost
+		reflectStatusCanceled
+	)
+	runReflect := func(trigger string, obs domain.ObservationSnapshot, stepSeq int, baseOmit bool) (ReflectDecision, reflectStatus) {
+		if !usePrefix || prefixMem == nil || reflectMode == config.PlannerReflectOff {
+			return ReflectDecision{}, reflectStatusDegraded
+		}
+		if err := ctx.Err(); err != nil {
+			return ReflectDecision{}, reflectStatusCanceled
+		}
+		if !e.epochValid(startEpoch) {
+			return ReflectDecision{}, reflectStatusEpochLost
+		}
+		curPrompt, preGoalVer := e.currentGoalSnapshot()
+		if curPrompt == "" {
+			curPrompt = prompt
+		}
+		e.emitProgress("reflecting", stepSeq, trigger)
+
+		reflectObs := obs
+		reflectOmit := baseOmit
+		if reflectOmit {
+			reflectObs.EncodedJPEG = nil
+		}
+		if !reflectOmit && len(reflectObs.EncodedJPEG) > 0 && e.cfg.MaxImagesPerTask > 0 && plannerImagesSent >= e.cfg.MaxImagesPerTask {
+			reflectOmit = true
+			reflectObs.EncodedJPEG = nil
+		}
+		if reflectOmit {
+			prefixMem.StripHistoricalImages()
+			syncMetrics()
+		}
+		nextImgBytes, nextImgW, nextImgH := 0, 0, 0
+		if !reflectOmit && len(reflectObs.EncodedJPEG) > 0 {
+			nextImgBytes = len(reflectObs.EncodedJPEG)
+			if cfg, decErr := jpeg.DecodeConfig(bytes.NewReader(reflectObs.EncodedJPEG)); decErr == nil && cfg.Width > 0 && cfg.Height > 0 {
+				nextImgW, nextImgH = cfg.Width, cfg.Height
+			}
+		}
+		prefixMem.CompactIfNeeded(nextImgBytes, nextImgW, nextImgH, false)
+		reflectOmit, _ = enforceWireImageBudget(reflectOmit, int64(len(reflectObs.EncodedJPEG)))
+		if reflectOmit {
+			reflectObs.EncodedJPEG = nil
+		}
+		syncMetrics()
+
+		metrics.ReflectorCalls++
+		rDec, rMeta, rErr := prefixPlanner.ReflectWithPrefix(ctx, PrefixReflectRequest{
+			TaskID:         taskID,
+			Prompt:         curPrompt,
+			Language:       e.cfg.Language,
+			StepSeq:        stepSeq,
+			SystemPrompt:   prefixMem.SystemPrompt(),
+			PrefixTurns:    prefixMem.SnapshotTurns(),
+			TargetKey:      prefixTarget,
+			PrefixEpoch:    prefixMem.PrefixEpoch(),
+			GoalVersion:    preGoalVer,
+			TriggerReason:  trigger,
+			Observation:    reflectObs,
+			OmitScreenshot: reflectOmit,
+			History:        slices.Clone(res.Transcript),
+		})
+		recordMetaForCall(rMeta, rErr, reflectObs.EncodedJPEG, reflectOmit)
+		if ctx.Err() != nil {
+			return ReflectDecision{}, reflectStatusCanceled
+		}
+		if !e.epochValid(startEpoch) {
+			return ReflectDecision{}, reflectStatusEpochLost
+		}
+		if _, postGoalVer := e.currentGoalSnapshot(); postGoalVer != preGoalVer {
+			return ReflectDecision{}, reflectStatusStaleGoal
+		}
+		if rErr != nil {
+			if errors.Is(rErr, ErrReflectTimeout) {
+				metrics.ReflectorTimeouts++
+			} else {
+				metrics.ReflectorErrors++
+			}
+			return ReflectDecision{}, reflectStatusDegraded
+		}
+		return rDec, reflectStatusOK
+	}
+
+	commitTurnPair := func(
+		turnSeq int,
+		turnGoalVer int,
+		userText string,
+		userImg []byte,
+		isSens bool,
+		isZoomCrop bool,
+		usedTarget PlannerTargetKey,
+		assistantDec PlanDecision,
+		assistantMeta PrefixCallMeta,
+		assistantSummary string,
+		turnOutcome string,
+		turnVerified bool,
+	) {
+		if !usePrefix || prefixMem == nil {
+			return
+		}
+		var uProto *ProtocolPayload
+		if prevToolUseID != "" && !usedTarget.IsZero() && prevToolTarget.Equal(usedTarget) {
+			uProto = &ProtocolPayload{
+				Target:          normalizePlannerTargetKey(usedTarget),
+				ToolResultForID: prevToolUseID,
+			}
+		}
+		histUserText := userText
+		if isSens {
+			// Full sensitive-target redaction: strip window title, AX tree, focused/selected text, and JPEG.
+			histUserText = fmt.Sprintf("[Step #%d: sensitive target frame and screen context omitted from conversation history]", turnSeq)
+			userImg = nil
+		} else if isZoomCrop {
+			histUserText = histUserText + "\n[inspect_roi 2x zoom crop used transiently and omitted from history]"
+			userImg = nil
+		}
+		prefixMem.AppendTurn(PrefixTurn{
+			Role:             PrefixRoleUser,
+			Kind:             TurnKindFastAct,
+			Seq:              turnSeq,
+			GoalVersion:      turnGoalVer,
+			Text:             histUserText,
+			ImageJPEG:        userImg,
+			Outcome:          turnOutcome,
+			Verified:         turnVerified,
+			SensitiveBlocked: isSens,
+			Protocol:         uProto,
+		}, isSens)
+		var aProto *ProtocolPayload
+		aText := sanitizePlannerText(assistantSummary)
+		if isSens {
+			nt := normalizePlannerTargetKey(usedTarget)
+			aText = "[redacted: sensitive target]"
+			if !nt.IsZero() {
+				if isAnthropicProtocol(nt.Protocol) {
+					redactedBlocks, tid, tname := redactAnthropicBlocksForSensitiveTarget(assistantMeta.AnthropicBlocksRaw, assistantDec.ExtraContent)
+					aProto = &ProtocolPayload{
+						Target:             nt,
+						AnthropicBlocksRaw: redactedBlocks,
+						ToolUseID:          tid,
+						ToolName:           tname,
+					}
+				} else {
+					aProto = &ProtocolPayload{
+						Target:           nt,
+						RawAssistantText: `{"note":"step executed on sensitive target; details omitted from history"}`,
+					}
+				}
+			}
+		} else {
+			aProto = buildAssistantProtocolPayload(usedTarget, assistantDec, assistantMeta)
+		}
+		prefixMem.AppendTurn(PrefixTurn{
+			Role:        PrefixRoleAssistant,
+			Kind:        TurnKindFastAct,
+			Seq:         turnSeq,
+			GoalVersion: turnGoalVer,
+			Text:        aText,
+			Outcome:     turnOutcome,
+			Verified:    turnVerified,
+			Protocol:    aProto,
+		}, false)
+		if aProto != nil && aProto.ToolUseID != "" {
+			prevToolUseID = aProto.ToolUseID
+			prevToolTarget = normalizePlannerTargetKey(usedTarget)
+		} else {
+			prevToolUseID = ""
+			prevToolTarget = PlannerTargetKey{}
+		}
+		syncMetrics()
+	}
+
+	appendReflectTurn := func(turnSeq, turnGoalVer int, adv string) {
+		if !usePrefix || prefixMem == nil || strings.TrimSpace(adv) == "" {
+			return
+		}
+		prefixMem.AppendTurn(PrefixTurn{
+			Role:        PrefixRoleUser,
+			Kind:        TurnKindReflect,
+			Seq:         turnSeq,
+			GoalVersion: turnGoalVer,
+			Text:        adv,
+		}, false)
+		syncMetrics()
+	}
+
 	type pendingInspectState struct {
 		jpeg        []byte
 		transform   grounding.ZoomTransform
@@ -849,6 +1263,46 @@ func (e *Engine) runInternal(
 		pendingVerifiedBefore = nil
 		if prevBaseline != nil {
 			if shouldPause, detail := evaluateUnchanged(*prevBaseline, before); shouldPause {
+				if usePrefix && reflectMode != config.PlannerReflectOff {
+					rDec, rStatus := runReflect("unchanged_or_oscillation", before, seq, false)
+					switch rStatus {
+					case reflectStatusCanceled:
+						res.Status = RunStoppedEpoch
+						res.Detail = ctx.Err().Error()
+						res.Checkpoint = buildCheckpoint(false, true)
+						return res, ctx.Err()
+					case reflectStatusEpochLost:
+						res.Status = RunStoppedEpoch
+						res.Detail = "execution epoch revoked during reflection"
+						res.Checkpoint = buildCheckpoint(false, true)
+						return res, nil
+					case reflectStatusStaleGoal:
+						syncGoalUpdate()
+						consecutiveUnchanged = 0
+						sameActionUnchanged = 0
+						lastUnchangedActionKey = ""
+						softUnchangedAntiRepeatActive = false
+						advisoryHint = "User revised the task goal; preserve already verified steps and continue toward the updated goal."
+						continue
+					case reflectStatusOK:
+						if rDec.GoalSatisfied && !rDec.ShouldContinue {
+							res.Status = RunCompleted
+							res.Summary = firstNonEmpty(rDec.NextActionPlan, rDec.FailureDiagnosis, "goal satisfied")
+							res.Checkpoint = buildCheckpoint(false, true)
+							return res, nil
+						}
+						if !rDec.GoalSatisfied && !rDec.ShouldContinue {
+							res.Status = RunPausedClarification
+							res.ClarifyQuestion = firstNonEmpty(rDec.FailureDiagnosis, rDec.NextActionPlan, detail)
+							res.Detail = res.ClarifyQuestion
+							res.Checkpoint = buildCheckpoint(false, true)
+							return res, nil
+						}
+						if rDec.FailureDiagnosis != "" {
+							detail = detail + "; " + rDec.FailureDiagnosis
+						}
+					}
+				}
 				res.Status = RunPausedUnchangedScreen
 				res.Detail = detail
 				res.Checkpoint = buildCheckpoint(false, true)
@@ -919,14 +1373,28 @@ func (e *Engine) runInternal(
 			activeImgLen = len(inspectJPEG)
 		}
 		imageAllowed := true
+		isSensObs := IsSensitiveObservation(before)
+		baseBudgetOmit := false
 		if activeImgLen > 0 && (e.cfg.MaxImagesPerTask > 0 || e.cfg.MaxImageBytesPerTask > 0) {
 			overCount := e.cfg.MaxImagesPerTask > 0 && plannerImagesSent >= e.cfg.MaxImagesPerTask
-			overBytes := e.cfg.MaxImageBytesPerTask > 0 && plannerImageBytesSent+int64(activeImgLen) > e.cfg.MaxImageBytesPerTask
+			var overBytes bool
+			if !overCount && e.cfg.MaxImageBytesPerTask > 0 {
+				var omitByBytes bool
+				omitByBytes, overBytes = enforceWireImageBudget(false, int64(activeImgLen))
+				if omitByBytes {
+					overBytes = true
+				}
+			}
 			if overCount || overBytes {
 				plannerObs.EncodedJPEG = nil
 				inspectJPEG = nil
 				inspectTransform = nil
 				imageAllowed = false
+				baseBudgetOmit = true
+				if usePrefix && prefixMem != nil {
+					prefixMem.StripHistoricalImages()
+					syncMetrics()
+				}
 				budgetNote := "Planner screenshot budget reached for this task; screenshot omitted for this step."
 				if stepAdvisory == "" {
 					stepAdvisory = budgetNote
@@ -944,16 +1412,16 @@ func (e *Engine) runInternal(
 		}
 		if imageAllowed && len(inspectJPEG) == 0 && len(plannerObs.EncodedJPEG) > 0 && (len(topAX) > 0 || liveCursorPt != nil) {
 			if visJPEG, alignedAX, ok := buildPlannerVisualImage(before, topAX, liveCursorPt); ok {
-				if e.cfg.MaxImageBytesPerTask <= 0 || plannerImageBytesSent+int64(len(visJPEG)) <= e.cfg.MaxImageBytesPerTask {
+				if e.cfg.MaxImageBytesPerTask <= 0 || plannerImageBytesSent+base64EncodedBytes(int64(len(visJPEG))) <= e.cfg.MaxImageBytesPerTask {
 					plannerObs.EncodedJPEG = visJPEG
 					topAX = alignedAX
 					activeImgLen = len(visJPEG)
 				}
 			}
 		}
-		if imageAllowed && activeImgLen > 0 && (e.cfg.MaxImagesPerTask > 0 || e.cfg.MaxImageBytesPerTask > 0) {
+		if !usePrefix && imageAllowed && activeImgLen > 0 && (e.cfg.MaxImagesPerTask > 0 || e.cfg.MaxImageBytesPerTask > 0) {
 			plannerImagesSent++
-			plannerImageBytesSent += int64(activeImgLen)
+			plannerImageBytesSent += base64EncodedBytes(int64(activeImgLen))
 		}
 		var reqUserPointer *domain.Point
 		var userPointerHint string
@@ -969,22 +1437,24 @@ func (e *Engine) runInternal(
 				stepAdvisory = stepAdvisory + " " + oscillationReflectionHint
 			}
 		}
-		curPrompt := e.ActivePrompt()
-		if curPrompt == "" {
-			curPrompt = prompt
-		}
-		if curPrompt != lastPromptSeen {
+		goalChanged, curPrompt, curGoalVer := syncGoalUpdate()
+		if goalChanged {
 			steerNote := "User revised the task goal; preserve already verified steps and continue toward the updated goal."
 			if stepAdvisory == "" {
 				stepAdvisory = steerNote
 			} else {
 				stepAdvisory = stepAdvisory + " " + steerNote
 			}
-			lastPromptSeen = curPrompt
 		}
 		var skillGuidance string
 		if e.cfg.SkillGuidanceFn != nil {
 			skillGuidance = e.cfg.SkillGuidanceFn(before.ActiveWindow, curPrompt)
+		}
+		reqSkillGuidance := skillGuidance
+		if usePrefix && prefixMem != nil && strings.TrimSpace(skillGuidance) != "" {
+			prefixMem.AppendSkillIfNew(stableSkillID(skillGuidance), skillGuidance)
+			reqSkillGuidance = ""
+			syncMetrics()
 		}
 		resolveActionTarget := func(bi int, rawAct domain.Action, elemID int, stepBefore domain.ObservationSnapshot, planSummary string) (domain.Action, bool, error) {
 			act := rawAct
@@ -1094,6 +1564,17 @@ func (e *Engine) runInternal(
 		planRefused := false
 		schemaRetries := 0
 		antiRepeatRetried := false
+		planDiscardedForSteer := false
+		var (
+			turnStartSeq     = seq
+			turnReqUserText  string
+			turnHistImg      []byte
+			turnUsedZoomCrop bool
+			turnCallTarget   = prefixTarget
+			turnCallMeta     PrefixCallMeta
+			turnCommitted    bool
+			turnReflected    bool
+		)
 		for planAttempt := 0; ; planAttempt++ {
 			if err := ctx.Err(); err != nil {
 				res.Status = RunStoppedEpoch
@@ -1110,7 +1591,7 @@ func (e *Engine) runInternal(
 			reqObs := plannerObs
 			reqInspectJPEG := inspectJPEG
 			reqInspectTransform := inspectTransform
-			omitScreenshot := false
+			omitScreenshot := baseBudgetOmit
 			if planAttempt > 0 {
 				// Privacy & budget invariant: inline schema-repair and anti-repeat retries NEVER resend screenshots.
 				reqObs.EncodedJPEG = nil
@@ -1118,9 +1599,7 @@ func (e *Engine) runInternal(
 				reqInspectTransform = nil
 				omitScreenshot = true
 			}
-			tInf := time.Now()
-			var pErr error
-			plan, pErr = e.cfg.Planner.Plan(ctx, PlanRequest{
+			planReq := PlanRequest{
 				TaskID:           taskID,
 				Prompt:           curPrompt,
 				Language:         e.cfg.Language,
@@ -1134,9 +1613,130 @@ func (e *Engine) runInternal(
 				InspectJPEG:      reqInspectJPEG,
 				InspectTransform: reqInspectTransform,
 				AdvisoryHint:     repairHint,
-				SkillGuidance:    skillGuidance,
+				SkillGuidance:    reqSkillGuidance,
 				OmitScreenshot:   omitScreenshot,
-			})
+			}
+			tInf := time.Now()
+			var pErr error
+			if usePrefix && prefixMem != nil {
+				prePlanPrompt, prePlanGoalVer := e.currentGoalSnapshot()
+				if prePlanPrompt == "" {
+					prePlanPrompt = prompt
+				}
+				if prePlanGoalVer != lastSeenGoalVer || prePlanPrompt != lastPromptSeen {
+					_, curPrompt, curGoalVer = syncGoalUpdateSnapshot(prePlanPrompt, prePlanGoalVer)
+					planReq.Prompt = curPrompt
+				}
+				activeImg := selectPlannerImageJPEG(planReq)
+				nextImgBytes, nextImgW, nextImgH := 0, 0, 0
+				if !omitScreenshot && len(activeImg) > 0 {
+					nextImgBytes = len(activeImg)
+					if cfg, decErr := jpeg.DecodeConfig(bytes.NewReader(activeImg)); decErr == nil && cfg.Width > 0 && cfg.Height > 0 {
+						nextImgW, nextImgH = cfg.Width, cfg.Height
+					}
+				}
+				prefixMem.CompactIfNeeded(nextImgBytes, nextImgW, nextImgH, false)
+				omitScreenshot, _ = enforceWireImageBudget(omitScreenshot, int64(len(activeImg)))
+				if omitScreenshot {
+					reqObs.EncodedJPEG = nil
+					reqInspectJPEG = nil
+					reqInspectTransform = nil
+					activeImg = nil
+					nextImgBytes = 0
+					planReq.Observation = reqObs
+					planReq.InspectJPEG = nil
+					planReq.InspectTransform = nil
+					planReq.OmitScreenshot = true
+				}
+				syncMetrics()
+
+				pReq := PrefixPlanRequest{
+					PlanRequest:  planReq,
+					SystemPrompt: prefixMem.SystemPrompt(),
+					PrefixTurns:  prefixMem.SnapshotTurns(),
+					TargetKey:    prefixTarget,
+					PrefixEpoch:  prefixMem.PrefixEpoch(),
+					GoalVersion:  prePlanGoalVer,
+					Mode:         prefixModeFastActHeader,
+				}
+				var callMeta PrefixCallMeta
+				plan, callMeta, pErr = prefixPlanner.PlanWithPrefix(ctx, pReq)
+				if errors.Is(pErr, ErrPayloadTooLarge) && ctx.Err() == nil && e.epochValid(startEpoch) {
+					recordMetaForCall(callMeta, pErr, activeImg, omitScreenshot)
+					compacted := prefixMem.CompactIfNeeded(nextImgBytes, nextImgW, nextImgH, true)
+					stripped := 0
+					if !compacted {
+						stripped = prefixMem.StripHistoricalImages()
+					}
+					retryUseful := compacted || stripped > 0
+					if !compacted && stripped == 0 && !omitScreenshot && len(activeImg) > 0 {
+						if shrunkJPEG, ok := shrinkJPEGFor413SameDim(activeImg); ok && len(shrunkJPEG) < len(activeImg) &&
+							(e.cfg.MaxImageBytesPerTask <= 0 || plannerImageBytesSent+base64EncodedBytes(int64(len(shrunkJPEG))) <= e.cfg.MaxImageBytesPerTask) {
+							if len(reqInspectJPEG) > 0 {
+								reqInspectJPEG = shrunkJPEG
+							} else {
+								reqObs.EncodedJPEG = shrunkJPEG
+							}
+							activeImg = shrunkJPEG
+							nextImgBytes = len(shrunkJPEG)
+							planReq.Observation = reqObs
+							planReq.InspectJPEG = reqInspectJPEG
+							retryUseful = true
+						} else {
+							omitScreenshot = true
+							reqObs.EncodedJPEG = nil
+							reqInspectJPEG = nil
+							reqInspectTransform = nil
+							activeImg = nil
+							nextImgBytes = 0
+							planReq.Observation = reqObs
+							planReq.InspectJPEG = nil
+							planReq.InspectTransform = nil
+							planReq.OmitScreenshot = true
+							retryUseful = true
+						}
+					}
+					if retryUseful {
+						syncMetrics()
+						pReq.PlanRequest = planReq
+						pReq.PrefixTurns = prefixMem.SnapshotTurns()
+						pReq.TargetKey = prefixTarget
+						pReq.PrefixEpoch = prefixMem.PrefixEpoch()
+						plan, callMeta, pErr = prefixPlanner.PlanWithPrefix(ctx, pReq)
+					} else {
+						callMeta = PrefixCallMeta{}
+					}
+				}
+				recordMetaForCall(callMeta, pErr, activeImg, omitScreenshot)
+				turnCallMeta = callMeta
+				if !callMeta.Target.IsZero() {
+					turnCallTarget = normalizePlannerTargetKey(callMeta.Target)
+				} else {
+					turnCallTarget = prefixTarget
+				}
+				if pErr == nil {
+					if !e.epochValid(startEpoch) {
+						res.Status = RunStoppedEpoch
+						res.Detail = "execution epoch revoked during planning"
+						res.Checkpoint = buildCheckpoint(false, true)
+						return res, nil
+					}
+					if _, postPlanGoalVer := e.currentGoalSnapshot(); postPlanGoalVer != prePlanGoalVer {
+						syncGoalUpdate()
+						planDiscardedForSteer = true
+						break
+					}
+				}
+				turnReqUserText = buildFastActUserPromptText(planReq)
+				turnUsedZoomCrop = len(reqInspectJPEG) > 0
+				if !omitScreenshot && !isSensObs && !turnUsedZoomCrop && len(reqObs.EncodedJPEG) > 0 {
+					turnHistImg = reqObs.EncodedJPEG
+				} else {
+					turnHistImg = nil
+				}
+			} else {
+				plan, pErr = e.cfg.Planner.Plan(ctx, planReq)
+			}
 			if e.cfg.Clocks != nil {
 				e.cfg.Clocks.Record(telemetry.ClockInf, time.Since(tInf))
 			}
@@ -1174,6 +1774,85 @@ func (e *Engine) runInternal(
 			}
 			consecutiveRefusals = 0
 			if plan.Done {
+				if usePrefix && reflectMode != config.PlannerReflectOff {
+					doneReflectObs := before
+					if !baseBudgetOmit && len(inspectJPEG) == 0 && len(plannerObs.EncodedJPEG) > 0 {
+						doneReflectObs = plannerObs
+					}
+					rDec, rStatus := runReflect("done_gate", doneReflectObs, seq, baseBudgetOmit)
+					switch rStatus {
+					case reflectStatusCanceled:
+						res.Status = RunStoppedEpoch
+						res.Detail = ctx.Err().Error()
+						res.Checkpoint = buildCheckpoint(false, true)
+						return res, ctx.Err()
+					case reflectStatusEpochLost:
+						res.Status = RunStoppedEpoch
+						res.Detail = "execution epoch revoked during done_gate reflection"
+						res.Checkpoint = buildCheckpoint(false, true)
+						return res, nil
+					case reflectStatusStaleGoal:
+						syncGoalUpdate()
+						planDiscardedForSteer = true
+						advisoryHint = "User revised the task goal; preserve already verified steps and continue toward the updated goal."
+						break
+					case reflectStatusDegraded:
+						res.Status = RunCompleted
+						res.Summary = plan.Summary
+						res.Detail = "done unverified by reflector (degraded)"
+						res.Checkpoint = buildCheckpoint(false, true)
+						return res, nil
+					case reflectStatusOK:
+						if rDec.GoalSatisfied {
+							res.Status = RunCompleted
+							res.Summary = plan.Summary
+							res.Checkpoint = buildCheckpoint(false, true)
+							return res, nil
+						}
+						if !rDec.ShouldContinue {
+							cq := firstNonEmpty(rDec.FailureDiagnosis, rDec.NextActionPlan, "completion check could not confirm the goal")
+							res.Status = RunPausedClarification
+							res.ClarifyQuestion = cq
+							res.Summary = sanitizePlannerText(plan.Summary)
+							res.Detail = cq
+							res.Checkpoint = buildCheckpoint(false, true)
+							return res, nil
+						}
+						doneRejections++
+						metrics.ReflectorDoneRejections++
+						commitTurnPair(seq, curGoalVer, turnReqUserText, turnHistImg, isSensObs, turnUsedZoomCrop, turnCallTarget, plan, turnCallMeta, firstNonEmpty(plan.Summary, "premature done rejected"), "rejected", false)
+						turnCommitted = true
+						reflAdv := formatReflectionAdvisory(rDec, "done_gate")
+						appendReflectTurn(seq, curGoalVer, reflAdv)
+						if doneRejections >= maxReflectDoneRejections {
+							cq := fmt.Sprintf("Completion check could not confirm the goal after %d attempts", doneRejections)
+							if rDec.FailureDiagnosis != "" {
+								cq = cq + ": " + rDec.FailureDiagnosis
+							}
+							res.Status = RunPausedClarification
+							res.ClarifyQuestion = sanitizePlannerText(cq)
+							res.Summary = sanitizePlannerText(plan.Summary)
+							res.Detail = res.ClarifyQuestion
+							res.Checkpoint = buildCheckpoint(false, true)
+							return res, nil
+						}
+						advisoryHint = reflAdv
+						seq++
+						nextSeq = seq
+						if extraDoneLoopMargin < maxReflectDoneRejections {
+							extraDoneLoopMargin++
+							maxLoopTurns++
+							if res.StepsRun >= stepCeiling {
+								stepCeiling++
+							}
+						}
+						planDiscardedForSteer = true
+						break
+					}
+					if planDiscardedForSteer {
+						break
+					}
+				}
 				res.Status = RunCompleted
 				res.Summary = plan.Summary
 				res.Checkpoint = buildCheckpoint(false, true)
@@ -1254,6 +1933,9 @@ func (e *Engine) runInternal(
 			}
 			break
 		}
+		if planDiscardedForSteer {
+			continue
+		}
 		if planRefused {
 			consecutiveRefusals++
 			if consecutiveRefusals >= e.cfg.MaxConsecutiveRefusals {
@@ -1301,7 +1983,43 @@ func (e *Engine) runInternal(
 					Outcome:    "failed",
 					Verified:   false,
 				})
+				commitTurnPair(seq, curGoalVer, turnReqUserText, turnHistImg, isSensObs, turnUsedZoomCrop, turnCallTarget, plan, turnCallMeta, "inspect failed", "failed", false)
 				advisoryHint = "Previous inspect_roi was invalid or out of bounds; choose a valid ROI inside the frame or propose a concrete action."
+				if usePrefix && reflectMode != config.PlannerReflectOff {
+					rDec, rStatus := runReflect("action_rejected_or_failed", before, seq, baseBudgetOmit)
+					switch rStatus {
+					case reflectStatusCanceled:
+						res.Status = RunStoppedEpoch
+						res.Detail = ctx.Err().Error()
+						res.Checkpoint = buildCheckpoint(false, true)
+						return res, ctx.Err()
+					case reflectStatusEpochLost:
+						res.Status = RunStoppedEpoch
+						res.Detail = "execution epoch revoked during reflection"
+						res.Checkpoint = buildCheckpoint(false, true)
+						return res, nil
+					case reflectStatusStaleGoal:
+						syncGoalUpdate()
+					case reflectStatusOK:
+						if rDec.GoalSatisfied && !rDec.ShouldContinue {
+							res.Status = RunCompleted
+							res.Summary = firstNonEmpty(rDec.NextActionPlan, plan.Summary, "goal satisfied")
+							res.Checkpoint = buildCheckpoint(false, true)
+							return res, nil
+						}
+						if !rDec.GoalSatisfied && !rDec.ShouldContinue {
+							cq := firstNonEmpty(rDec.FailureDiagnosis, rDec.NextActionPlan, "inspect failed")
+							res.Status = RunPausedClarification
+							res.ClarifyQuestion = cq
+							res.Detail = cq
+							res.Checkpoint = buildCheckpoint(false, true)
+							return res, nil
+						}
+						reflAdv := formatReflectionAdvisory(rDec, "action_rejected_or_failed")
+						appendReflectTurn(seq, curGoalVer, reflAdv)
+						advisoryHint = appendAdvisoryIfMissing(advisoryHint, reflAdv)
+					}
+				}
 				seq++
 				continue
 			}
@@ -1336,8 +2054,44 @@ func (e *Engine) runInternal(
 			}
 			res.Transcript = append(res.Transcript, inspEntry)
 			e.recordVerifiedStep(inspEntry)
+			commitTurnPair(seq, curGoalVer, turnReqUserText, turnHistImg, isSensObs, turnUsedZoomCrop, turnCallTarget, plan, turnCallMeta, sum, "verified", true)
 			oscillating = false
 			advisoryHint = textInterruptNotePending
+			if usePrefix && reflectMode == config.PlannerReflectAlways {
+				rDec, rStatus := runReflect("always", before, seq, baseBudgetOmit)
+				switch rStatus {
+				case reflectStatusCanceled:
+					res.Status = RunStoppedEpoch
+					res.Detail = ctx.Err().Error()
+					res.Checkpoint = buildCheckpoint(false, true)
+					return res, ctx.Err()
+				case reflectStatusEpochLost:
+					res.Status = RunStoppedEpoch
+					res.Detail = "execution epoch revoked during reflection"
+					res.Checkpoint = buildCheckpoint(false, true)
+					return res, nil
+				case reflectStatusStaleGoal:
+					syncGoalUpdate()
+				case reflectStatusOK:
+					if rDec.GoalSatisfied && !rDec.ShouldContinue {
+						res.Status = RunCompleted
+						res.Summary = firstNonEmpty(rDec.NextActionPlan, sum, "goal satisfied")
+						res.Checkpoint = buildCheckpoint(false, true)
+						return res, nil
+					}
+					if !rDec.GoalSatisfied && !rDec.ShouldContinue {
+						cq := firstNonEmpty(rDec.FailureDiagnosis, rDec.NextActionPlan, "reflection requested clarification")
+						res.Status = RunPausedClarification
+						res.ClarifyQuestion = cq
+						res.Detail = cq
+						res.Checkpoint = buildCheckpoint(false, true)
+						return res, nil
+					}
+					reflAdv := formatReflectionAdvisory(rDec, "always")
+					appendReflectTurn(seq, curGoalVer, reflAdv)
+					advisoryHint = appendAdvisoryIfMissing(advisoryHint, reflAdv)
+				}
+			}
 			seq++
 			continue
 		}
@@ -1349,6 +2103,11 @@ func (e *Engine) runInternal(
 		var lastNonWaitActionKey string
 		batchHasNonWait := false
 		batchSawVerifiedChange := false
+		batchTurnOutcome := "verified"
+		batchTurnVerified := false
+		batchTurnSummary := plan.Summary
+		batchHadRejectedOrFailed := false
+		latestObsForReflect := before
 
 	batchLoop:
 		for bi, rawAct := range batchActions {
@@ -1440,6 +2199,11 @@ func (e *Engine) runInternal(
 				res.StepsRun++
 				res.Transcript = append(res.Transcript, waitEntry)
 				e.recordVerifiedStep(waitEntry)
+				if !batchHasNonWait {
+					batchTurnOutcome = "verified"
+					batchTurnVerified = true
+					batchTurnSummary = firstNonEmpty(batchTurnSummary, waitSum)
+				}
 				seq++
 				nextSeq = seq
 				prevSubActionKind = domain.ActionWait
@@ -1718,6 +2482,9 @@ func (e *Engine) runInternal(
 						return res, fErr
 					}
 					consecutiveDriftRetries++
+					batchTurnOutcome = "rejected"
+					batchTurnVerified = false
+					batchHadRejectedOrFailed = true
 					pendingInspect = nil
 					pendingVerifiedBefore = nil
 					seq++
@@ -1737,6 +2504,34 @@ func (e *Engine) runInternal(
 					driftNote := "The screen around the target changed while planning (e.g., page finished loading or an animation/popup moved). Re-evaluate the target on this fresh screenshot before acting."
 					advisoryHint = appendAdvisoryIfMissing(driftNote, textInterruptNote)
 					break batchLoop
+				}
+				if outcome == domain.OutcomeRejected || outcome == domain.OutcomeFailed {
+					if !turnCommitted {
+						commitTurnPair(seq, curGoalVer, turnReqUserText, turnHistImg, isSensObs, turnUsedZoomCrop, turnCallTarget, plan, turnCallMeta, firstNonEmpty(act.Summary, plan.Summary), outcomeLabel(outcome), false)
+						turnCommitted = true
+					}
+					// Fail-closed invariant: Reflector may ONLY provide a read-only sanitized diagnosis
+					// when persistence succeeded and zero side effects occurred; it MUST NEVER override
+					// fail-closed pause/fail status, CheckpointState, or auto-retry the step.
+					if usePrefix && reflectMode != config.PlannerReflectOff &&
+						fErr == nil &&
+						!propRes.ApprovalRequired &&
+						strings.TrimSpace(propRes.ChallengeID) == "" &&
+						!propRes.ProgressUnconfirmed &&
+						propRes.DispatchedRunes == 0 &&
+						ctx.Err() == nil && e.epochValid(startEpoch) {
+						turnReflected = true
+						rDec, rStatus := runReflect("action_rejected_or_failed", before, seq, baseBudgetOmit)
+						switch rStatus {
+						case reflectStatusStaleGoal:
+							syncGoalUpdate()
+						case reflectStatusOK:
+							if rDec.FailureDiagnosis != "" {
+								res.ClarifyQuestion = sanitizePlannerText(rDec.FailureDiagnosis)
+								propErr = fmt.Errorf("%w; reflection: %s", propErr, rDec.FailureDiagnosis)
+							}
+						}
+					}
 				}
 				if outcome == domain.OutcomeRejected {
 					res.Status = RunPausedRejected
@@ -1827,6 +2622,12 @@ func (e *Engine) runInternal(
 					return res, fErr
 				}
 				consecutiveDriftRetries = 0
+				if isVerifiedOSMutatingStep(act.Kind, "verified", true) {
+					metrics.VerifiedMutatingSteps++
+				}
+				batchTurnOutcome = "verified"
+				batchTurnVerified = true
+				batchTurnSummary = firstNonEmpty(act.Summary, batchTurnSummary)
 				commitOpenedBrowser(act, explicitOrTaskBrowser)
 				if textInterruptNote == "" {
 					textInterruptNotePending = ""
@@ -1962,6 +2763,10 @@ func (e *Engine) runInternal(
 						return res, fErr
 					}
 					consecutiveDriftRetries = 0
+					batchTurnOutcome = outcomeSubmittedNoVisualDelta
+					batchTurnVerified = false
+					batchTurnSummary = firstNonEmpty(act.Summary, batchTurnSummary)
+					latestObsForReflect = after
 					seq++
 					nextSeq = seq
 					bucket := actionBucketKey(act)
@@ -2016,6 +2821,10 @@ func (e *Engine) runInternal(
 						return res, fErr
 					}
 					consecutiveDriftRetries = 0
+					batchTurnOutcome = softLabel
+					batchTurnVerified = false
+					batchTurnSummary = firstNonEmpty(act.Summary, batchTurnSummary)
+					latestObsForReflect = after
 					commitOpenedBrowser(act, explicitOrTaskBrowser)
 					seq++
 					nextSeq = seq
@@ -2078,6 +2887,13 @@ func (e *Engine) runInternal(
 					return res, nil
 				}
 				consecutiveDriftRetries = 0
+				if isVerifiedOSMutatingStep(act.Kind, "submitted", ok) {
+					metrics.VerifiedMutatingSteps++
+				}
+				batchTurnOutcome = "submitted"
+				batchTurnVerified = ok
+				batchTurnSummary = firstNonEmpty(act.Summary, batchTurnSummary)
+				latestObsForReflect = after
 				commitOpenedBrowser(act, explicitOrTaskBrowser)
 				if textInterruptNote == "" {
 					textInterruptNotePending = ""
@@ -2162,6 +2978,37 @@ func (e *Engine) runInternal(
 					res.Checkpoint = buildCheckpoint(true, false)
 					return res, fErr
 				}
+				rejLabel := outcomeLabel(propRes.Outcome)
+				if !turnCommitted {
+					commitTurnPair(seq, curGoalVer, turnReqUserText, turnHistImg, isSensObs, turnUsedZoomCrop, turnCallTarget, plan, turnCallMeta, firstNonEmpty(act.Summary, plan.Summary), rejLabel, false)
+					turnCommitted = true
+				}
+				// Fail-closed invariant: Reflector may ONLY enrich Detail/ClarifyQuestion with a
+				// read-only sanitized diagnosis when zero side effects occurred; it MUST NEVER
+				// convert OutcomeRejected/OutcomeFailed into RunCompleted or auto-retry.
+				if usePrefix && reflectMode != config.PlannerReflectOff &&
+					(propRes.Outcome == domain.OutcomeRejected || propRes.Outcome == domain.OutcomeFailed) &&
+					!propRes.ApprovalRequired &&
+					strings.TrimSpace(propRes.ChallengeID) == "" &&
+					!propRes.ProgressUnconfirmed &&
+					propRes.DispatchedRunes == 0 &&
+					ctx.Err() == nil && e.epochValid(startEpoch) {
+					turnReflected = true
+					rDec, rStatus := runReflect("action_rejected_or_failed", stepBefore, seq, baseBudgetOmit)
+					switch rStatus {
+					case reflectStatusStaleGoal:
+						syncGoalUpdate()
+					case reflectStatusOK:
+						if rDec.FailureDiagnosis != "" {
+							res.ClarifyQuestion = sanitizePlannerText(rDec.FailureDiagnosis)
+							if propRes.Reason == "" {
+								propRes.Reason = rDec.FailureDiagnosis
+							} else {
+								propRes.Reason = propRes.Reason + "; reflection: " + rDec.FailureDiagnosis
+							}
+						}
+					}
+				}
 				res.Status = RunPausedRejected
 				res.Detail = propRes.Reason
 				if textInterruptNote != "" {
@@ -2173,6 +3020,74 @@ func (e *Engine) runInternal(
 				}
 				res.Checkpoint = buildCheckpoint(false, false)
 				return res, nil
+			}
+		}
+
+		if usePrefix && !turnCommitted {
+			commitTurnPair(turnStartSeq, curGoalVer, turnReqUserText, turnHistImg, isSensObs, turnUsedZoomCrop, turnCallTarget, plan, turnCallMeta, batchTurnSummary, batchTurnOutcome, batchTurnVerified)
+			turnCommitted = true
+		}
+
+		if usePrefix && !turnReflected && reflectMode != config.PlannerReflectOff && ctx.Err() == nil && e.epochValid(startEpoch) {
+			reflectTrigger := ""
+			switch {
+			case batchHadRejectedOrFailed:
+				reflectTrigger = "action_rejected_or_failed"
+			case consecutiveUnchanged >= 1 || oscillating || consecutiveOscillations >= 1:
+				reflectTrigger = "unchanged_or_oscillation"
+			case metrics.VerifiedMutatingSteps > 0 && metrics.VerifiedMutatingSteps-lastReflectMutatingStep >= reflectMilestoneInterval:
+				reflectTrigger = "milestone_6_steps"
+				lastReflectMutatingStep = metrics.VerifiedMutatingSteps
+			case reflectMode == config.PlannerReflectAlways:
+				reflectTrigger = "always"
+			}
+			if reflectTrigger != "" {
+				reflectObs := latestObsForReflect
+				reflectBaseOmit := baseBudgetOmit
+				if batchTurnOutcome == "verified" && batchHasNonWait &&
+					(reflectTrigger == "always" || reflectTrigger == "milestone_6_steps") &&
+					!reflectBaseOmit && e.epochValid(startEpoch) {
+					if freshObs, capErr := e.captureSafeObservation(ctx, startEpoch); capErr == nil && !freshObs.SelfPolluted {
+						reflectObs = freshObs
+					} else {
+						reflectObs = domain.ObservationSnapshot{ActiveWindow: latestObsForReflect.ActiveWindow}
+						reflectBaseOmit = true
+					}
+				}
+				rDec, rStatus := runReflect(reflectTrigger, reflectObs, turnStartSeq, reflectBaseOmit)
+				switch rStatus {
+				case reflectStatusCanceled:
+					res.Status = RunStoppedEpoch
+					res.Detail = ctx.Err().Error()
+					res.Checkpoint = buildCheckpoint(false, true)
+					return res, ctx.Err()
+				case reflectStatusEpochLost:
+					res.Status = RunStoppedEpoch
+					res.Detail = "execution epoch revoked during reflection"
+					res.Checkpoint = buildCheckpoint(false, true)
+					return res, nil
+				case reflectStatusStaleGoal:
+					syncGoalUpdate()
+					advisoryHint = "User revised the task goal; preserve already verified steps and continue toward the updated goal."
+				case reflectStatusOK:
+					if rDec.GoalSatisfied && !rDec.ShouldContinue {
+						res.Status = RunCompleted
+						res.Summary = firstNonEmpty(rDec.NextActionPlan, batchTurnSummary, "goal satisfied")
+						res.Checkpoint = buildCheckpoint(false, true)
+						return res, nil
+					}
+					if !rDec.GoalSatisfied && !rDec.ShouldContinue {
+						cq := firstNonEmpty(rDec.FailureDiagnosis, rDec.NextActionPlan, "reflection paused task for clarification")
+						res.Status = RunPausedClarification
+						res.ClarifyQuestion = cq
+						res.Detail = cq
+						res.Checkpoint = buildCheckpoint(false, true)
+						return res, nil
+					}
+					reflAdv := formatReflectionAdvisory(rDec, reflectTrigger)
+					appendReflectTurn(turnStartSeq, curGoalVer, reflAdv)
+					advisoryHint = appendAdvisoryIfMissing(advisoryHint, reflAdv)
+				}
 			}
 		}
 

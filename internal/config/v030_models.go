@@ -40,6 +40,19 @@ func (c Config) validateV030Extensions() error {
 	if c.Planner.MaxImageBytesPerTask < 0 || c.Planner.MaxImageBytesPerTask > MaxPlannerImageBytesCeiling {
 		return fmt.Errorf("%w: planner.max_image_bytes_per_task must be in [0, %d]", ErrInvalidConfig, MaxPlannerImageBytesCeiling)
 	}
+	switch strings.ToLower(strings.TrimSpace(c.Planner.ConversationMode)) {
+	case "", PlannerConversationPrefixCache, PlannerConversationSingleTurn:
+	default:
+		return fmt.Errorf("%w: unsupported planner.conversation_mode %q", ErrInvalidConfig, c.Planner.ConversationMode)
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Planner.ReflectMode)) {
+	case "", PlannerReflectSmart, PlannerReflectAlways, PlannerReflectOff:
+	default:
+		return fmt.Errorf("%w: unsupported planner.reflect_mode %q", ErrInvalidConfig, c.Planner.ReflectMode)
+	}
+	if c.Planner.MaxInPrefixImages < 0 || c.Planner.MaxInPrefixImages > MaxPlannerInPrefixImagesCeiling {
+		return fmt.Errorf("%w: planner.max_in_prefix_images must be in [0, %d]", ErrInvalidConfig, MaxPlannerInPrefixImagesCeiling)
+	}
 
 	// Decision v0.3.0 extensions: VerifyMode, OpenAI /v1/decisions, TypeSafe Jev.
 	switch c.Decision.VerifyMode {

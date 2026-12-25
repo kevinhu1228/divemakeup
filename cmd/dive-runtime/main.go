@@ -213,15 +213,16 @@ func parseShareMode(raw string) (domain.ShareMode, error) {
 }
 
 const (
-	maxStdinBootstrapBytes = 128 * 1024
-	approvalPollInterval   = 200 * time.Millisecond
-	defaultApprovalWait    = 60 * time.Second
-	maxRunTimeout          = 30 * time.Minute
-	progressLinePrefix     = "DIVE_PROGRESS:"
-	maxSkillGuidanceRunes  = 800
-	maxFollowupPromptRunes = 4096
-	minSkillAppMatchScore  = 2.2
-	minSkillQueryOnlyScore = 1.5
+	maxStdinBootstrapBytes  = 128 * 1024
+	approvalPollInterval    = 200 * time.Millisecond
+	defaultApprovalWait     = 60 * time.Second
+	maxRunTimeout           = 30 * time.Minute
+	progressLinePrefix      = "DIVE_PROGRESS:"
+	maxSkillGuidanceRunes   = 800
+	maxFollowupPromptRunes  = 4096
+	minSkillAppMatchScore   = 2.2
+	minSkillQueryOnlyScore  = 1.5
+	classicProviderFlagHelp = "Classic planner protocol: openai, openai_responses, or anthropic"
 )
 
 type stdinBootstrapPayload struct {
@@ -645,6 +646,66 @@ func resolveClassicUILanguage(flagLang, cfgLang string) string {
 	return norm
 }
 
+type classicPrefixCLIOpts struct {
+	ConversationMode string
+	ReflectMode      string
+	MaxPrefixImages  int
+}
+
+func resolveClassicPrefixOptions(opts classicPrefixCLIOpts, plannerCfg config.PlannerConfig) (convMode, reflectMode string, maxPrefixImages int, err error) {
+	if raw := strings.ToLower(strings.TrimSpace(opts.ConversationMode)); raw != "" {
+		switch raw {
+		case config.PlannerConversationPrefixCache, config.PlannerConversationSingleTurn:
+			convMode = raw
+		default:
+			return "", "", 0, fmt.Errorf("invalid -classic-conversation-mode %q (allowed: %s, %s)", opts.ConversationMode, config.PlannerConversationPrefixCache, config.PlannerConversationSingleTurn)
+		}
+	} else {
+		convMode = plannerCfg.EffectiveConversationMode()
+	}
+	if raw := strings.ToLower(strings.TrimSpace(opts.ReflectMode)); raw != "" {
+		switch raw {
+		case config.PlannerReflectSmart, config.PlannerReflectAlways, config.PlannerReflectOff:
+			reflectMode = raw
+		default:
+			return "", "", 0, fmt.Errorf("invalid -classic-reflect-mode %q (allowed: %s, %s, %s)", opts.ReflectMode, config.PlannerReflectSmart, config.PlannerReflectAlways, config.PlannerReflectOff)
+		}
+	} else {
+		reflectMode = plannerCfg.EffectiveReflectMode()
+	}
+	if opts.MaxPrefixImages < 0 || opts.MaxPrefixImages > config.MaxPlannerInPrefixImagesCeiling {
+		return "", "", 0, fmt.Errorf("invalid -classic-max-prefix-images %d (allowed: 0 for config default, or 1..%d)", opts.MaxPrefixImages, config.MaxPlannerInPrefixImagesCeiling)
+	}
+	if opts.MaxPrefixImages == 0 {
+		maxPrefixImages = plannerCfg.EffectiveMaxInPrefixImages()
+	} else {
+		maxPrefixImages = opts.MaxPrefixImages
+	}
+	return convMode, reflectMode, maxPrefixImages, nil
+}
+
+func resolveClassicThinkingOptions(cfg config.Config) (disableThinkingPtr *bool, reasoningEffort string) {
+	var effDisableThinking bool
+	var effReasoningEffort string
+	if cfg.Planner.Enabled {
+		effDisableThinking = cfg.Planner.DisableThinking
+		effReasoningEffort = cfg.Planner.ReasoningEffort
+	} else {
+		effDisableThinking = cfg.Provider.DisableThinking
+		effReasoningEffort = cfg.Provider.ReasoningEffort
+	}
+	effReasoningEffort = strings.ToLower(strings.TrimSpace(effReasoningEffort))
+	if effDisableThinking {
+		v := true
+		return &v, ""
+	}
+	if effReasoningEffort != "" {
+		v := false
+		return &v, effReasoningEffort
+	}
+	return nil, ""
+}
+
 func runClassicTask(
 	logger *slog.Logger,
 	configPath, ticketFile, taskID, prompt, followupPrompt, provider, endpoint, model, apiKeyEnv, shareModeStr, displayIDsCSV string,
@@ -653,6 +714,7 @@ func runClassicTask(
 	approvalWait time.Duration,
 	resumeCheckpointFile, uiLang string,
 	userPointer *domain.Point,
+	prefixOpts classicPrefixCLIOpts,
 ) int {
 	shareMode, err := parseShareMode(shareModeStr)
 	if err != nil {
@@ -768,6 +830,12 @@ func runClassicTask(
 		return 1
 	}
 	defer config.ZeroBytes(resolved.APIKey)
+	effConvMode, effReflectMode, effMaxPrefixImgs, pOptErr := resolveClassicPrefixOptions(prefixOpts, persistedCfg.Planner)
+	if pOptErr != nil {
+		logger.Error("fail-closed: classic prefix/reflect option validation failed", "err", pOptErr)
+		return 1
+	}
+	disableThinkingPtr, effReasoningEffort := resolveClassicThinkingOptions(persistedCfg)
 	if resolved.RemappedFromModel != "" {
 		logger.Warn("remapped realtime-only WebSocket model to HTTP planner model", "from_model", resolved.RemappedFromModel, "to_model", resolved.Model)
 	}
@@ -832,6 +900,7 @@ func runClassicTask(
 					Model:                 target.Model,
 					APIKeyBytes:           target.APIKey,
 					SendImage:             sendImg,
+					DisableThinking:       disableThinkingPtr,
 					UserInstructions:      userInstructions,
 				})
 				if pErr != nil {
@@ -845,6 +914,8 @@ func runClassicTask(
 					Model:                 target.Model,
 					APIKeyBytes:           target.APIKey,
 					SendImage:             sendImg,
+					DisableThinking:       disableThinkingPtr,
+					ReasoningEffort:       effReasoningEffort,
 					UserInstructions:      userInstructions,
 					ServiceTier:           target.ServiceTier,
 				})
@@ -859,6 +930,8 @@ func runClassicTask(
 					Model:                 target.Model,
 					APIKeyBytes:           target.APIKey,
 					SendImage:             sendImg,
+					DisableThinking:       disableThinkingPtr,
+					ReasoningEffort:       effReasoningEffort,
 					UserInstructions:      userInstructions,
 					ServiceTier:           target.ServiceTier,
 				})
@@ -891,12 +964,12 @@ func runClassicTask(
 				defer closeFB()
 				router, rErr := classic.NewCooldownRouter(classic.CooldownRouterConfig{
 					Primary: classic.PlannerRoute{
-						Key:     classic.PlannerTargetKey{Endpoint: resolved.Endpoint, Model: resolved.Model},
+						Key:     classic.PlannerTargetKey{Protocol: string(resolved.Protocol), Endpoint: resolved.Endpoint, Model: resolved.Model},
 						Planner: primaryPlanner,
 					},
 					Fallbacks: []classic.PlannerRoute{
 						{
-							Key:     classic.PlannerTargetKey{Endpoint: fbResolved.Endpoint, Model: fbResolved.Model},
+							Key:     classic.PlannerTargetKey{Protocol: string(fbResolved.Protocol), Endpoint: fbResolved.Endpoint, Model: fbResolved.Model},
 							Planner: fbPlanner,
 						},
 					},
@@ -914,7 +987,7 @@ func runClassicTask(
 		} else if persistedCfg.Fallback.MaxRetries > 0 {
 			if router, rErr := classic.NewCooldownRouter(classic.CooldownRouterConfig{
 				Primary: classic.PlannerRoute{
-					Key:     classic.PlannerTargetKey{Endpoint: resolved.Endpoint, Model: resolved.Model},
+					Key:     classic.PlannerTargetKey{Protocol: string(resolved.Protocol), Endpoint: resolved.Endpoint, Model: resolved.Model},
 					Planner: primaryPlanner,
 				},
 				Cooldown:   cooldown,
@@ -1104,6 +1177,10 @@ func runClassicTask(
 		Language:              effectiveUILang,
 		AllowSensitiveTargets: fullAutoVM,
 		UserPointer:           userPointer,
+		ConversationMode:      effConvMode,
+		ReflectMode:           effReflectMode,
+		MaxInPrefixImages:     effMaxPrefixImgs,
+		UserInstructions:      userInstructions,
 		SkillGuidanceFn: func(activeWin domain.WindowIdentity, curPrompt string) string {
 			return matchBuiltinSkillGuidance(builtinSkills, runtime.GOOS, activeWin, curPrompt)
 		},
@@ -1237,7 +1314,7 @@ func main() {
 	bridgePeerPID := flag.Int("bridge-peer-pid", 0, "Expected launcher peer PID for -readonly-bridge OS peer check (defaults to parent PID)")
 	bridgePeerBin := flag.String("bridge-peer-bin", "", "Expected launcher peer binary path for -readonly-bridge OS peer check")
 	classicTaskID := flag.String("classic-task-id", "", "Optional explicit task ID for Classic Engine mode")
-	classicProvider := flag.String("classic-provider", "openai", "Classic planner protocol: openai or anthropic")
+	classicProvider := flag.String("classic-provider", "openai", classicProviderFlagHelp)
 	classicEndpoint := flag.String("classic-endpoint", "", "HTTPS or loopback model endpoint for Classic Engine")
 	classicModel := flag.String("classic-model", "", "Model ID for Classic Engine")
 	classicKeyEnv := flag.String("classic-api-key-env", "", "Environment variable name holding API key (never pass secret on CLI)")
@@ -1250,6 +1327,9 @@ func main() {
 	classicApprovalWait := flag.Duration("classic-approval-wait", defaultApprovalWait, "Keep IPC lease alive while awaiting isolated approval decision")
 	classicResumeCheckpoint := flag.String("classic-resume-checkpoint", "", "Optional CheckpointState JSON file for fail-closed Classic Engine resume")
 	classicUILang := flag.String("classic-ui-lang", "", "Optional explicit UI output language code (e.g. en, zh, zh-TW, ja, de, ko, es, fr); falls back to config ui.language when empty")
+	classicConversationMode := flag.String("classic-conversation-mode", "", "Classic planner conversation mode: prefix_cache or single_turn (empty uses config planner.conversation_mode)")
+	classicReflectMode := flag.String("classic-reflect-mode", "", "Classic planner reflection mode: smart, always, or off (empty uses config planner.reflect_mode)")
+	classicMaxPrefixImages := flag.Int("classic-max-prefix-images", 0, "Max screenshots retained in multi-turn prefix (1..6; 0 uses config planner.max_in_prefix_images)")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(platform.NewSafeStderrWriter(os.Stderr), nil))
@@ -1281,7 +1361,12 @@ func main() {
 		if boot.MaxSteps > 0 {
 			effectiveMaxSteps = boot.MaxSteps
 		}
-		os.Exit(runClassicTask(logger, *configPath, boot.TicketPath, *classicTaskID, boot.Prompt, boot.FollowupPrompt, *classicProvider, *classicEndpoint, *classicModel, *classicKeyEnv, *classicShareMode, *classicDisplayIDs, excludePIDs, effectiveMaxSteps, *classicApprovalWait, *classicResumeCheckpoint, *classicUILang, extractBootstrapUserPointer(boot)))
+		prefixOpts := classicPrefixCLIOpts{
+			ConversationMode: *classicConversationMode,
+			ReflectMode:      *classicReflectMode,
+			MaxPrefixImages:  *classicMaxPrefixImages,
+		}
+		os.Exit(runClassicTask(logger, *configPath, boot.TicketPath, *classicTaskID, boot.Prompt, boot.FollowupPrompt, *classicProvider, *classicEndpoint, *classicModel, *classicKeyEnv, *classicShareMode, *classicDisplayIDs, excludePIDs, effectiveMaxSteps, *classicApprovalWait, *classicResumeCheckpoint, *classicUILang, extractBootstrapUserPointer(boot), prefixOpts))
 	}
 
 	if *readonlyBridge {
@@ -1309,7 +1394,12 @@ func main() {
 			logger.Error("load classic prompt failed: empty task goal")
 			os.Exit(1)
 		}
-		os.Exit(runClassicTask(logger, *configPath, *ticketFile, *classicTaskID, resolvedPrompt, "", *classicProvider, *classicEndpoint, *classicModel, *classicKeyEnv, *classicShareMode, *classicDisplayIDs, excludePIDs, *classicMaxSteps, *classicApprovalWait, *classicResumeCheckpoint, *classicUILang, nil))
+		prefixOpts := classicPrefixCLIOpts{
+			ConversationMode: *classicConversationMode,
+			ReflectMode:      *classicReflectMode,
+			MaxPrefixImages:  *classicMaxPrefixImages,
+		}
+		os.Exit(runClassicTask(logger, *configPath, *ticketFile, *classicTaskID, resolvedPrompt, "", *classicProvider, *classicEndpoint, *classicModel, *classicKeyEnv, *classicShareMode, *classicDisplayIDs, excludePIDs, *classicMaxSteps, *classicApprovalWait, *classicResumeCheckpoint, *classicUILang, nil, prefixOpts))
 	}
 
 	if *ticketFile != "" {

@@ -88,10 +88,11 @@ func computeRetryBackoff(attempt int, err error) time.Duration {
 // IsTransientPlannerError reports whether err is a transient LLM transport/availability failure
 // eligible for cooldown & secondary planner fallback.
 //   - Eligible: HTTP 429, 502, 503, 504, 529, or network timeout / temporary deadline exceeded.
-//   - NEVER eligible: HTTP 401/403 auth errors (avoids re-uploading screenshots on bad keys),
-//     HTTP 400/404/422 client/schema errors, or non-HTTP decode/policy failures.
+//   - NEVER eligible: ErrReflectTimeout (dedicated Reflector timeout must not cool down a healthy
+//     primary planner), HTTP 401/403 auth errors (avoids re-uploading screenshots on bad keys),
+//     HTTP 400/404/422 client/schema errors, ErrPayloadTooLarge, or non-HTTP decode/policy failures.
 func IsTransientPlannerError(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, ErrReflectTimeout) {
 		return false
 	}
 	var httpErr *PlannerHTTPError
@@ -117,17 +118,29 @@ func IsTransientPlannerError(err error) bool {
 	return false
 }
 
-// PlannerTargetKey uniquely identifies a planner upstream endpoint and model ID.
+// PlannerTargetKey uniquely identifies a planner protocol, upstream endpoint, and model ID.
 type PlannerTargetKey struct {
+	Protocol string // "openai_compat" | "openai_responses" | "anthropic"
 	Endpoint string
 	Model    string
 }
 
 func normalizePlannerTargetKey(k PlannerTargetKey) PlannerTargetKey {
 	return PlannerTargetKey{
+		Protocol: strings.ToLower(strings.TrimSpace(k.Protocol)),
 		Endpoint: strings.ToLower(strings.TrimRight(strings.TrimSpace(k.Endpoint), "/")),
 		Model:    strings.TrimSpace(k.Model),
 	}
+}
+
+// Equal reports whether k and other refer to the same normalized (Protocol, Endpoint, Model) target.
+func (k PlannerTargetKey) Equal(other PlannerTargetKey) bool {
+	return normalizePlannerTargetKey(k) == normalizePlannerTargetKey(other)
+}
+
+// IsZero reports whether all key fields are empty after normalization.
+func (k PlannerTargetKey) IsZero() bool {
+	return normalizePlannerTargetKey(k) == (PlannerTargetKey{})
 }
 
 type cooldownEntry struct {
@@ -350,4 +363,230 @@ func (r *CooldownRouter) Plan(ctx context.Context, req PlanRequest) (PlanDecisio
 		return PlanDecision{}, fmt.Errorf("classic cooldown router: all planner targets in cooldown (next retry in %s)", minRemaining.Round(time.Millisecond))
 	}
 	return PlanDecision{}, lastErr
+}
+
+// TargetKey returns the primary route's normalized PlannerTargetKey (preferring PrefixPlanner.TargetKey()).
+func (r *CooldownRouter) TargetKey() PlannerTargetKey {
+	return routeTargetKey(r.routes[0])
+}
+
+func routeTargetKey(rt PlannerRoute) PlannerTargetKey {
+	if pp, ok := rt.Planner.(PrefixPlanner); ok {
+		if k := normalizePlannerTargetKey(pp.TargetKey()); !k.IsZero() {
+			return k
+		}
+	}
+	return normalizePlannerTargetKey(rt.Key)
+}
+
+func buildColdStartTurns(turns []PrefixTurn, goalVersion int) []PrefixTurn {
+	summary := BuildColdStartSummaryFromTurns(turns)
+	if summary == "" {
+		return nil
+	}
+	return []PrefixTurn{
+		{
+			Role:        PrefixRoleUser,
+			Kind:        TurnKindCompactedSummary,
+			GoalVersion: goalVersion,
+			Text:        summary,
+		},
+	}
+}
+
+func appendAdvisorySummary(base, summary string) string {
+	s := strings.TrimSpace(summary)
+	if s == "" {
+		return base
+	}
+	b := strings.TrimSpace(base)
+	if b == "" {
+		return s
+	}
+	return b + "\n" + s
+}
+
+func mergeAttemptMeta(total *PrefixCallMeta, attempt PrefixCallMeta, fallbackTarget PlannerTargetKey) {
+	if total == nil {
+		return
+	}
+	total.WireImageBytes += max(attempt.WireImageBytes, 0)
+	total.PromptTokens += max(attempt.PromptTokens, 0)
+	total.CachedReadTokens += max(attempt.CachedReadTokens, 0)
+	total.CacheCreationTokens += max(attempt.CacheCreationTokens, 0)
+	total.OutputTokens += max(attempt.OutputTokens, 0)
+	if attempt.CacheUsageKnown {
+		total.CacheUsageKnown = true
+	}
+	total.ImagesInWire = attempt.ImagesInWire
+	if !attempt.Target.IsZero() {
+		total.Target = attempt.Target
+	} else if !fallbackTarget.IsZero() {
+		total.Target = fallbackTarget
+	}
+}
+
+// PlanWithPrefix routes shared-prefix multi-turn planning across primary and fallback routes.
+// When falling over to a route with a different PlannerTargetKey, it strips incompatible
+// protocol-bound history and starts a clean cold prefix with a bounded redacted semantic summary.
+// If a fallback route does not implement PrefixPlanner, it degrades seamlessly to single-turn Plan().
+func (r *CooldownRouter) PlanWithPrefix(ctx context.Context, req PrefixPlanRequest) (PlanDecision, PrefixCallMeta, error) {
+	var lastErr error
+	var minRemaining time.Duration
+	var totalMeta PrefixCallMeta
+	tried := 0
+
+	for _, rt := range r.routes {
+		if cooling, rem := r.registry.InCooldown(rt.Key); cooling {
+			if minRemaining == 0 || rem < minRemaining {
+				minRemaining = rem
+			}
+			continue
+		}
+		tried++
+		rtKey := routeTargetKey(rt)
+		pp, isPrefix := rt.Planner.(PrefixPlanner)
+		var routeErr error
+
+		for attempt := 0; attempt <= r.maxRetries; attempt++ {
+			var (
+				dec  PlanDecision
+				meta PrefixCallMeta
+				err  error
+			)
+			if isPrefix {
+				effReq := req
+				if !req.TargetKey.IsZero() && !req.TargetKey.Equal(rtKey) {
+					// Cross-provider / cross-protocol cold-start: never leak incompatible ExtraContent or tool_use blocks.
+					effReq.PrefixTurns = buildColdStartTurns(req.PrefixTurns, req.GoalVersion)
+					effReq.TargetKey = rtKey
+					effReq.PrefixEpoch = req.PrefixEpoch + 1
+				} else if effReq.TargetKey.IsZero() {
+					effReq.TargetKey = rtKey
+				}
+				dec, meta, err = pp.PlanWithPrefix(ctx, effReq)
+			} else {
+				singleReq := req.PlanRequest
+				if len(req.PrefixTurns) > 0 {
+					singleReq.AdvisoryHint = appendAdvisorySummary(singleReq.AdvisoryHint, BuildColdStartSummaryFromTurns(req.PrefixTurns))
+				}
+				dec, err = rt.Planner.Plan(ctx, singleReq)
+				meta = PrefixCallMeta{Target: rtKey}
+				if !singleReq.OmitScreenshot {
+					if img := selectPlannerImageJPEG(singleReq); len(img) > 0 {
+						meta.ImagesInWire = 1
+						meta.WireImageBytes = base64EncodedBytes(int64(len(img)))
+					}
+				}
+			}
+			mergeAttemptMeta(&totalMeta, meta, rtKey)
+			if err == nil {
+				r.registry.RecordSuccess(rt.Key)
+				meta.WireImageBytes = totalMeta.WireImageBytes
+				meta.PromptTokens = totalMeta.PromptTokens
+				meta.CachedReadTokens = totalMeta.CachedReadTokens
+				meta.CacheCreationTokens = totalMeta.CacheCreationTokens
+				meta.OutputTokens = totalMeta.OutputTokens
+				meta.CacheUsageKnown = totalMeta.CacheUsageKnown
+				if meta.Target.IsZero() {
+					meta.Target = rtKey
+				}
+				return dec, meta, nil
+			}
+			if ctx.Err() != nil || !IsTransientPlannerError(err) {
+				return PlanDecision{}, totalMeta, err
+			}
+			routeErr = err
+			if attempt < r.maxRetries {
+				delay := computeRetryBackoff(attempt, err)
+				if serr := r.sleep(ctx, delay); serr != nil {
+					return PlanDecision{}, totalMeta, serr
+				}
+			}
+		}
+		r.registry.RecordFailure(rt.Key)
+		lastErr = routeErr
+	}
+
+	if tried == 0 {
+		return PlanDecision{}, totalMeta, fmt.Errorf("classic cooldown router: all planner targets in cooldown (next retry in %s)", minRemaining.Round(time.Millisecond))
+	}
+	return PlanDecision{}, totalMeta, lastErr
+}
+
+// ReflectWithPrefix routes read-only same-prefix reflection across PrefixPlanner routes.
+// ErrReflectTimeout MUST NEVER trigger RecordFailure or cool down a healthy primary planner.
+func (r *CooldownRouter) ReflectWithPrefix(ctx context.Context, req PrefixReflectRequest) (ReflectDecision, PrefixCallMeta, error) {
+	var lastErr error
+	var minRemaining time.Duration
+	var totalMeta PrefixCallMeta
+	tried := 0
+	supported := 0
+
+	for _, rt := range r.routes {
+		pp, isPrefix := rt.Planner.(PrefixPlanner)
+		if !isPrefix {
+			continue
+		}
+		supported++
+		if cooling, rem := r.registry.InCooldown(rt.Key); cooling {
+			if minRemaining == 0 || rem < minRemaining {
+				minRemaining = rem
+			}
+			continue
+		}
+		tried++
+		rtKey := routeTargetKey(rt)
+		effReq := req
+		if !req.TargetKey.IsZero() && !req.TargetKey.Equal(rtKey) {
+			effReq.PrefixTurns = buildColdStartTurns(req.PrefixTurns, req.GoalVersion)
+			effReq.TargetKey = rtKey
+			effReq.PrefixEpoch = req.PrefixEpoch + 1
+		} else if effReq.TargetKey.IsZero() {
+			effReq.TargetKey = rtKey
+		}
+
+		var routeErr error
+		for attempt := 0; attempt <= r.maxRetries; attempt++ {
+			dec, meta, err := pp.ReflectWithPrefix(ctx, effReq)
+			mergeAttemptMeta(&totalMeta, meta, rtKey)
+			if err == nil {
+				r.registry.RecordSuccess(rt.Key)
+				meta.WireImageBytes = totalMeta.WireImageBytes
+				meta.PromptTokens = totalMeta.PromptTokens
+				meta.CachedReadTokens = totalMeta.CachedReadTokens
+				meta.CacheCreationTokens = totalMeta.CacheCreationTokens
+				meta.OutputTokens = totalMeta.OutputTokens
+				meta.CacheUsageKnown = totalMeta.CacheUsageKnown
+				if meta.Target.IsZero() {
+					meta.Target = rtKey
+				}
+				return dec, meta, nil
+			}
+			// Reflector timeout MUST NEVER mark a healthy primary route as failed/cooling down.
+			if errors.Is(err, ErrReflectTimeout) {
+				return ReflectDecision{}, totalMeta, err
+			}
+			if ctx.Err() != nil || !IsTransientPlannerError(err) {
+				return ReflectDecision{}, totalMeta, err
+			}
+			routeErr = err
+			if attempt < r.maxRetries {
+				delay := computeRetryBackoff(attempt, err)
+				if serr := r.sleep(ctx, delay); serr != nil {
+					return ReflectDecision{}, totalMeta, serr
+				}
+			}
+		}
+		r.registry.RecordFailure(rt.Key)
+		lastErr = routeErr
+	}
+
+	if supported == 0 {
+		return ReflectDecision{}, totalMeta, errors.New("classic cooldown router: no planner route supports PrefixPlanner reflection")
+	}
+	if tried == 0 {
+		return ReflectDecision{}, totalMeta, fmt.Errorf("classic cooldown router: all reflector targets in cooldown (next retry in %s)", minRemaining.Round(time.Millisecond))
+	}
+	return ReflectDecision{}, totalMeta, lastErr
 }
