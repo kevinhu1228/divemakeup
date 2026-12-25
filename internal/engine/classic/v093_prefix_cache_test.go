@@ -1246,3 +1246,77 @@ func TestV093ExplicitReasoningEffortNoneAndCooldownWireBytesSum(t *testing.T) {
 		t.Fatalf("CooldownRouter expected ErrReflectTimeout preserving WireImageBytes=800, got %+v err=%v", rMeta, err)
 	}
 }
+
+func TestV093Normalized1000VLMCoordinateRescalingGeminiAndQwen(t *testing.T) {
+	rawReply := `{"done":false,"summary":"click Start","action":{"kind":"click","x":500,"y":742}}`
+	cli := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"choices":[{"message":{"content":` + toJSON(rawReply) + `}}]}`)),
+		}, nil
+	})}
+	frameJPEG := makeNoisyTestJPEG(t, 1280, 800)
+
+	for _, tc := range []struct {
+		endpoint  string
+		model     string
+		wantScale bool
+	}{
+		{"https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-3-flash-preview", true},
+		{"https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "qwen3-vl-plus", true},
+		{"https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "qwen3.8-max", true},
+		{"https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "qwen4-max", false},
+		{"http://127.0.0.1:18889/v1/chat/completions", "gemini-helium-low", false},
+		{"https://api.deepseek.com/v1/chat/completions", "deepseek-flash", false},
+		{"https://api.openai.com/v1/chat/completions", "gpt-5.1", false},
+	} {
+		op, err := NewOpenAICompatPlanner(OpenAICompatConfig{
+			Endpoint:   tc.endpoint,
+			Model:      tc.model,
+			APIKey:     "sk-test",
+			SendImage:  true,
+			HTTPClient: cli,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dec, meta, err := op.PlanWithPrefix(context.Background(), PrefixPlanRequest{
+			PlanRequest: PlanRequest{
+				TaskID:  "norm-1",
+				Prompt:  "click Start",
+				StepSeq: 1,
+				Observation: domain.ObservationSnapshot{
+					EncodedJPEG: frameJPEG,
+					Layout: domain.CompositionLayout{
+						Tiles: []domain.DisplayTransform{{
+							DisplayID:       "primary",
+							IsPrimaryActive: true,
+							LogicalBounds:   domain.Rect{X: 0, Y: 0, Width: 1280, Height: 800},
+							PhysicalBounds:  domain.Rect{X: 0, Y: 0, Width: 1280, Height: 800},
+							ScaleFactor:     1.0,
+						}},
+					},
+				},
+			},
+			TargetKey: op.TargetKey(),
+		})
+		op.Close()
+		if err != nil || dec.Action == nil {
+			t.Fatalf("%s failed: dec=%+v err=%v", tc.model, dec, err)
+		}
+		// RawAssistantText MUST stay byte-identical (0..1000) so multi-turn KV-cache prefix never drifts.
+		if meta.RawAssistantText != rawReply {
+			t.Fatalf("%s mutated RawAssistantText: got %q want %q", tc.model, meta.RawAssistantText, rawReply)
+		}
+		if tc.wantScale {
+			if dec.Action.TargetPoint.X != 640 || dec.Action.TargetPoint.Y != 594 {
+				t.Fatalf("%s expected rescaled (640, 594), got (%.1f, %.1f)", tc.model, dec.Action.TargetPoint.X, dec.Action.TargetPoint.Y)
+			}
+		} else {
+			if dec.Action.TargetPoint.X != 500 || dec.Action.TargetPoint.Y != 742 {
+				t.Fatalf("%s expected untouched pixel coords (500, 742), got (%.1f, %.1f)", tc.model, dec.Action.TargetPoint.X, dec.Action.TargetPoint.Y)
+			}
+		}
+	}
+}

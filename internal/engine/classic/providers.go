@@ -11,10 +11,12 @@ import (
 	"image"
 	"image/jpeg"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -1464,10 +1466,142 @@ func (p *OpenAICompatPlanner) execChat(ctx context.Context, req PlanRequest, sys
 	if err != nil {
 		return PlanDecision{}, meta, fmt.Errorf("classic openai: %w", err)
 	}
+	if activeSentImg && isNormalized1000PlannerModel(p.endpoint, p.model) {
+		rescaleNormalized1000Decision(&dec, req, imgBytes)
+	}
 	if len(extraContent) > 0 {
 		dec.ExtraContent = append(json.RawMessage(nil), extraContent...)
 	}
 	return dec, meta, nil
+}
+
+// isNormalized1000PlannerModel reports whether the VLM natively grounds 2D spatial coordinates
+// on a normalized [0..1000] x [0..1000] grid (Google Gemini 2.x/3.x and Alibaba Qwen-VL / Qwen2.x / Qwen3.x).
+// Newer Gemini 4 / Helium and Qwen 4 models natively honor explicit desktop pixel bounds.
+func isNormalized1000PlannerModel(endpoint, model string) bool {
+	_ = endpoint
+	m := strings.ToLower(strings.TrimSpace(model))
+	if idx := strings.LastIndexByte(m, '/'); idx >= 0 {
+		m = m[idx+1:]
+	}
+	switch {
+	case strings.HasPrefix(m, "gemini-2"),
+		strings.HasPrefix(m, "gemini-3"),
+		m == "gemini-flash-latest",
+		m == "gemini-flash-lite-latest",
+		m == "gemini-pro-latest":
+		return true
+	case strings.HasPrefix(m, "qwen-vl"),
+		strings.HasPrefix(m, "qwen2"),
+		strings.HasPrefix(m, "qwen3"):
+		return true
+	default:
+		return false
+	}
+}
+
+func resolveDesktopCoordinateBounds(req PlanRequest, activeImg []byte) (originX, originY, width, height float64, ok bool) {
+	if req.InspectTransform != nil && req.InspectTransform.OutputWidth > 0 && req.InspectTransform.OutputHeight > 0 {
+		return 0, 0, float64(req.InspectTransform.OutputWidth), float64(req.InspectTransform.OutputHeight), true
+	}
+	usePhys := domain.DesktopUsesPhysicalCoords(runtime.GOOS)
+	if len(req.Observation.Layout.Tiles) > 0 {
+		pick := req.Observation.Layout.Tiles[0]
+		for _, t := range req.Observation.Layout.Tiles {
+			if t.IsPrimaryActive {
+				pick = t
+				break
+			}
+		}
+		if usePhys && pick.PhysicalBounds.Valid() {
+			return pick.PhysicalBounds.X, pick.PhysicalBounds.Y, pick.PhysicalBounds.Width, pick.PhysicalBounds.Height, true
+		}
+		if pick.LogicalBounds.Valid() {
+			return pick.LogicalBounds.X, pick.LogicalBounds.Y, pick.LogicalBounds.Width, pick.LogicalBounds.Height, true
+		}
+	}
+	if len(activeImg) > 0 {
+		if cfg, err := jpeg.DecodeConfig(bytes.NewReader(activeImg)); err == nil && cfg.Width > 0 && cfg.Height > 0 {
+			return 0, 0, float64(cfg.Width), float64(cfg.Height), true
+		}
+	}
+	if req.Observation.ActiveWindow.Bounds.X == 0 && req.Observation.ActiveWindow.Bounds.Y == 0 && req.Observation.ActiveWindow.Bounds.Valid() {
+		b := req.Observation.ActiveWindow.Bounds
+		return 0, 0, b.Width, b.Height, true
+	}
+	return 0, 0, 0, 0, false
+}
+
+func rescaleNormalized1000Action(act *domain.Action, elemID int, ox, oy, w, h float64) {
+	if act == nil || elemID != 0 || act.CoordinateLess || w <= 0 || h <= 0 {
+		return
+	}
+	hasPoint := act.Kind == domain.ActionClick || act.Kind == domain.ActionDoubleClick ||
+		act.Kind == domain.ActionRightClick || act.Kind == domain.ActionMove ||
+		act.Kind == domain.ActionDrag || act.Kind == domain.ActionScroll
+	if !hasPoint {
+		return
+	}
+	mapPt := func(pt domain.Point) domain.Point {
+		if !pt.Valid() || pt.X < 0 || pt.Y < 0 || pt.X > 1000 || pt.Y > 1000 {
+			return pt
+		}
+		x := math.Round(ox + (pt.X/1000.0)*w)
+		y := math.Round(oy + (pt.Y/1000.0)*h)
+		if x >= ox+w {
+			x = ox + w - 1
+		}
+		if y >= oy+h {
+			y = oy + h - 1
+		}
+		return domain.Point{X: x, Y: y}
+	}
+	act.TargetPoint = mapPt(act.TargetPoint)
+	if act.Kind == domain.ActionDrag {
+		act.EndPoint = mapPt(act.EndPoint)
+	}
+}
+
+func rescaleNormalized1000Decision(dec *PlanDecision, req PlanRequest, activeImg []byte) {
+	if dec == nil {
+		return
+	}
+	if ox, oy, w, h, ok := resolveDesktopCoordinateBounds(req, activeImg); ok && (w != 1000 || h != 1000 || ox != 0 || oy != 0) {
+		if len(dec.Actions) > 0 {
+			for i := range dec.Actions {
+				eid := 0
+				if i < len(dec.ActionElementIDs) {
+					eid = dec.ActionElementIDs[i]
+				}
+				rescaleNormalized1000Action(&dec.Actions[i], eid, ox, oy, w, h)
+			}
+			firstCopy := dec.Actions[0]
+			dec.Action = &firstCopy
+		} else if dec.Action != nil {
+			rescaleNormalized1000Action(dec.Action, dec.TargetElementID, ox, oy, w, h)
+		}
+	}
+	if dec.InspectROI != nil && req.InspectTransform == nil && len(req.Observation.EncodedJPEG) > 0 {
+		roi := dec.InspectROI
+		if roi.Valid() && roi.X >= 0 && roi.Y >= 0 && roi.X+roi.Width <= 1000 && roi.Y+roi.Height <= 1000 {
+			if cfg, err := jpeg.DecodeConfig(bytes.NewReader(req.Observation.EncodedJPEG)); err == nil && cfg.Width > 0 && cfg.Height > 0 && (cfg.Width != 1000 || cfg.Height != 1000) {
+				fw, fh := float64(cfg.Width), float64(cfg.Height)
+				nx := math.Floor((roi.X / 1000.0) * fw)
+				ny := math.Floor((roi.Y / 1000.0) * fh)
+				nw := math.Ceil((roi.Width / 1000.0) * fw)
+				nh := math.Ceil((roi.Height / 1000.0) * fh)
+				if nx+nw > fw {
+					nw = fw - nx
+				}
+				if ny+nh > fh {
+					nh = fh - ny
+				}
+				if nw >= 16 && nh >= 16 {
+					*dec.InspectROI = domain.Rect{X: nx, Y: ny, Width: nw, Height: nh}
+				}
+			}
+		}
+	}
 }
 
 func (p *OpenAICompatPlanner) sendChatPayload(ctx context.Context, taskID string, msgs []map[string]any, activeImg []byte, activeSentImg, omitImages, isMultiTurn bool, wireImages int, wireImgBytes int64, keyCopy []byte) (string, json.RawMessage, PrefixCallMeta, error) {

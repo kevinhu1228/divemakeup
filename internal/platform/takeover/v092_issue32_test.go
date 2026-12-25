@@ -83,6 +83,33 @@ func TestV092WindowsStrippedInjectedEventBoundaries(t *testing.T) {
 	}); fired {
 		t.Fatalf("armed same-IL injected button up must not trigger takeover, got %+v", sig)
 	}
+	// 1b. Armed + same-IL injected + win32k 32-bit zero-extended dwExtraInfo (uint64(uint32(expectedTag))) MUST pass,
+	// while mismatched 32-bit non-zero tag, lower-IL, or non-injected MUST reject.
+	if sig, fired := w.processRawEvent(rawInputEvent{
+		kind:      rawMouseClick,
+		sourceTag: expectedTag & 0xFFFFFFFF,
+		injected:  true,
+		winFlags:  0x01,
+		extraZero: false,
+		hasPoint:  true,
+		point:     domain.Point{X: 320, Y: 240},
+		detail:    "windows physical mouse click",
+	}); fired {
+		t.Fatalf("armed same-IL injected click with win32k 32-bit truncated ExtraInfo must not trigger takeover, got %+v", sig)
+	}
+	if sig, fired := w.processRawEvent(rawInputEvent{
+		kind:      rawMouseClick,
+		sourceTag: wrongTag & 0xFFFFFFFF,
+		injected:  true,
+		winFlags:  0x01,
+		extraZero: false,
+		hasPoint:  true,
+		point:     domain.Point{X: 320, Y: 240},
+		detail:    "windows physical mouse click",
+	}); !fired || sig.Reason != domain.RevokeHumanTakeover {
+		t.Fatalf("armed injected click with wrong 32-bit ExtraInfo must trigger takeover, got fired=%v sig=%+v", fired, sig)
+	}
+
 	// Also exempted during post-automation grace window.
 	w.SetAutomationActive(false)
 	advance(200 * time.Millisecond)

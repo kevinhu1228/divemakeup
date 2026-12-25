@@ -38,6 +38,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runAggregate(args[1:], stdout, stderr)
 	case "compare":
 		return runCompare(args[1:], stdout, stderr)
+	case "run-task":
+		return runTaskSubcommand(args[1:], stdout, stderr)
 	case "self-check":
 		return runSelfCheck(stdout, stderr)
 	case "-h", "--help", "help":
@@ -59,6 +61,8 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  aggregate --results-dir <dir> [--telemetry-dir <dir>] --out-json <path> [--out-md <path>]")
 	fmt.Fprintln(w, "            [--git-sha <sha>] [--conversation-mode <m>] [--reflect-mode <r>] [--model <m>]")
 	fmt.Fprintln(w, "  compare --base <base.json> --cand <cand.json> [--out-md <path>] [--out-json <path>]")
+	fmt.Fprintln(w, "  run-task --task-id <slug> --prompt-file <path> [--runtime-bin <path>] [--config <path>]")
+	fmt.Fprintln(w, "           [--telemetry-out <path>] [--raw-result-out <path>]")
 	fmt.Fprintln(w, "  self-check                                    Run built-in parse/redaction/compare self-checks")
 }
 

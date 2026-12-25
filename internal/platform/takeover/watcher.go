@@ -912,14 +912,17 @@ func (w *Watcher) processRawEvent(ev rawInputEvent) (ports.TakeoverSignal, bool)
 	}
 
 	// Correlate ExpectedSourceTag while automation injection is active or within the 650ms post-injection OS EventTap drain window.
-	// On Windows, OS/driver re-dispatched same-IL synthetic input may strip dwExtraInfo to 0 while preserving
-	// LLMHF_INJECTED/LLKHF_INJECTED and leaving LOWER_IL_INJECTED clear; never exempt idle windows, lower-IL
-	// injection, non-zero mismatched sourceTag, or Escape (handled above).
+	// On 64-bit Windows 11 (26100+), win32kbase!SynthesizeMouseInput zero-extends MOUSEINPUT.dwExtraInfo to 32 bits
+	// in WH_MOUSE_LL (and some drivers strip dwExtraInfo to 0) while preserving LLMHF_INJECTED/LLKHF_INJECTED and
+	// leaving LOWER_IL_INJECTED clear; never exempt idle windows, lower-IL injection, mismatched 32-bit tags, or Escape.
 	armed := w.isExpectedSourceTagArmed(now)
 	if w.opts.ExpectedSourceTag != 0 && armed {
 		tagMatch := ev.sourceTag == w.opts.ExpectedSourceTag
+		win32TruncatedMatch := ev.injected && !ev.lowerILInjected && !ev.extraZero &&
+			(ev.sourceTag>>32) == 0 && uint32(w.opts.ExpectedSourceTag) != 0 &&
+			uint32(ev.sourceTag) == uint32(w.opts.ExpectedSourceTag)
 		strippedSameILInject := ev.injected && !ev.lowerILInjected && ev.extraZero && ev.sourceTag == 0
-		if tagMatch || strippedSameILInject {
+		if tagMatch || win32TruncatedMatch || strippedSameILInject {
 			if ev.hasPoint && ev.point.Valid() {
 				w.RecordPointerBaseline(ev.point)
 			}

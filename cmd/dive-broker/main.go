@@ -386,9 +386,19 @@ func smokeVerifier(_ context.Context, p domain.ActionProposal) (domain.Observati
 
 func mintRandomSourceTag() (uint64, error) {
 	var b [8]byte
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 8; i++ {
 		if _, err := rand.Read(b[:]); err != nil {
 			return 0, fmt.Errorf("broker: CSPRNG unavailable for takeover source tag: %w", err)
+		}
+		if runtime.GOOS == "windows" {
+			// On 64-bit Windows 11 (26100+), win32kbase!SynthesizeMouseInput truncates
+			// MOUSEINPUT.dwExtraInfo to 32 bits before delivering to WH_MOUSE_LL; also avoid
+			// colliding with 0 or Windows Pen/Touch MI_WP_SIGNATURE (0xFF515700..0xFF5157FF).
+			u32 := binary.LittleEndian.Uint32(b[:4])
+			if u32 != 0 && (u32&0xFFFFFF00) != 0xFF515700 {
+				return uint64(u32), nil
+			}
+			continue
 		}
 		if tag := binary.LittleEndian.Uint64(b[:]); tag != 0 {
 			return tag, nil

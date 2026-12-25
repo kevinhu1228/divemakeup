@@ -296,7 +296,7 @@ func CLIBridgeModelPresets(bridge CLIBridgeKind) []string {
 	case CLIBridgePi:
 		return []string{"anthropic/claude-sonnet-4-5", "openai/gpt-5", "deepseek/deepseek-flash"}
 	case CLIBridgeAgy:
-		return []string{"gemini-2.5-pro", "gemini-2.5-flash", "claude-sonnet-4-5"}
+		return []string{"gemini-4-neon-high", "gemini-4-carbon-medium", "gemini-helium-high", "gemini-helium-low", "claude-sonnet-5-5-medium"}
 	case CLIBridgeKimi:
 		return []string{"kimi-k2-thinking", "kimi-k2-turbo-preview"}
 	case CLIBridgeCursor:
