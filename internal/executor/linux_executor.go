@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/web-casa/divemakeup/internal/broker"
 	"github.com/web-casa/divemakeup/internal/domain"
@@ -27,13 +28,30 @@ type linuxInputBackend interface {
 	close() error
 }
 
-type linuxExecutor struct {
-	opts      Options
-	tracker   *LinuxKeyReleaseTracker
-	mu        sync.Mutex
-	backend   linuxInputBackend
-	lastPoint domain.Point
+type linuxPrepareFlight struct {
+	done chan struct{}
+	be   linuxInputBackend
+	err  error
 }
+
+type linuxExecutor struct {
+	opts        Options
+	tracker     *LinuxKeyReleaseTracker
+	releaseOnly bool
+	mu          sync.Mutex
+	backend     linuxInputBackend
+	lastPoint   domain.Point
+	prepFlight  *linuxPrepareFlight
+	dialFn      func(ctx context.Context) (linuxInputBackend, error)
+}
+
+func (e *linuxExecutor) setReleaseOnly() {
+	e.mu.Lock()
+	e.releaseOnly = true
+	e.mu.Unlock()
+}
+
+var _ PreparableExecutor = (*linuxExecutor)(nil)
 
 func newNativeExecutor(opts Options) broker.Executor {
 	return &linuxExecutor{
@@ -56,22 +74,18 @@ func (e *linuxExecutor) setAutomation(active bool) {
 	}
 }
 
-func (e *linuxExecutor) ensureBackend(ctx context.Context) (linuxInputBackend, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.backend != nil {
-		return e.backend, nil
+func (e *linuxExecutor) dialBackend(ctx context.Context) (linuxInputBackend, error) {
+	if e.dialFn != nil {
+		return e.dialFn(ctx)
 	}
 	if strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) != "" {
 		sockPath, err := resolveWaylandSocketPath()
 		if err == nil {
 			if wl, wlErr := dialWaylandVirtualBackend(ctx, sockPath); wlErr == nil {
-				e.backend = wl
 				return wl, nil
 			}
 		}
 		if portal, pErr := dialPortalRemoteDesktopBackend(ctx); pErr == nil {
-			e.backend = portal
 			return portal, nil
 		} else {
 			return nil, fmt.Errorf("%w: no Wayland virtual input protocol or RemoteDesktop portal available (%v)", ErrExecutorUnsupported, pErr)
@@ -82,10 +96,65 @@ func (e *linuxExecutor) ensureBackend(ctx context.Context) (linuxInputBackend, e
 		if err != nil {
 			return nil, fmt.Errorf("%w: x11 XTEST unavailable: %v", ErrExecutorUnsupported, err)
 		}
-		e.backend = x11
 		return x11, nil
 	}
 	return nil, fmt.Errorf("%w: neither WAYLAND_DISPLAY nor DISPLAY is set", ErrExecutorUnsupported)
+}
+
+func (e *linuxExecutor) startPrepareLocked() *linuxPrepareFlight {
+	if e.prepFlight != nil {
+		return e.prepFlight
+	}
+	fl := &linuxPrepareFlight{done: make(chan struct{})}
+	e.prepFlight = fl
+	go func() {
+		// Decouple portal session negotiation from any single action's revocable context
+		// so clicking "Allow" on KDE's system prompt completes and caches e.backend.
+		prepCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		be, err := e.dialBackend(prepCtx)
+		e.mu.Lock()
+		if err == nil {
+			e.backend = be
+		}
+		fl.be = be
+		fl.err = err
+		if e.prepFlight == fl {
+			e.prepFlight = nil
+		}
+		e.mu.Unlock()
+		close(fl.done)
+	}()
+	return fl
+}
+
+func (e *linuxExecutor) ensureBackend(ctx context.Context) (linuxInputBackend, error) {
+	e.mu.Lock()
+	if e.backend != nil {
+		be := e.backend
+		e.mu.Unlock()
+		return be, nil
+	}
+	fl := e.startPrepareLocked()
+	e.mu.Unlock()
+
+	select {
+	case <-fl.done:
+		if fl.err != nil {
+			return nil, fl.err
+		}
+		return fl.be, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (e *linuxExecutor) Prepare(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, err := e.ensureBackend(ctx)
+	return err
 }
 
 func (e *linuxExecutor) moveTo(ctx context.Context, be linuxInputBackend, to domain.Point, preset domain.SpeedPreset) error {
@@ -409,10 +478,21 @@ func (e *linuxExecutor) ExecuteWithProgress(ctx context.Context, act domain.Acti
 }
 
 func (e *linuxExecutor) ReleaseKey(key string) error {
-	ctx := context.Background()
-	be, err := e.ensureBackend(ctx)
-	if err != nil {
-		return err
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	e.mu.Lock()
+	be := e.backend
+	isReleaseOnly := e.releaseOnly
+	e.mu.Unlock()
+	if be == nil {
+		if !isReleaseOnly {
+			return nil
+		}
+		var err error
+		be, err = e.ensureBackend(ctx)
+		if err != nil {
+			return err
+		}
 	}
 	e.setAutomation(true)
 	defer e.setAutomation(false)
@@ -428,10 +508,21 @@ func (e *linuxExecutor) ReleaseKey(key string) error {
 }
 
 func (e *linuxExecutor) ReleaseButton(button string) error {
-	ctx := context.Background()
-	be, err := e.ensureBackend(ctx)
-	if err != nil {
-		return err
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	e.mu.Lock()
+	be := e.backend
+	isReleaseOnly := e.releaseOnly
+	e.mu.Unlock()
+	if be == nil {
+		if !isReleaseOnly {
+			return nil
+		}
+		var err error
+		be, err = e.ensureBackend(ctx)
+		if err != nil {
+			return err
+		}
 	}
 	e.setAutomation(true)
 	defer e.setAutomation(false)

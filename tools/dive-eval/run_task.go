@@ -323,14 +323,20 @@ func runTaskSubcommand(args []string, stdout, stderr io.Writer) int {
 	}
 
 	// Wait up to 3s for takeover monitor heartbeat to turn healthy.
-	deadline := time.Now().Add(3 * time.Second)
-	for !watcherHealthy.Load() && time.Now().Before(deadline) {
-		time.Sleep(25 * time.Millisecond)
-	}
-	if !watcherHealthy.Load() {
-		// In synthetic headless Xvfb environments without physical XI2 pointer devices,
-		// ensure monitor health is marked if watcher started without error.
-		daemon.Broker().SetTakeoverMonitorHealthy(true)
+	if watcherStarted {
+		deadline := time.Now().Add(3 * time.Second)
+		for !watcherHealthy.Load() && time.Now().Before(deadline) {
+			time.Sleep(25 * time.Millisecond)
+		}
+		if !watcherHealthy.Load() {
+			if !*allowHeadlessVM {
+				fmt.Fprintln(stderr, "dive-eval run-task: fail-closed: takeover watcher did not report healthy within 3s (pass --allow-headless-vm only inside isolated headless VMs)")
+				return 1
+			}
+			// In synthetic headless Xvfb environments without physical XI2 pointer devices,
+			// only permit proceeding when explicitly opted into --allow-headless-vm.
+			daemon.Broker().SetTakeoverMonitorHealthy(true)
+		}
 	}
 
 	runTaskID := fmt.Sprintf("arena-%s-%d", slug, time.Now().Unix())
@@ -459,14 +465,24 @@ func runTaskSubcommand(args []string, stdout, stderr io.Writer) int {
 	stepMu.Unlock()
 
 	var env runtimeStdoutEnvelope
+	var hasCacheKnownPromptTokens bool
 	rawOut := bytes.TrimSpace(stdoutBuf.Bytes())
 	if len(rawOut) > 0 {
 		if idx := bytes.LastIndexByte(rawOut, '\n'); idx >= 0 {
 			rawOut = bytes.TrimSpace(rawOut[idx+1:])
 		}
 		_ = json.Unmarshal(rawOut, &env)
+		var probe struct {
+			Metrics *struct {
+				CacheKnownPromptTokens *int64 `json:"cache_known_prompt_tokens"`
+			} `json:"metrics"`
+		}
+		if json.Unmarshal(rawOut, &probe) == nil && probe.Metrics != nil && probe.Metrics.CacheKnownPromptTokens != nil {
+			hasCacheKnownPromptTokens = true
+		}
 	}
 
+	sanitizeRuntimeEnvelope(&env)
 	if strings.TrimSpace(*rawResultOut) != "" {
 		_ = writeJSONFile(*rawResultOut, env)
 	}
@@ -482,10 +498,15 @@ func runTaskSubcommand(args []string, stdout, stderr io.Writer) int {
 	if m := env.Metrics; m != nil {
 		tel.CacheReadInputTokens = m.CachedReadTokens
 		tel.CacheCreationInputTokens = m.CacheCreationTokens
-		uncached := m.PromptTokens - m.CachedReadTokens - m.CacheCreationTokens
-		if uncached < 0 {
-			uncached = 0
+		var basePrompt int64
+		if hasCacheKnownPromptTokens {
+			if m.CacheCallsKnown > 0 {
+				basePrompt = m.CacheKnownPromptTokens
+			}
+		} else if m.CacheUsageKnown {
+			basePrompt = m.PromptTokens
 		}
+		uncached := max(basePrompt-m.CachedReadTokens-m.CacheCreationTokens, 0)
 		tel.UncachedInputTokens = uncached
 		tel.CacheUsageKnown = m.CacheUsageKnown
 		tel.ReflectorCalls = m.ReflectorCalls
@@ -514,6 +535,30 @@ func runTaskSubcommand(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+func redactEvalText(s string) string {
+	return telemetry.RedactPatterns(arena.RedactSecrets(s))
+}
+
+func sanitizeRuntimeEnvelope(env *runtimeStdoutEnvelope) {
+	if env == nil {
+		return
+	}
+	env.Summary = redactEvalText(env.Summary)
+	env.Detail = redactEvalText(env.Detail)
+	env.ClarifyQuestion = redactEvalText(env.ClarifyQuestion)
+	for i := range env.Transcript {
+		env.Transcript[i].Summary = redactEvalText(env.Transcript[i].Summary)
+	}
+	env.Checkpoint.TaskID = redactEvalText(env.Checkpoint.TaskID)
+	env.Checkpoint.Prompt = redactEvalText(env.Checkpoint.Prompt)
+	env.Checkpoint.AntiRepeatAdvisory = redactEvalText(env.Checkpoint.AntiRepeatAdvisory)
+	env.Checkpoint.LastUnchangedActionKey = redactEvalText(env.Checkpoint.LastUnchangedActionKey)
+	env.Checkpoint.LastOpenedBrowser = redactEvalText(env.Checkpoint.LastOpenedBrowser)
+	for i := range env.Checkpoint.Transcript {
+		env.Checkpoint.Transcript[i].Summary = redactEvalText(env.Checkpoint.Transcript[i].Summary)
+	}
 }
 
 func computeLatencyPercentiles(samples []float64, totalWallMS float64, stepsRun int) (float64, float64) {

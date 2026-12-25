@@ -134,6 +134,26 @@
 
 ---
 
+## `Skydive-Arena` 실기 블랙박스 벤치마크
+
+격리된 실제 **Windows 11 LTSC 2024(`26100.1742`)** 데스크톱에서 순수 스크린샷, 네이티브 `SendInput`, `SafetyBroker`만으로 측정했습니다(**DOM/CDP 주입 0건**, 업스트림 `MiG-NJU/MiniSkydive` @ `ff8065f`):
+
+<p align="center">
+  <img src="./docs/assets/readme/en/benchmark.svg" width="100%" alt="Dive Makeup v0.9.3 Skydive-Arena Windows 11 Core 5 벤치마크" />
+</p>
+
+| 실행 / 참조 기준선 | 채널 · 모드 | Core 5 평균 | `20.0` 대비 | KV-Cache 적중률 |
+| :--- | :--- | :---: | :---: | :---: |
+| **`GLM-5.4`** (`Sys12`) | OpenCode Go · `prefix_cache` (`64프레임`) | **`443.0`** | **`22.15×`** | `53.7%` |
+| **`DeepSeek-V4.1-Flash` R2** (`Sys12`) | OpenCode Go · `prefix_cache` (`64프레임`) | **`416.6`** | **`20.83×`** | `61.1%` |
+| **`MiniMax-M4`** (`Sys12`) | OpenCode Go · `prefix_cache` (`64프레임`) | **`319.2`** | **`15.96×`** | **`67.8%`** |
+| `Baseline CUA` (*논문 Core 5 참조*) | `arXiv:2612.35593` 멀티모달 기준 | `618.8` | — | — |
+| `v0.9.3 초기 기준선` | `deepseek-flash` · `single_turn + off` | `20.0` | `1.00×` | — |
+
+<sub>단일 스트림 이산 시각(`0.1–0.5 Hz`) 환경에서 Core 5 기준 논문 참조 `Open-Skydive`(`292.0`) 및 `Freefall`(`335.2`)을 상회했습니다. 전체 결과·스크린샷·재현 명령: **[`docs/SKYDIVE_ARENA_BENCHMARK.md`](./docs/SKYDIVE_ARENA_BENCHMARK.md)**.</sub>
+
+---
+
 ## 작동 방식
 
 <p align="center">
@@ -189,7 +209,7 @@ go build -o bin/ ./cmd/...
 <details>
 <summary><strong>설계 문서 (ADR) 및 규정 준수</strong></summary>
 
-- [디자인 시스템 (`v0.9.0`)](docs/DESIGN.md) · [변경 이력](CHANGELOG.md) · [로드맵](docs/ROADMAP.md) · [QA &amp; E2E](qa/README.md)
+- [Skydive-Arena 벤치마크](docs/SKYDIVE_ARENA_BENCHMARK.md) · [디자인 시스템 (`v0.9.0`)](docs/DESIGN.md) · [변경 이력](CHANGELOG.md) · [로드맵](docs/ROADMAP.md) · [QA &amp; E2E](qa/README.md)
 - [ADR-0001](docs/adr/0001-architecture-baseline.md) · [ADR-0002](docs/adr/0002-m1-readonly-boundaries.md) · [ADR-0003](docs/adr/0003-m15-controlled-execution.md) · [ADR-0004](docs/adr/0004-unified-launcher-roleui-ipc.md) · [ADR-0005](docs/adr/0005-m15-optional-accessibility-boundaries.md) · [ADR-0006](docs/adr/0006-cli-subscription-bridge-trust-boundary.md)
 - [클린룸 증명](docs/CLEANROOM.md) · [개인정보처리방침](https://dive.makeup/ko/privacy) · [Apache-2.0](LICENSE)
 

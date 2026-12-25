@@ -911,6 +911,24 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 			return watcher != nil && watcher.IsMouseButtonHeld()
 		},
 	})
+	prepExec, hasPrepExec := exec.(executor.PreparableExecutor)
+	ctx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSig()
+	maybePrepareWayland := func(mode string) {
+		if !hasPrepExec || runtime.GOOS != "linux" || strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) == "" {
+			return
+		}
+		if strings.EqualFold(strings.TrimSpace(mode), "read_only") {
+			return
+		}
+		go func() {
+			prepCtx, prepCancel := context.WithTimeout(ctx, 30*time.Second)
+			defer prepCancel()
+			if pErr := prepExec.Prepare(prepCtx); pErr != nil {
+				logger.Warn("wayland executor prepare deferred", "err", pErr)
+			}
+		}()
+	}
 
 	liveVerifier := func(ctx context.Context, p domain.ActionProposal) (domain.ObservationSnapshot, error) {
 		if d := liveDaemon.Load(); d != nil {
@@ -999,9 +1017,6 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 		return obs.Capture(ctx, capReq)
 	}
 
-	ctx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stopSig()
-
 	daemon, err := broker.NewDaemon(broker.DaemonConfig{
 		SocketPath:    socketPath,
 		Store:         taskStore,
@@ -1077,6 +1092,7 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 				}
 				obs.SetAllowSensitiveCapture(norm == "full_auto")
 				liveSafetyMode.Store(norm)
+				maybePrepareWayland(norm)
 				return nil
 			},
 		},
@@ -1109,6 +1125,11 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 			}
 			if watcherRect := mapLogicalApprovalRectToWatcherSpace(logicalBounds, tiles, runtime.GOOS); watcherRect.Valid() {
 				watcher.SetApprovalWindowRect(watcherRect)
+			}
+		},
+		OnApprovalPointerEdge: func(pressed bool) {
+			if watcher != nil {
+				watcher.NotifyApprovalWindowPointerEdge(pressed)
 			}
 		},
 		OnApprovalEnd: func() {
@@ -1293,6 +1314,11 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 		stopSig()
 		watcher.Wait()
 	}()
+
+	if !daemon.Broker().IsReadOnlyLocked() {
+		mode, _ := liveSafetyMode.Load().(string)
+		maybePrepareWayland(mode)
+	}
 
 	logger.Info("dive-broker serving authenticated local IPC",
 		"socket", daemon.Server().SocketPath(),

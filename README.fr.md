@@ -134,6 +134,26 @@ Consultez **[`CHANGELOG.md`](./CHANGELOG.md)** ou **[GitHub Releases](https://gi
 
 ---
 
+## Benchmark `Skydive-Arena` sur OS réel
+
+Évalué de bout en bout sur un bureau réel **Windows 11 LTSC 2024 (`26100.1742`)** par captures d'écran pures, `SendInput` natif et `SafetyBroker` (**zéro injection DOM/CDP**, upstream `MiG-NJU/MiniSkydive` @ `ff8065f`) :
+
+<p align="center">
+  <img src="./docs/assets/readme/en/benchmark.svg" width="100%" alt="Benchmark Dive Makeup v0.9.3 Skydive-Arena sur Windows 11 Core 5" />
+</p>
+
+| Exécution / Référence | Canal &amp; mode | Moyenne Core 5 | vs `20.0` | Taux KV-Cache |
+| :--- | :--- | :---: | :---: | :---: |
+| **`GLM-5.4`** (`Sys12`) | OpenCode Go · `prefix_cache` (`64f`) | **`443.0`** | **`22.15×`** | `53.7%` |
+| **`DeepSeek-V4.1-Flash` R2** (`Sys12`) | OpenCode Go · `prefix_cache` (`64f`) | **`416.6`** | **`20.83×`** | `61.1%` |
+| **`MiniMax-M4`** (`Sys12`) | OpenCode Go · `prefix_cache` (`64f`) | **`319.2`** | **`15.96×`** | **`67.8%`** |
+| `Baseline CUA` *(Paper Core 5)* | Référence multimodale `arXiv:2612.35593` | `618.8` | — | — |
+| `v0.9.3 Baseline initiale` | `deepseek-flash` · `single_turn + off` | `20.0` | `1.00×` | — |
+
+<sub>En vision discrète (`0.1–0.5 Hz`), Dive Makeup dépasse sur Core 5 les CUA temps réel `Open-Skydive` (`292.0`) et `Freefall` (`335.2`). Tableau complet, captures et reproduction `dive-eval` : **[`docs/SKYDIVE_ARENA_BENCHMARK.md`](./docs/SKYDIVE_ARENA_BENCHMARK.md)**.</sub>
+
+---
+
 ## Fonctionnement
 
 <p align="center">
@@ -189,7 +209,7 @@ go build -o bin/ ./cmd/...
 <details>
 <summary><strong>Documents d'architecture (ADR) et conformité</strong></summary>
 
-- [Système de design (`v0.9.0`)](docs/DESIGN.md) · [Changelog](CHANGELOG.md) · [Feuille de route](docs/ROADMAP.md) · [QA &amp; E2E](qa/README.md)
+- [Benchmark Skydive-Arena](docs/SKYDIVE_ARENA_BENCHMARK.md) · [Système de design (`v0.9.0`)](docs/DESIGN.md) · [Changelog](CHANGELOG.md) · [Feuille de route](docs/ROADMAP.md) · [QA &amp; E2E](qa/README.md)
 - [ADR-0001](docs/adr/0001-architecture-baseline.md) · [ADR-0002](docs/adr/0002-m1-readonly-boundaries.md) · [ADR-0003](docs/adr/0003-m15-controlled-execution.md) · [ADR-0004](docs/adr/0004-unified-launcher-roleui-ipc.md) · [ADR-0005](docs/adr/0005-m15-optional-accessibility-boundaries.md) · [ADR-0006](docs/adr/0006-cli-subscription-bridge-trust-boundary.md)
 - [Clean-Room](docs/CLEANROOM.md) · [Confidentialité](https://dive.makeup/fr/privacy) · [Apache-2.0](LICENSE)
 

@@ -134,6 +134,26 @@
 
 ---
 
+## `Skydive-Arena` 実機ブラックボックスベンチマーク
+
+隔離された実機 **Windows 11 LTSC 2024（`26100.1742`）** デスクトップ上で、純粋なスクリーンショット・ネイティブ `SendInput`・`SafetyBroker` 経由のみで計測（**DOM/CDP 注入ゼロ**、上流 `MiG-NJU/MiniSkydive` @ `ff8065f`）：
+
+<p align="center">
+  <img src="./docs/assets/readme/en/benchmark.svg" width="100%" alt="Dive Makeup v0.9.3 Skydive-Arena Windows 11 Core 5 ベンチマーク" />
+</p>
+
+| 実行 / 参照ベースライン | チャネル・モード | Core 5 平均 | `20.0` 比 | KV-Cache ヒット率 |
+| :--- | :--- | :---: | :---: | :---: |
+| **`GLM-5.4`**（`Sys12`） | OpenCode Go · `prefix_cache`（`64枚`） | **`443.0`** | **`22.15×`** | `53.7%` |
+| **`DeepSeek-V4.1-Flash` R2**（`Sys12`） | OpenCode Go · `prefix_cache`（`64枚`） | **`416.6`** | **`20.83×`** | `61.1%` |
+| **`MiniMax-M4`**（`Sys12`） | OpenCode Go · `prefix_cache`（`64枚`） | **`319.2`** | **`15.96×`** | **`67.8%`** |
+| `Baseline CUA`（*論文 Core 5 参照*） | `arXiv:2612.35593` マルチモーダル | `618.8` | — | — |
+| `v0.9.3 初期ベースライン` | `deepseek-flash` · `single_turn + off` | `20.0` | `1.00×` | — |
+
+<sub>単一ストリーム離散視覚（`0.1–0.5 Hz`）ながら Core 5 で論文参照の `Open-Skydive`（`292.0`）および `Freefall`（`335.2`）を上回りました。詳細スコア・スクリーンショット・再現手順：**[`docs/SKYDIVE_ARENA_BENCHMARK.md`](./docs/SKYDIVE_ARENA_BENCHMARK.md)**。</sub>
+
+---
+
 ## 仕組み
 
 <p align="center">
@@ -189,7 +209,7 @@ go build -o bin/ ./cmd/...
 <details>
 <summary><strong>設計ドキュメント（ADR）とコンプライアンス</strong></summary>
 
-- [デザイン仕様（`v0.9.0`）](docs/DESIGN.md) · [変更履歴](CHANGELOG.md) · [ロードマップ](docs/ROADMAP.md) · [QA &amp; E2E](qa/README.md)
+- [Skydive-Arena ベンチマーク](docs/SKYDIVE_ARENA_BENCHMARK.md) · [デザイン仕様（`v0.9.0`）](docs/DESIGN.md) · [変更履歴](CHANGELOG.md) · [ロードマップ](docs/ROADMAP.md) · [QA &amp; E2E](qa/README.md)
 - [ADR-0001](docs/adr/0001-architecture-baseline.md) · [ADR-0002](docs/adr/0002-m1-readonly-boundaries.md) · [ADR-0003](docs/adr/0003-m15-controlled-execution.md) · [ADR-0004](docs/adr/0004-unified-launcher-roleui-ipc.md) · [ADR-0005](docs/adr/0005-m15-optional-accessibility-boundaries.md) · [ADR-0006](docs/adr/0006-cli-subscription-bridge-trust-boundary.md)
 - [クリーンルーム声明](docs/CLEANROOM.md) · [プライバシーポリシー](https://dive.makeup/ja/privacy) · [Apache-2.0](LICENSE)
 

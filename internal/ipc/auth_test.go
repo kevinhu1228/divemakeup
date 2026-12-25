@@ -603,6 +603,59 @@ func TestSamePeerPathFileIdentityFallback(t *testing.T) {
 	}
 }
 
+func TestAuthenticatorApprovalPointerEdgeRoleDenyMatrix(t *testing.T) {
+	auth := NewAuthenticator(30 * time.Second)
+	now := time.Now().UTC()
+
+	cases := []struct {
+		id      string
+		role    domain.PrincipalRole
+		allowed bool
+	}{
+		{id: "app-pe", role: domain.RoleApproval, allowed: true},
+		{id: "ui-pe", role: domain.RoleUI, allowed: false},
+		{id: "rt-pe", role: domain.RoleRuntime, allowed: false},
+		{id: "mcp-pe", role: domain.RoleMCP, allowed: false},
+		{id: "sup-pe", role: domain.RoleSupervisor, allowed: false},
+		{id: "lnch-pe", role: domain.RoleLauncher, allowed: false},
+	}
+
+	payload := []byte(`{"challenge_id":"c1","epoch":1,"pressed":true}`)
+	for i, tc := range cases {
+		peer := PeerIdentity{BinaryPath: "/bin/" + tc.id, PID: 7000 + i}
+		secret, err := auth.RegisterPrincipal(tc.id, tc.role, peer)
+		if err != nil {
+			t.Fatalf("register %s (%s): %v", tc.id, tc.role, err)
+		}
+		env, err := Sign(tc.id, secret, MsgApprovalPointerEdge, payload, now)
+		if err != nil {
+			t.Fatalf("sign %s: %v", tc.id, err)
+		}
+		vp, err := auth.VerifyWithPeer(env, peer)
+		if tc.allowed {
+			if err != nil || vp.Role != domain.RoleApproval {
+				t.Fatalf("expected RoleApproval allowed for MsgApprovalPointerEdge, got vp=%+v err=%v", vp, err)
+			}
+		} else {
+			if !errors.Is(err, ErrForbiddenRole) {
+				t.Fatalf("role %s MUST be denied MsgApprovalPointerEdge with ErrForbiddenRole, got %v", tc.role, err)
+			}
+			auth.mu.Lock()
+			nonces := len(auth.principals[tc.id].nonces)
+			auth.mu.Unlock()
+			if nonces != 0 {
+				t.Fatalf("role %s denial polluted replay cache with %d nonces", tc.role, nonces)
+			}
+		}
+	}
+
+	for _, unknown := range []domain.PrincipalRole{"", "broker", "admin", "unknown"} {
+		if roleAllowsMessage(unknown, MsgApprovalPointerEdge) {
+			t.Fatalf("unknown role %q MUST NOT be allowed MsgApprovalPointerEdge", unknown)
+		}
+	}
+}
+
 func TestRoleLauncherTaskListLeastPrivilege(t *testing.T) {
 	if !roleAllowsMessage(domain.RoleLauncher, MsgTaskList) {
 		t.Fatal("RoleLauncher must be allowed MsgTaskList to protect durable unfinished checkpoints during pruning")

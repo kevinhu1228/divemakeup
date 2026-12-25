@@ -32,6 +32,7 @@ type EngineMetrics struct {
 	ConversationMode        string `json:"conversation_mode,omitempty"`
 	ReflectMode             string `json:"reflect_mode,omitempty"`
 	PromptTokens            int64  `json:"prompt_tokens,omitempty"`
+	CacheKnownPromptTokens  int64  `json:"cache_known_prompt_tokens,omitempty"`
 	CachedReadTokens        int64  `json:"cached_read_tokens,omitempty"`
 	CacheCreationTokens     int64  `json:"cache_creation_tokens,omitempty"`
 	OutputTokens            int64  `json:"output_tokens,omitempty"`
@@ -316,6 +317,11 @@ func recordPrefixCallMeta(m *EngineMetrics, meta PrefixCallMeta) {
 	if meta.CacheUsageKnown {
 		m.CacheUsageKnown = true
 		m.CacheCallsKnown++
+		if meta.CacheKnownPromptTokens > 0 {
+			m.CacheKnownPromptTokens += meta.CacheKnownPromptTokens
+		} else {
+			m.CacheKnownPromptTokens += max(meta.PromptTokens, 0)
+		}
 	}
 	m.TotalImageBytesSent += max(meta.WireImageBytes, 0)
 }

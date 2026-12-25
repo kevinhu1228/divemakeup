@@ -989,10 +989,10 @@ func RenderQuickInput(state *QuickInputState) {
 		return out
 	}
 
-	// Register window-wide Escape and prompt-mode Enter handling so two-stage Esc and Return submission
-	// work reliably on non-activating Panel windows even after clicking icons or reopening the sheet.
+	// Register window-wide Escape and prompt/reply-mode Enter handling so two-stage Esc and Return submission
+	// work reliably on non-activating Panel windows even after clicking icons, entering reply mode, or reopening the sheet.
 	promptEnterSubmit := func() {
-		if state.Mode == nil || state.Mode.Peek() == IslandModePrompt {
+		if state.Mode == nil || state.Mode.Peek() != IslandModeSettings {
 			submit()
 		}
 	}
@@ -1036,7 +1036,7 @@ func RenderQuickInput(state *QuickInputState) {
 					nil,
 				)
 			})
-			promptIn := ui.TextInput(state.Draft).Placeholder(placeholderFn).OnSubmit(submit).Style(quickInputFieldStyle).AutoFocus()
+			promptIn := ui.TextInput(state.Draft).Placeholder(placeholderFn).OnSubmit(promptEnterSubmit).Style(quickInputFieldStyle).AutoFocus()
 			state.focusInputFn = func() {
 				promptIn.Focus()
 			}

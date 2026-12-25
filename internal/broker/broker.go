@@ -2094,16 +2094,37 @@ func (b *SafetyBroker) SubmitApproval(ctx context.Context, approver ipc.Verified
 	if b.draining.Load() {
 		return domain.ActionResult{Outcome: domain.OutcomeRejected, Reason: ErrBrokerDraining.Error()}, ErrBrokerDraining
 	}
-	if b.stopping.Load() || !b.monitorHealthy.Load() {
-		return domain.ActionResult{Outcome: domain.OutcomeRejected, Reason: ErrMonitorUnhealthy.Error()}, ErrMonitorUnhealthy
-	}
+
+	reqMode := strings.ToLower(strings.TrimSpace(sub.SetSafetyMode))
+	isRejectOnly := !sub.Approved && reqMode == ""
+	isReadOnly := reqMode == "read_only"
 
 	b.mu.Lock()
+	now := b.nowFn()
 	ch, ok := b.challenges[sub.ChallengeID]
 	if !ok || ch.consumed || len(sub.ChallengeNonce) != len(ch.challengeNonce) ||
 		subtle.ConstantTimeCompare([]byte(sub.ChallengeNonce), []byte(ch.challengeNonce)) != 1 {
 		b.mu.Unlock()
 		return domain.ActionResult{Outcome: domain.OutcomeRejected, Reason: ErrInvalidApproval.Error()}, ErrInvalidApproval
+	}
+	if !isRejectOnly && !isReadOnly && (b.stopping.Load() || !b.monitorHealthy.Load()) {
+		if now.After(ch.expiresAt) || !b.epochs.IsValid(ch.epoch) {
+			ch.consumed = true
+			delete(b.challenges, sub.ChallengeID)
+			emptyNow := len(b.challenges) == 0
+			rec, hasRec := b.actions[ch.actionID]
+			if hasRec && rec.state == actionPending && rec.challengeID == ch.challengeID {
+				b.finishPendingActionWithReasonLocked(ch.actionID, domain.OutcomeRejected, ErrInvalidApproval.Error())
+				b.recordActionVisualDeniedLocked(ch.epoch, ch.proposal, &ch.target.Window, ch.target.Layout)
+			}
+			b.mu.Unlock()
+			if emptyNow && b.onChallengesEmpty != nil {
+				b.onChallengesEmpty()
+			}
+			return b.rejected(ch.proposal, ErrInvalidApproval.Error()), ErrInvalidApproval
+		}
+		b.mu.Unlock()
+		return domain.ActionResult{Outcome: domain.OutcomeRejected, Reason: ErrMonitorUnhealthy.Error()}, ErrMonitorUnhealthy
 	}
 	// Consume single-use challenge immediately regardless of outcome to prevent replay.
 	ch.consumed = true
@@ -2137,15 +2158,19 @@ func (b *SafetyBroker) SubmitApproval(ctx context.Context, approver ipc.Verified
 		return failApproved("approval digest mismatch", ErrInvalidApproval)
 	}
 
-	now := b.nowFn()
-	if now.After(ch.expiresAt) || !b.epochs.IsValid(ch.epoch) || sub.Epoch != ch.epoch {
+	if sub.Epoch != ch.epoch {
 		return failApproved(ErrInvalidApproval.Error(), ErrInvalidApproval)
 	}
-	if ch.policyRevision != b.policyRevision.Load() {
-		return failApproved("policy revision changed during approval", ErrInvalidApproval)
+	now = b.nowFn()
+	if !isRejectOnly {
+		if now.After(ch.expiresAt) || !b.epochs.IsValid(ch.epoch) {
+			return failApproved(ErrInvalidApproval.Error(), ErrInvalidApproval)
+		}
+		if ch.policyRevision != b.policyRevision.Load() {
+			return failApproved("policy revision changed during approval", ErrInvalidApproval)
+		}
 	}
 
-	reqMode := strings.ToLower(strings.TrimSpace(sub.SetSafetyMode))
 	activePolicyRev := ch.policyRevision
 	origin := sub.Origin
 	if origin == "" {
@@ -2630,6 +2655,9 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 		b.finishPendingActionWithReasonLocked(proposal.ActionID, domain.OutcomeRejected, reason)
 		denyVisualIfPendingLocked()
 		b.mu.Unlock()
+		b.telemetry.Log(telemetry.TraceContext{SessionID: b.sessionID, Epoch: b.epochs.Current(), ActionID: proposal.ActionID}, "action_dispatch_rejected", map[string]string{
+			"note": sanitizeActionReason(reason),
+		})
 		return b.rejected(proposal, reason), retErr
 	}
 
@@ -2730,7 +2758,7 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 			} else {
 				targetPt = image.Pt(int(math.Round(proposal.Action.TargetPoint.X)), int(math.Round(proposal.Action.TargetPoint.Y)))
 			}
-			matched, _, changedRatio, mismatchDetail, pErr := verifyTargetPatchStableWithReason(
+			matched, _, changedRatio, mismatchDetail, pErr := verifyTargetPatchStableWithOpts(
 				verifyCtx,
 				expected.BeforeFrame,
 				func(sctx context.Context) (*image.RGBA, bool) {
@@ -2757,6 +2785,7 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 				targetPt,
 				DefaultPatchChannelDelta,
 				settleDelay,
+				b.waylandDesktopPseudoAllowed(),
 			)
 
 			var esc *repeatClickEscalationError
@@ -3152,7 +3181,9 @@ func effectiveHoldMouseButton(act domain.Action) string {
 	switch act.Kind {
 	case domain.ActionRightClick:
 		return "right"
-	case domain.ActionClick, domain.ActionDoubleClick, domain.ActionDrag:
+	case domain.ActionDrag:
+		return "left"
+	case domain.ActionClick, domain.ActionDoubleClick:
 		if btn == "" {
 			return "left"
 		}
@@ -4258,6 +4289,9 @@ func validateActionSyntax(a domain.Action) error {
 	}
 	if a.MouseButton != "" && !ValidMouseButton(a.MouseButton) {
 		return fmt.Errorf("%w: invalid mouse button %q", ErrUnsupportedAction, a.MouseButton)
+	}
+	if a.Kind == domain.ActionDrag && a.MouseButton != "" && a.MouseButton != "left" {
+		return fmt.Errorf("%w: drag only supports left mouse button (got %q)", ErrUnsupportedAction, a.MouseButton)
 	}
 	if len(a.Text) > maxActionTextBytes || !utf8.ValidString(a.Text) {
 		return fmt.Errorf("%w: invalid text payload", ErrUnsupportedAction)

@@ -134,6 +134,26 @@
 
 ---
 
+## `Skydive-Arena` 實機黑盒評測
+
+於真實隔離的 **Windows 11 LTSC 2024（`26100.1742`）** 桌面環境，以純截圖 + 原生 `SendInput` + `SafetyBroker` 全黑盒實測（**零 DOM/CDP 注入**，上游鎖定 `MiG-NJU/MiniSkydive` @ `ff8065f`）：
+
+<p align="center">
+  <img src="./docs/assets/readme/zh/benchmark.svg" width="100%" alt="Dive Makeup v0.9.3 Skydive-Arena Windows 11 Core 5 實機黑盒評測" />
+</p>
+
+| 輪次／參考基線 | 通道與模式 | Core 5 均分 | 較 `20.0` | KV-Cache 命中 |
+| :--- | :--- | :---: | :---: | :---: |
+| **`GLM-5.4`**（`Sys12`） | OpenCode Go · `prefix_cache`（`64幀`） | **`443.0`** | **`22.15×`** | `53.7%` |
+| **`DeepSeek-V4.1-Flash` R2**（`Sys12`） | OpenCode Go · `prefix_cache`（`64幀`） | **`416.6`** | **`20.83×`** | `61.1%` |
+| **`MiniMax-M4`**（`Sys12`） | OpenCode Go · `prefix_cache`（`64幀`） | **`319.2`** | **`15.96×`** | **`67.8%`** |
+| `Baseline CUA`（*論文 Core 5 參考*） | `arXiv:2612.35593` 多模態基線 | `618.8` | — | — |
+| `v0.9.3 早期基線` | `deepseek-flash` · `single_turn + off` | `20.0` | `1.00×` | — |
+
+<sub>單路視覺離散截圖（`0.1–0.5 Hz`）於 Core 5 子集超越論文即時對照 `Open-Skydive`（`292.0`）與 `Freefall`（`335.2`）。完整榜單、工程機制、截圖與復現命令詳見 **[`docs/SKYDIVE_ARENA_BENCHMARK.zh-CN.md`](./docs/SKYDIVE_ARENA_BENCHMARK.zh-CN.md)**。</sub>
+
+---
+
 ## 工作原理
 
 <p align="center">
@@ -190,7 +210,7 @@ go build -o bin/ ./cmd/...
 <details>
 <summary><strong>架構設計文件（ADR）與合規說明</strong></summary>
 
-- [設計規範（`v0.9.0`）](docs/DESIGN.md) · [更新日誌](CHANGELOG.md) · [路線圖](docs/ROADMAP.md) · [QA 與實機驗證](qa/README.md)
+- [Skydive-Arena 實機評測](docs/SKYDIVE_ARENA_BENCHMARK.zh-CN.md) · [設計規範（`v0.9.0`）](docs/DESIGN.md) · [更新日誌](CHANGELOG.md) · [路線圖](docs/ROADMAP.md) · [QA 與實機驗證](qa/README.md)
 - [ADR-0001](docs/adr/0001-architecture-baseline.md) · [ADR-0002](docs/adr/0002-m1-readonly-boundaries.md) · [ADR-0003](docs/adr/0003-m15-controlled-execution.md) · [ADR-0004](docs/adr/0004-unified-launcher-roleui-ipc.md) · [ADR-0005](docs/adr/0005-m15-optional-accessibility-boundaries.md) · [ADR-0006](docs/adr/0006-cli-subscription-bridge-trust-boundary.md)
 - [淨室聲明](docs/CLEANROOM.md) · [簽章政策](docs/CODE_SIGNING_POLICY.md) · [隱私政策](https://dive.makeup/zh-tw/privacy) · [Apache-2.0](LICENSE)
 

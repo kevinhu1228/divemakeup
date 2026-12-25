@@ -403,6 +403,13 @@ func (a ActionWire) toDomainAction() (domain.Action, error) {
 			return domain.Action{}, &SchemaValidationError{Reason: fmt.Sprintf("hold=true is only allowed for click, drag, press, or hotkey (got %q)", act.Kind)}
 		}
 	}
+	if act.Kind == domain.ActionDrag && act.MouseButton != "" {
+		normBtn := strings.ToLower(strings.TrimSpace(act.MouseButton))
+		if normBtn != "left" {
+			return domain.Action{}, &SchemaValidationError{Reason: fmt.Sprintf(`drag action only supports mouse_button "left" (got %q)`, act.MouseButton)}
+		}
+		act.MouseButton = normBtn
+	}
 	if len(act.Waypoints) > 0 {
 		if act.Kind != domain.ActionDrag {
 			return domain.Action{}, &SchemaValidationError{Reason: "waypoints are only allowed for kind=\"drag\""}

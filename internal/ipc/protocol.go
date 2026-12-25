@@ -145,6 +145,15 @@ type ApprovalWindowBoundsPayload struct {
 	Bounds      domain.Rect `json:"bounds"` // outer window bounds in screen DIPs
 }
 
+// ApprovalPointerEdgePayload is signed ONLY by RoleApproval to report a primary pointer
+// press or release edge inside the approval dialog so broker takeover watchers without
+// absolute click coordinates (e.g. Linux evdev) can pair and exempt the approval click.
+type ApprovalPointerEdgePayload struct {
+	ChallengeID string `json:"challenge_id"`
+	Epoch       uint64 `json:"epoch"`
+	Pressed     bool   `json:"pressed"`
+}
+
 // CancelActionRequest requests principal-bound cancellation of the caller's in-flight action (Codex P0-3).
 type CancelActionRequest struct {
 	ActionID string `json:"action_id"`

@@ -1521,8 +1521,10 @@ func (p *OpenAICompatPlanner) execChat(ctx context.Context, req PlanRequest, sys
 	if err != nil {
 		return PlanDecision{}, meta, fmt.Errorf("classic openai: %w", err)
 	}
-	if activeSentImg && isNormalized1000PlannerModel(p.endpoint, p.model) {
-		rescaleNormalized1000Decision(&dec, req, imgBytes)
+	if activeSentImg && meta.ImagesInWire > 0 && isNormalized1000PlannerModel(p.endpoint, p.model) {
+		if err := rescaleNormalized1000Decision(&dec, req, imgBytes); err != nil {
+			return PlanDecision{}, meta, fmt.Errorf("classic openai: %w", err)
+		}
 	}
 	if len(extraContent) > 0 {
 		dec.ExtraContent = append(json.RawMessage(nil), extraContent...)
@@ -1620,11 +1622,102 @@ func rescaleNormalized1000Action(act *domain.Action, elemID int, ox, oy, w, h fl
 	}
 }
 
-func rescaleNormalized1000Decision(dec *PlanDecision, req PlanRequest, activeImg []byte) {
+func rescaleNormalized1000Decision(dec *PlanDecision, req PlanRequest, activeImg []byte) error {
 	if dec == nil {
-		return
+		return nil
 	}
-	if ox, oy, w, h, ok := resolveDesktopCoordinateBounds(req, activeImg); ok && (w != 1000 || h != 1000 || ox != 0 || oy != 0) {
+	tiles := req.Observation.Layout.Tiles
+	if req.InspectTransform == nil && len(tiles) > 0 && (len(tiles) > 1 || tiles[0].RotationDegrees != 0) {
+		var fw, fh float64
+		if req.Observation.Layout.EncodedSize.Valid() {
+			fw = req.Observation.Layout.EncodedSize.Width
+			fh = req.Observation.Layout.EncodedSize.Height
+		} else if len(activeImg) > 0 {
+			if cfg, err := jpeg.DecodeConfig(bytes.NewReader(activeImg)); err == nil && cfg.Width > 0 && cfg.Height > 0 {
+				fw, fh = float64(cfg.Width), float64(cfg.Height)
+			}
+		}
+		if fw <= 0 || fh <= 0 {
+			return errors.New("multi-display layout frame size unavailable for normalized coordinate mapping")
+		}
+		usePhys := domain.DesktopUsesPhysicalCoords(runtime.GOOS)
+		mapViaLayout := func(pt domain.Point) (domain.Point, string, error) {
+			if !pt.Valid() || pt.X < 0 || pt.Y < 0 || pt.X > 1000 || pt.Y > 1000 {
+				return domain.Point{}, "", fmt.Errorf("normalized point (%.1f,%.1f) out of [0..1000] bounds", pt.X, pt.Y)
+			}
+			px := min(max(math.Round((pt.X/1000.0)*fw), 0), fw-1)
+			py := min(max(math.Round((pt.Y/1000.0)*fh), 0), fh-1)
+			mapped, err := req.Observation.Layout.MapModelPoint(domain.Point{X: px, Y: py})
+			if err != nil {
+				return domain.Point{}, "", fmt.Errorf("normalized point (%.1f,%.1f) -> composite (%.0f,%.0f) outside layout tiles: %w", pt.X, pt.Y, px, py, err)
+			}
+			if usePhys {
+				return mapped.DesktopPhysical, mapped.DisplayID, nil
+			}
+			return mapped.DesktopLogical, mapped.DisplayID, nil
+		}
+		rescaleActionViaLayout := func(act *domain.Action, elemID int) error {
+			if act == nil || elemID != 0 || act.CoordinateLess {
+				return nil
+			}
+			hasPoint := act.Kind == domain.ActionClick || act.Kind == domain.ActionDoubleClick ||
+				act.Kind == domain.ActionRightClick || act.Kind == domain.ActionMove ||
+				act.Kind == domain.ActionDrag || act.Kind == domain.ActionScroll
+			if !hasPoint {
+				return nil
+			}
+			mappedPt, dispID, err := mapViaLayout(act.TargetPoint)
+			if err != nil {
+				return err
+			}
+			var mappedEnd domain.Point
+			var mappedWPs []domain.Point
+			if act.Kind == domain.ActionDrag {
+				mappedEnd, _, err = mapViaLayout(act.EndPoint)
+				if err != nil {
+					return fmt.Errorf("drag end_point: %w", err)
+				}
+				if len(act.Waypoints) > 0 {
+					mappedWPs = make([]domain.Point, len(act.Waypoints))
+					for i, wp := range act.Waypoints {
+						mwp, _, wpErr := mapViaLayout(wp)
+						if wpErr != nil {
+							return fmt.Errorf("drag waypoint[%d]: %w", i, wpErr)
+						}
+						mappedWPs[i] = mwp
+					}
+				}
+			}
+			act.TargetPoint = mappedPt
+			if act.DisplayID == "" && dispID != "" {
+				act.DisplayID = dispID
+			}
+			if act.Kind == domain.ActionDrag {
+				act.EndPoint = mappedEnd
+				if len(mappedWPs) > 0 {
+					act.Waypoints = mappedWPs
+				}
+			}
+			return nil
+		}
+		if len(dec.Actions) > 0 {
+			for i := range dec.Actions {
+				eid := 0
+				if i < len(dec.ActionElementIDs) {
+					eid = dec.ActionElementIDs[i]
+				}
+				if err := rescaleActionViaLayout(&dec.Actions[i], eid); err != nil {
+					return err
+				}
+			}
+			firstCopy := dec.Actions[0]
+			dec.Action = &firstCopy
+		} else if dec.Action != nil {
+			if err := rescaleActionViaLayout(dec.Action, dec.TargetElementID); err != nil {
+				return err
+			}
+		}
+	} else if ox, oy, w, h, ok := resolveDesktopCoordinateBounds(req, activeImg); ok && (w != 1000 || h != 1000 || ox != 0 || oy != 0) {
 		if len(dec.Actions) > 0 {
 			for i := range dec.Actions {
 				eid := 0
@@ -1660,6 +1753,7 @@ func rescaleNormalized1000Decision(dec *PlanDecision, req PlanRequest, activeImg
 			}
 		}
 	}
+	return nil
 }
 
 func (p *OpenAICompatPlanner) sendChatPayload(ctx context.Context, taskID string, msgs []map[string]any, activeImg []byte, activeSentImg, omitImages, isMultiTurn, isReflect bool, wireImages int, wireImgBytes int64, keyCopy []byte) (string, json.RawMessage, PrefixCallMeta, error) {

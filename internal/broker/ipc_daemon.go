@@ -36,20 +36,21 @@ const (
 
 // DaemonConfig binds a SafetyBroker to an authenticated local AF_UNIX IPC server.
 type DaemonConfig struct {
-	SocketPath           string
-	BrokerConfig         Config
-	Store                *store.Store // Optional authoritative single-writer SQLite WAL store owned by broker.
-	AllowedBinDir        string       // Canonical directory of trusted Dive Makeup sibling binaries for MsgProvisionPeer (Codex P0-2).
-	TicketDir            string       // Broker-owned 0700 directory for exclusive one-shot peer tickets.
-	MaxSkew              time.Duration
-	PeerInspector        func(conn net.Conn) (ipc.PeerIdentity, error)
-	OnApprovalStart      func(ttl time.Duration)
-	OnApprovalBounds     func(logicalBounds domain.Rect)
-	OnApprovalEnd        func()
-	OnApprovalConnected  func(pid int)
-	OnApprovalDisconnect func(pid int)
-	OnUIPIDUpdated       func(pid int)
-	OnShutdown           func() // Invoked strictly AFTER MsgBrokerShutdown response writes or on RoleLauncher disconnect.
+	SocketPath            string
+	BrokerConfig          Config
+	Store                 *store.Store // Optional authoritative single-writer SQLite WAL store owned by broker.
+	AllowedBinDir         string       // Canonical directory of trusted Dive Makeup sibling binaries for MsgProvisionPeer (Codex P0-2).
+	TicketDir             string       // Broker-owned 0700 directory for exclusive one-shot peer tickets.
+	MaxSkew               time.Duration
+	PeerInspector         func(conn net.Conn) (ipc.PeerIdentity, error)
+	OnApprovalStart       func(ttl time.Duration)
+	OnApprovalBounds      func(logicalBounds domain.Rect)
+	OnApprovalPointerEdge func(pressed bool)
+	OnApprovalEnd         func()
+	OnApprovalConnected   func(pid int)
+	OnApprovalDisconnect  func(pid int)
+	OnUIPIDUpdated        func(pid int)
+	OnShutdown            func() // Invoked strictly AFTER MsgBrokerShutdown response writes or on RoleLauncher disconnect.
 }
 
 // Daemon hosts the sole trusted SafetyBroker alongside its authenticated local IPC server.
@@ -61,19 +62,20 @@ type Daemon struct {
 	allowedBinDir string
 	ticketDir     string
 
-	mu                   sync.Mutex
-	launcherRegistered   bool
-	launcherPrincipalID  string
-	approvalPrincipalID  string
-	supervisorConnected  atomic.Bool
-	launcherConnected    atomic.Bool
-	onApprovalStart      func(time.Duration)
-	onApprovalBounds     func(domain.Rect)
-	onApprovalEnd        func()
-	onApprovalConnected  func(int)
-	onApprovalDisconnect func(int)
-	onUIPIDUpdated       func(int)
-	onShutdown           func()
+	mu                    sync.Mutex
+	launcherRegistered    bool
+	launcherPrincipalID   string
+	approvalPrincipalID   string
+	supervisorConnected   atomic.Bool
+	launcherConnected     atomic.Bool
+	onApprovalStart       func(time.Duration)
+	onApprovalBounds      func(domain.Rect)
+	onApprovalPointerEdge func(bool)
+	onApprovalEnd         func()
+	onApprovalConnected   func(int)
+	onApprovalDisconnect  func(int)
+	onUIPIDUpdated        func(int)
+	onShutdown            func()
 }
 
 // NewDaemon initializes SafetyBroker + ipc.Authenticator + ipc.Server with strict role enforcement,
@@ -97,17 +99,18 @@ func NewDaemon(cfg DaemonConfig) (*Daemon, error) {
 	}
 
 	d := &Daemon{
-		auth:                 auth,
-		store:                cfg.Store,
-		allowedBinDir:        allowedDir,
-		ticketDir:            ticketDir,
-		onApprovalStart:      cfg.OnApprovalStart,
-		onApprovalBounds:     cfg.OnApprovalBounds,
-		onApprovalEnd:        cfg.OnApprovalEnd,
-		onApprovalConnected:  cfg.OnApprovalConnected,
-		onApprovalDisconnect: cfg.OnApprovalDisconnect,
-		onUIPIDUpdated:       cfg.OnUIPIDUpdated,
-		onShutdown:           cfg.OnShutdown,
+		auth:                  auth,
+		store:                 cfg.Store,
+		allowedBinDir:         allowedDir,
+		ticketDir:             ticketDir,
+		onApprovalStart:       cfg.OnApprovalStart,
+		onApprovalBounds:      cfg.OnApprovalBounds,
+		onApprovalPointerEdge: cfg.OnApprovalPointerEdge,
+		onApprovalEnd:         cfg.OnApprovalEnd,
+		onApprovalConnected:   cfg.OnApprovalConnected,
+		onApprovalDisconnect:  cfg.OnApprovalDisconnect,
+		onUIPIDUpdated:        cfg.OnUIPIDUpdated,
+		onShutdown:            cfg.OnShutdown,
 	}
 
 	bcfg := cfg.BrokerConfig
@@ -838,6 +841,25 @@ func (d *Daemon) handleIPC(ctx context.Context, vp ipc.VerifiedPrincipal, msgTyp
 		}
 		if d.onApprovalBounds != nil {
 			d.onApprovalBounds(req.Bounds)
+		}
+		return nil, nil
+
+	case ipc.MsgApprovalPointerEdge:
+		if vp.Role != domain.RoleApproval {
+			return nil, ipc.ErrForbiddenRole
+		}
+		var req ipc.ApprovalPointerEdgePayload
+		if err := decodeStrictPayload(payload, &req); err != nil {
+			return nil, fmt.Errorf("broker: decode approval pointer edge: %w", err)
+		}
+		if strings.TrimSpace(req.ChallengeID) == "" || req.Epoch == 0 {
+			return nil, errors.New("broker: challenge_id and positive epoch required")
+		}
+		if !d.broker.HasPendingChallenge(req.ChallengeID, req.Epoch) {
+			return nil, ErrInvalidApproval
+		}
+		if d.onApprovalPointerEdge != nil {
+			d.onApprovalPointerEdge(req.Pressed)
 		}
 		return nil, nil
 

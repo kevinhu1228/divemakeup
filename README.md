@@ -136,6 +136,26 @@ Looking for an open-source, cross-platform alternative to proprietary desktop co
 
 ---
 
+## `Skydive-Arena` Real-OS Benchmark
+
+Evaluated end-to-end on a real **Windows 11 LTSC 2024 (`26100.1742`)** desktop via pure screenshots, native `SendInput`, and `SafetyBroker` (**zero DOM/CDP injection**, upstream `MiG-NJU/MiniSkydive` @ `ff8065f`):
+
+<p align="center">
+  <img src="./docs/assets/readme/en/benchmark.svg" width="100%" alt="Dive Makeup v0.9.3 Skydive-Arena Core 5 benchmark progression on Windows 11" />
+</p>
+
+| Run / Reference | Mode / Channel | Core 5 Mean | vs `20.0` | KV-Cache Hit |
+| :--- | :--- | :---: | :---: | :---: |
+| **`GLM-5.4`** (`Sys12`) | OpenCode Go · `prefix_cache` (`64f`) | **`443.0`** | **`22.15×`** | `53.7%` |
+| **`DeepSeek-V4.1-Flash` R2** (`Sys12`) | OpenCode Go · `prefix_cache` (`64f`) | **`416.6`** | **`20.83×`** | `61.1%` |
+| **`MiniMax-M4`** (`Sys12`) | OpenCode Go · `prefix_cache` (`64f`) | **`319.2`** | **`15.96×`** | **`67.8%`** |
+| `Baseline CUA` *(Paper Core 5)* | `arXiv:2612.35593` multi-modal ref. | `618.8` | — | — |
+| `v0.9.3 Early Baseline` | `deepseek-flash` · `single_turn + off` | `20.0` | `1.00×` | — |
+
+<sub>Single-stream visual runs (`0.1–0.5 Hz`) surpass paper real-time CUAs `Open-Skydive` (`292.0`) and `Freefall` (`335.2`) on Core 5. Full scoreboard, methodology, real-OS bug fixes, screenshots &amp; `dive-eval` reproduction: **[`docs/SKYDIVE_ARENA_BENCHMARK.md`](./docs/SKYDIVE_ARENA_BENCHMARK.md)**.</sub>
+
+---
+
 ## How It Works
 
 <p align="center">
@@ -218,7 +238,7 @@ Dive Makeup splits its native GPU UI from a **Zero-MyGo pure-Go core** across 7 
 | `cmd/dive-runtime` | Realtime + Classic dual-engine planner &amp; CLI bridges | Zero-MyGo, zero Broker/Executor/Store |
 | `cmd/dive-mcp` | Official Go MCP 2.0 (`stdio` + loopback HTTP/SSE) | Zero-MyGo, Observe-First guard |
 
-- **Docs &amp; Specs**: [Design System (`v0.9.0`)](docs/DESIGN.md) · [Product Overview](PRODUCT.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md) · [QA &amp; Real-OS E2E](qa/README.md)
+- **Docs &amp; Specs**: [Skydive-Arena Benchmark](docs/SKYDIVE_ARENA_BENCHMARK.md) · [Design System (`v0.9.0`)](docs/DESIGN.md) · [Product Overview](PRODUCT.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md) · [QA &amp; Real-OS E2E](qa/README.md)
 - **ADRs**: [ADR-0001](docs/adr/0001-architecture-baseline.md) · [ADR-0002](docs/adr/0002-m1-readonly-boundaries.md) · [ADR-0003](docs/adr/0003-m15-controlled-execution.md) · [ADR-0004](docs/adr/0004-unified-launcher-roleui-ipc.md) · [ADR-0005](docs/adr/0005-m15-optional-accessibility-boundaries.md) · [ADR-0006](docs/adr/0006-cli-subscription-bridge-trust-boundary.md)
 - **Compliance**: [Clean-Room Provenance](docs/CLEANROOM.md) · [Code Signing Policy](docs/CODE_SIGNING_POLICY.md) · [Privacy Policy](https://dive.makeup/privacy) · [Support](https://dive.makeup/support) · [Apache-2.0 License](LICENSE)
 

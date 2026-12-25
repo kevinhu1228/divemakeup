@@ -1024,11 +1024,12 @@ type ApprovalModel struct {
 	PayloadTruncated bool
 	// ChallengeSeq changes on every LoadPrompt so the content region repaints and records which
 	// challenge its latest laid-out scroll metrics belong to.
-	ChallengeSeq       *ui.Signal[uint64]
-	layoutGen          uint64 // challengeGen whose frame produced the current Scroll metrics
-	viewMounted        bool   // true once RenderApproval has mounted a live ScrollView
-	OnDecision         func(approved bool)
-	OnDecisionWithMode func(approved bool, setSafetyMode string)
+	ChallengeSeq        *ui.Signal[uint64]
+	layoutGen           uint64 // challengeGen whose frame produced the current Scroll metrics
+	viewMounted         bool   // true once RenderApproval has mounted a live ScrollView
+	OnDecision          func(approved bool)
+	OnDecisionWithMode  func(approved bool, setSafetyMode string)
+	OnWindowPointerEdge func(pressed bool)
 
 	initialSafetyMode   string
 	confirmedSafetyMode string
@@ -1061,6 +1062,18 @@ func (m *ApprovalModel) currentLangPeek() string {
 		}
 	}
 	return currentApprovalLang()
+}
+
+func (m *ApprovalModel) notifyWindowPointerEdge(ev ui.PointerEvent) {
+	if m == nil || m.OnWindowPointerEdge == nil || ev.Button != 0 {
+		return
+	}
+	switch ev.Kind {
+	case ui.PointerPress:
+		m.OnWindowPointerEdge(true)
+	case ui.PointerRelease, ui.PointerCancel:
+		m.OnWindowPointerEdge(false)
+	}
 }
 
 func (m *ApprovalModel) emitDecision(approved bool, setSafetyMode string) {
@@ -1933,7 +1946,7 @@ func RenderApproval(m *ApprovalModel) {
 	m.viewMounted = true
 	ctx := ui.Current()
 	ctx.SetTheme(ui.DarkTheme())
-	ui.Column().Style(approvalCard).Children(func() {
+	ui.Column().Style(approvalCard).OnPointer(m.notifyWindowPointerEdge).Children(func() {
 		// Variable-length content scrolls inside a bounded region so the safety switcher and
 		// Reject / Approve row below are always fully visible and clickable, whatever the payload length.
 		ui.ScrollView().TrackScroll(m.Scroll).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
@@ -1988,6 +2001,7 @@ func RenderApproval(m *ApprovalModel) {
 				}, approvalModePillFullAutoActive)).
 				OnKey(blockEnterSpaceKey(m.ResetGesture)).
 				OnKeyUp(blockEnterSpaceKey(m.ResetGesture)).
+				OnPointer(m.notifyWindowPointerEdge).
 				OnClick(func() { m.requestFullAutoConfirmation() })
 			ui.Button(func() string { return approvalCopyFor(m.currentLang()).modeAIAuto }).
 				Style(approvalModePillBase, s.When(func() bool {
@@ -2000,7 +2014,10 @@ func RenderApproval(m *ApprovalModel) {
 						m.clearPointerGestureForTarget(pressTargetModeRelaxedSafe)
 					}
 				}).
-				OnPointer(func(ev ui.PointerEvent) { m.HandleModePointer(safetyModeRelaxedSafe, ev) }).
+				OnPointer(func(ev ui.PointerEvent) {
+					m.notifyWindowPointerEdge(ev)
+					m.HandleModePointer(safetyModeRelaxedSafe, ev)
+				}).
 				OnClick(func() { m.switchToRelaxedSafeFromGesture() })
 			ui.Button(func() string { return approvalCopyFor(m.currentLang()).modeStandard }).
 				Style(approvalModePillBase, s.When(func() bool {
@@ -2008,6 +2025,7 @@ func RenderApproval(m *ApprovalModel) {
 				}, approvalModePillStandardActive)).
 				OnKey(blockEnterSpaceKey(m.ResetGesture)).
 				OnKeyUp(blockEnterSpaceKey(m.ResetGesture)).
+				OnPointer(m.notifyWindowPointerEdge).
 				OnClick(func() { m.selectStandardMode() })
 			ui.Button(func() string { return approvalCopyFor(m.currentLang()).modeReadOnly }).
 				Style(approvalModePillBase, s.When(func() bool {
@@ -2015,6 +2033,7 @@ func RenderApproval(m *ApprovalModel) {
 				}, approvalModePillReadOnlyActive)).
 				OnKey(blockEnterSpaceKey(m.ResetGesture)).
 				OnKeyUp(blockEnterSpaceKey(m.ResetGesture)).
+				OnPointer(m.notifyWindowPointerEdge).
 				OnClick(func() { m.SwitchToReadOnly() })
 		})
 		ui.Show(func() bool { return m.ConfirmingFullAuto != nil && m.ConfirmingFullAuto.Get() }, func() {
@@ -2024,6 +2043,7 @@ func RenderApproval(m *ApprovalModel) {
 					ui.Spacer()
 					ui.Button(func() string { return approvalCopyFor(m.currentLang()).fullAutoCancel }).
 						Style(s.FontSize(11), s.Padding(s.Pad(3, 7))).
+						OnPointer(m.notifyWindowPointerEdge).
 						OnClick(func() { m.cancelFullAutoConfirmation() })
 					ui.Button(func() string { return approvalCopyFor(m.currentLang()).fullAutoConfirm }).
 						Style(approvalFullAutoConfirmBtn).
@@ -2034,7 +2054,10 @@ func RenderApproval(m *ApprovalModel) {
 								m.clearPointerGestureForTarget(pressTargetModeFullAuto)
 							}
 						}).
-						OnPointer(func(ev ui.PointerEvent) { m.HandleModePointer(safetyModeFullAuto, ev) }).
+						OnPointer(func(ev ui.PointerEvent) {
+							m.notifyWindowPointerEdge(ev)
+							m.HandleModePointer(safetyModeFullAuto, ev)
+						}).
 						OnClick(func() { m.confirmFullAutoFromGesture() })
 				})
 			})
@@ -2045,11 +2068,13 @@ func RenderApproval(m *ApprovalModel) {
 			ui.Show(func() bool { return m.showScrollConfirmButton() }, func() {
 				ui.Button(func() string { return approvalCopyFor(m.currentLang()).confirmScroll }).
 					Style(s.FontSize(13), s.Padding(s.Pad(5, 7))).
+					OnPointer(m.notifyWindowPointerEdge).
 					OnClick(func() { m.MarkScrolledToBottom() })
 			})
 			ui.Spacer()
 			ui.Button(func() string { return approvalCopyFor(m.currentLang()).rejectBtn }).
 				Style(s.FontSize(13), s.Padding(s.Pad(5, 8))).
+				OnPointer(m.notifyWindowPointerEdge).
 				OnClick(func() { m.Reject() })
 			ui.PrimaryButton(func() string { return approvalCopyFor(m.currentLang()).approveBtn }).
 				Style(s.FontSize(13), s.Padding(s.Pad(5, 10))).
@@ -2061,6 +2086,7 @@ func RenderApproval(m *ApprovalModel) {
 					}
 				}).
 				OnPointer(func(ev ui.PointerEvent) {
+					m.notifyWindowPointerEdge(ev)
 					m.HandleApprovePointer(ev)
 				}).
 				OnClick(func() {
@@ -2136,10 +2162,11 @@ func main() {
 }
 
 const (
-	decisionCallTimeout = 5 * time.Second
-	decisionRetryDelay  = 150 * time.Millisecond
-	expiryCallTimeout   = 3 * time.Second
-	boundsCallTimeout   = 300 * time.Millisecond
+	decisionCallTimeout    = 5 * time.Second
+	decisionRetryDelay     = 150 * time.Millisecond
+	expiryCallTimeout      = 3 * time.Second
+	boundsCallTimeout      = 300 * time.Millisecond
+	pointerEdgeCallTimeout = 150 * time.Millisecond
 )
 
 type decisionSendFn func(ctx context.Context, payload ipc.ApprovalDecisionPayload) error
@@ -2192,7 +2219,14 @@ func isTerminalApprovalError(err error) bool {
 		strings.Contains(msg, "unknown approval challenge") ||
 		strings.Contains(msg, "challenge expired") ||
 		strings.Contains(msg, "already consumed") ||
-		strings.Contains(msg, "invalid or expired")
+		strings.Contains(msg, "invalid or expired") ||
+		strings.Contains(msg, "target verification failed") ||
+		strings.Contains(msg, "post-approval focus recovery failed") ||
+		strings.Contains(msg, "stale or revoked execution epoch") ||
+		strings.Contains(msg, "no active write lease") ||
+		strings.Contains(msg, "read-only") ||
+		strings.Contains(msg, "quiet period") ||
+		strings.Contains(msg, "window lock")
 }
 
 func sanitizedDecisionErrorTextForLang(approved bool, lang string) string {
@@ -2536,7 +2570,39 @@ func runPersistentApprovalUI(client *ipc.Client, logger *slog.Logger) {
 				}
 			}
 		}
+		type pointerEdgeReport struct {
+			challengeID string
+			epoch       uint64
+			pressed     bool
+		}
+		pointerEdgeCh := make(chan pointerEdgeReport, 8)
 		var coord *persistentApprovalCoordinator
+		enqueuePointerEdge := func(pressed bool) {
+			if coord == nil {
+				return
+			}
+			chID, epoch, ok := coord.activeIdentity()
+			if !ok || strings.TrimSpace(chID) == "" || epoch == 0 {
+				return
+			}
+			rep := pointerEdgeReport{challengeID: chID, epoch: epoch, pressed: pressed}
+			select {
+			case pointerEdgeCh <- rep:
+			default:
+				// Prefer preserving Press edges so unpositioned Linux evdev click pairing succeeds.
+				if pressed {
+					select {
+					case <-pointerEdgeCh:
+					default:
+					}
+					select {
+					case pointerEdgeCh <- rep:
+					default:
+					}
+				}
+			}
+		}
+		model.OnWindowPointerEdge = enqueuePointerEdge
 		coord = &persistentApprovalCoordinator{
 			model:  model,
 			logger: logger,
@@ -2577,6 +2643,28 @@ func runPersistentApprovalUI(client *ipc.Client, logger *slog.Logger) {
 					}
 					if err := reportApprovalWindowBounds(context.Background(), sendBounds, rep.challengeID, rep.epoch, rep.bounds); err != nil && !isTerminalApprovalError(err) {
 						logger.Warn("failed to sync approval window bounds", "challenge_id", rep.challengeID, "epoch", rep.epoch, "err", err)
+					}
+				}
+			}
+		}()
+		go func() {
+			for {
+				select {
+				case <-client.Done():
+					return
+				case rep := <-pointerEdgeCh:
+					if !coord.matches(rep.challengeID, rep.epoch) {
+						continue
+					}
+					callCtx, callCancel := context.WithTimeout(context.Background(), pointerEdgeCallTimeout)
+					err := client.Call(callCtx, ipc.MsgApprovalPointerEdge, ipc.ApprovalPointerEdgePayload{
+						ChallengeID: rep.challengeID,
+						Epoch:       rep.epoch,
+						Pressed:     rep.pressed,
+					}, nil)
+					callCancel()
+					if err != nil && !isTerminalApprovalError(err) {
+						logger.Warn("failed to sync approval pointer edge", "challenge_id", rep.challengeID, "epoch", rep.epoch, "pressed", rep.pressed, "err", err)
 					}
 				}
 			}

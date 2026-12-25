@@ -135,12 +135,13 @@ type PrefixMemoryConfig struct {
 // PrefixPlanRequest carries a read-only prefix snapshot alongside the current active PlanRequest.
 type PrefixPlanRequest struct {
 	PlanRequest
-	SystemPrompt string
-	PrefixTurns  []PrefixTurn
-	TargetKey    PlannerTargetKey
-	PrefixEpoch  uint64
-	GoalVersion  int
-	Mode         string
+	SystemPrompt           string
+	PrefixTurns            []PrefixTurn
+	TargetKey              PlannerTargetKey
+	PrefixEpoch            uint64
+	GoalVersion            int
+	Mode                   string
+	MaxRemainingImageBytes int64 // 0 = unlimited/unset; < 0 = exhausted
 }
 
 // PrefixReflectRequest carries a read-only prefix snapshot for same-prefix read-only reflection.
@@ -171,16 +172,17 @@ type ReflectDecision struct {
 
 // PrefixCallMeta reports exact wire payload and prompt-cache usage metrics for a single call.
 type PrefixCallMeta struct {
-	PromptTokens        int64
-	CachedReadTokens    int64
-	CacheCreationTokens int64
-	OutputTokens        int64
-	CacheUsageKnown     bool
-	WireImageBytes      int64
-	ImagesInWire        int
-	Target              PlannerTargetKey
-	RawAssistantText    string
-	AnthropicBlocksRaw  []json.RawMessage
+	PromptTokens           int64
+	CacheKnownPromptTokens int64
+	CachedReadTokens       int64
+	CacheCreationTokens    int64
+	OutputTokens           int64
+	CacheUsageKnown        bool
+	WireImageBytes         int64
+	ImagesInWire           int
+	Target                 PlannerTargetKey
+	RawAssistantText       string
+	AnthropicBlocksRaw     []json.RawMessage
 }
 
 // PrefixPlanner is an optional extension of Planner supporting append-only shared-prefix
@@ -1053,11 +1055,27 @@ func (m *SharedPrefixMemory) StripHistoricalImages() int {
 // as len(middle) == 0 and degrading to stripping remaining historical images), zeroes evicted
 // references and reallocates a fresh slice for GC, and increments prefixEpoch and compactionEvents.
 func (m *SharedPrefixMemory) CompactIfNeeded(nextImageBytes, nextImageW, nextImageH int, force bool) bool {
+	nextImgCount := 0
+	if nextImageBytes > 0 {
+		nextImgCount = 1
+	}
+	return m.CompactIfNeededWithCount(nextImgCount, nextImageBytes, nextImageW, nextImageH, force)
+}
+
+// CompactIfNeededWithCount behaves like CompactIfNeeded while accounting for multiple upcoming
+// request images (for example, a transient motion strip paired with the primary screenshot).
+func (m *SharedPrefixMemory) CompactIfNeededWithCount(nextImageCount, nextImageBytes, nextImageW, nextImageH int, force bool) bool {
 	if m == nil {
 		return false
 	}
 	if nextImageBytes < 0 {
 		nextImageBytes = 0
+	}
+	if nextImageCount < 0 {
+		nextImageCount = 0
+	}
+	if nextImageBytes == 0 {
+		nextImageCount = 0
 	}
 
 	m.mu.Lock()
@@ -1067,10 +1085,7 @@ func (m *SharedPrefixMemory) CompactIfNeeded(nextImageBytes, nextImageW, nextIma
 	highLimit := int(float64(promptBudget) * m.cfg.HighWatermarkRatio)
 	lowLimit := int(float64(promptBudget) * m.cfg.LowWatermarkRatio)
 	nextImgTokens := EstimateImageTokens(m.cfg.Protocol, nextImageW, nextImageH, nextImageBytes)
-	nextHasImg := 0
-	if nextImageBytes > 0 {
-		nextHasImg = 1
-	}
+	nextHasImg := nextImageCount
 
 	curTokens := m.estimatedPromptTokensLocked()
 	curImgs, curImgBytes := m.imageStatsLocked()

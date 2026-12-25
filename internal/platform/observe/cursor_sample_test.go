@@ -10,7 +10,7 @@ func TestSampleSystemCursorNilAndNonWindows(t *testing.T) {
 	if _, ok := nilObs.SampleSystemCursor(); ok {
 		t.Fatal("nil Observer.SampleSystemCursor must return ok=false")
 	}
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
 		obs := &Observer{}
 		if _, ok := obs.SampleSystemCursor(); ok {
 			t.Fatalf("expected SampleSystemCursor unsupported on %s", runtime.GOOS)

@@ -833,17 +833,25 @@ func TestV093Payload413CompactRetrySteerSkillSensitiveAndBudgetOmit(t *testing.T
 			{EncodedJPEG: sensImg, ActiveWindow: domain.WindowIdentity{WindowID: "w-sens", AppID: "com.pw", Title: "Vault", SensitiveApp: true, Integrity: domain.IntegrityMedium}},
 		}}
 		mp := &mockPrefixPlanner{}
-		mp.onPlan = func(i int, _ PrefixPlanRequest) (PlanDecision, PrefixCallMeta, error) {
-			if i == 0 {
-				return PlanDecision{Action: &domain.Action{Kind: domain.ActionClick, TargetPoint: domain.Point{X: 10, Y: 10}}}, PrefixCallMeta{Target: mp.TargetKey()}, nil
+		mp.onPlan = func(i int, req PrefixPlanRequest) (PlanDecision, PrefixCallMeta, error) {
+			meta := PrefixCallMeta{Target: mp.TargetKey()}
+			if !req.OmitScreenshot {
+				meta.ImagesInWire = 1
 			}
-			return PlanDecision{Done: true, Summary: "done"}, PrefixCallMeta{Target: mp.TargetKey()}, nil
+			if i == 0 {
+				return PlanDecision{Action: &domain.Action{Kind: domain.ActionClick, TargetPoint: domain.Point{X: 10, Y: 10}}}, meta, nil
+			}
+			return PlanDecision{Done: true, Summary: "done"}, meta, nil
 		}
 		mp.onReflect = func(_ int, req PrefixReflectRequest) (ReflectDecision, PrefixCallMeta, error) {
-			if req.TriggerReason == "done_gate" {
-				return ReflectDecision{GoalSatisfied: true, ShouldContinue: false}, PrefixCallMeta{Target: mp.TargetKey()}, nil
+			meta := PrefixCallMeta{Target: mp.TargetKey()}
+			if !req.OmitScreenshot {
+				meta.ImagesInWire = 1
 			}
-			return ReflectDecision{GoalSatisfied: false, ShouldContinue: true}, PrefixCallMeta{Target: mp.TargetKey()}, nil
+			if req.TriggerReason == "done_gate" {
+				return ReflectDecision{GoalSatisfied: true, ShouldContinue: false}, meta, nil
+			}
+			return ReflectDecision{GoalSatisfied: false, ShouldContinue: true}, meta, nil
 		}
 		eng, _ := NewEngine(Config{
 			SessionID: "s-sens", ShareMode: domain.ShareFollowActive,
@@ -871,17 +879,25 @@ func TestV093Payload413CompactRetrySteerSkillSensitiveAndBudgetOmit(t *testing.T
 			{EncodedJPEG: img, ActiveWindow: domain.WindowIdentity{WindowID: "w1", AppID: "app", Title: "T2", Integrity: domain.IntegrityMedium}},
 		}}
 		mp := &mockPrefixPlanner{}
-		mp.onPlan = func(i int, _ PrefixPlanRequest) (PlanDecision, PrefixCallMeta, error) {
-			if i == 0 {
-				return PlanDecision{Action: &domain.Action{Kind: domain.ActionClick, TargetPoint: domain.Point{X: 10, Y: 10}}}, PrefixCallMeta{Target: mp.TargetKey()}, nil
+		mp.onPlan = func(i int, req PrefixPlanRequest) (PlanDecision, PrefixCallMeta, error) {
+			meta := PrefixCallMeta{Target: mp.TargetKey()}
+			if !req.OmitScreenshot {
+				meta.ImagesInWire = 1
 			}
-			return PlanDecision{Done: true, Summary: "done"}, PrefixCallMeta{Target: mp.TargetKey()}, nil
+			if i == 0 {
+				return PlanDecision{Action: &domain.Action{Kind: domain.ActionClick, TargetPoint: domain.Point{X: 10, Y: 10}}}, meta, nil
+			}
+			return PlanDecision{Done: true, Summary: "done"}, meta, nil
 		}
 		mp.onReflect = func(_ int, req PrefixReflectRequest) (ReflectDecision, PrefixCallMeta, error) {
-			if req.TriggerReason == "done_gate" {
-				return ReflectDecision{GoalSatisfied: true, ShouldContinue: false}, PrefixCallMeta{Target: mp.TargetKey()}, nil
+			meta := PrefixCallMeta{Target: mp.TargetKey()}
+			if !req.OmitScreenshot {
+				meta.ImagesInWire = 1
 			}
-			return ReflectDecision{GoalSatisfied: false, ShouldContinue: true}, PrefixCallMeta{Target: mp.TargetKey()}, nil
+			if req.TriggerReason == "done_gate" {
+				return ReflectDecision{GoalSatisfied: true, ShouldContinue: false}, meta, nil
+			}
+			return ReflectDecision{GoalSatisfied: false, ShouldContinue: true}, meta, nil
 		}
 		eng, _ := NewEngine(Config{
 			SessionID: "s-bud", ShareMode: domain.ShareFollowActive,
@@ -1402,17 +1418,24 @@ func TestV093EngineVerbatimPrefixAndAllRemainingFixes(t *testing.T) {
 				}
 			}
 		}
-		for _, leak := range []string{"SECRET_VAULT_TITLE", "SUPER_SECRET_PASSWORD", "SECRET_THOUGHT"} {
-			if strings.Contains(histRaw, leak) {
-				t.Fatalf("sensitive string %q leaked into PrefixTurns: %s", leak, histRaw)
+		for _, check := range []struct {
+			label string
+			val   string
+		}{
+			{"window_title", "SECRET_VAULT_TITLE"},
+			{"action_text", "SUPER_SECRET_PASSWORD"},
+			{"thought", "SECRET_THOUGHT"},
+		} {
+			if strings.Contains(histRaw, check.val) {
+				t.Fatalf("sensitive field %q leaked into PrefixTurns (len=%d)", check.label, len(histRaw))
 			}
 		}
 		if !strings.Contains(histRaw, "sensitive target frame and screen context omitted") || !strings.Contains(histRaw, `"redacted":"sensitive_target"`) {
-			t.Fatalf("expected redacted user and tool_use placeholders: %s", histRaw)
+			t.Fatalf("expected redacted user and tool_use placeholders (len=%d)", len(histRaw))
 		}
 		// Ensure Anthropic tool_use ID preserved so pairing stays valid.
 		if mp.prefixCalls[1].PrefixTurns[2].Protocol == nil || mp.prefixCalls[1].PrefixTurns[2].Protocol.ToolUseID != "toolu_sens_1" {
-			t.Fatalf("expected redacted tool_use id preserved: %+v", mp.prefixCalls[1].PrefixTurns[2].Protocol)
+			t.Fatalf("expected redacted tool_use id preserved (has_protocol=%t len=%d)", mp.prefixCalls[1].PrefixTurns[2].Protocol != nil, len(histRaw))
 		}
 	})
 

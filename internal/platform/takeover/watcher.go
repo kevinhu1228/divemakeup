@@ -37,11 +37,13 @@ func ParseMouseMode(s string) MouseMode {
 }
 
 const (
-	defaultHeartbeatInterval  = 250 * time.Millisecond
-	defaultHeartbeatTimeout   = 1500 * time.Millisecond
-	defaultDoubleEscWindow    = 800 * time.Millisecond
-	defaultMouseButtonHeldTTL = 3 * time.Second
-	maxApprovalPauseTTL       = 60 * time.Second
+	defaultHeartbeatInterval       = 250 * time.Millisecond
+	defaultHeartbeatTimeout        = 1500 * time.Millisecond
+	defaultDoubleEscWindow         = 800 * time.Millisecond
+	defaultMouseButtonHeldTTL      = 3 * time.Second
+	maxApprovalPauseTTL            = 60 * time.Second
+	approvalPointerEdgeFreshness   = 250 * time.Millisecond
+	approvalUnpositionedClickGrace = 180 * time.Millisecond
 	// MaxGentleMouseDeadZonePx and MaxGentleMouseDeadZoneDur strictly bound the opt-in
 	// gentle pointer-jitter dead-zone so pointer takeover can NEVER be silently disabled (Codex P0-1).
 	MaxGentleMouseDeadZonePx  = 24.0
@@ -157,10 +159,18 @@ type Watcher struct {
 	mouseButtonHeldCount     atomic.Int32
 	mouseButtonHeldSinceNano atomic.Int64 // monotonic offset from baseTime in ns; -1 when unset
 
-	approvalMu          sync.RWMutex
-	approvalUntil       time.Time
-	approvalWindowRect  domain.Rect
-	approvalPressInside bool
+	approvalMu              sync.RWMutex
+	approvalUntil           time.Time
+	approvalWindowRect      domain.Rect
+	approvalPressInside     bool
+	approvalLastEdgeAt      time.Time
+	pendingUnposClick       bool
+	pendingUnposClickSeq    uint64
+	pendingUnposClickDetail string
+	pendingUnposClickAt     time.Time
+	pendingUnposClickTimer  *time.Timer
+	unposClickExpireFn      func(ports.TakeoverSignal)
+	unposClickSyncFn        func(ports.TakeoverSignal)
 
 	// Bounded, opt-in gentle mouse micro-jitter dead-zone (default 0 = disabled, Codex P0-1).
 	deadZoneMu        sync.Mutex
@@ -354,8 +364,12 @@ func (w *Watcher) isExpectedSourceTagArmed(now time.Time) bool {
 // while the isolated approval window awaits a deliberate user click.
 // Escape, keyboard input, clicks, and wheel events remain armed at all times.
 func (w *Watcher) SetApprovalInProgress(ttl time.Duration) {
+	var flushSig *ports.TakeoverSignal
+	var fire func(ports.TakeoverSignal)
 	w.approvalMu.Lock()
+	flushSig, fire = w.takePendingUnposClickLocked(true)
 	w.approvalPressInside = false
+	w.approvalLastEdgeAt = time.Time{}
 	if ttl <= 0 {
 		w.approvalUntil = time.Time{}
 	} else {
@@ -365,6 +379,9 @@ func (w *Watcher) SetApprovalInProgress(ttl time.Duration) {
 		w.approvalUntil = w.nowFn().Add(ttl)
 	}
 	w.approvalMu.Unlock()
+	if flushSig != nil && fire != nil {
+		fire(*flushSig)
+	}
 }
 
 // SetApprovalWindowRect registers the screen bounds of the isolated cmd/dive-approval window
@@ -379,13 +396,130 @@ func (w *Watcher) SetApprovalWindowRect(rect domain.Rect) {
 	w.approvalMu.Unlock()
 }
 
-// ClearApprovalInProgress immediately resumes pointer-move takeover monitoring and clears approval bounds.
-func (w *Watcher) ClearApprovalInProgress() {
+// NotifyApprovalWindowPointerEdge records an authenticated pointer press/release edge reported
+// by RoleApproval so unpositioned Linux evdev clicks inside the approval dialog can be paired and
+// exempted while clicks outside still fail closed within approvalUnpositionedClickGrace.
+func (w *Watcher) NotifyApprovalWindowPointerEdge(pressed bool) {
+	if !pressed {
+		return
+	}
+	now := w.nowFn()
 	w.approvalMu.Lock()
+	defer w.approvalMu.Unlock()
+	if w.approvalUntil.IsZero() || !now.Before(w.approvalUntil) {
+		return
+	}
+	if w.pendingUnposClick {
+		if w.pendingUnposClickTimer != nil {
+			w.pendingUnposClickTimer.Stop()
+			w.pendingUnposClickTimer = nil
+		}
+		w.pendingUnposClick = false
+		w.pendingUnposClickDetail = ""
+		w.pendingUnposClickAt = time.Time{}
+		w.pendingUnposClickSeq++
+		w.approvalPressInside = true
+		w.approvalLastEdgeAt = time.Time{}
+		return
+	}
+	w.approvalLastEdgeAt = now
+}
+
+// ClearApprovalInProgress immediately resumes pointer-move takeover monitoring, clears approval
+// bounds, and synchronously invokes onSignal for any pending unpositioned click before returning
+// so broker decision handlers cannot race ahead of epoch revocation.
+func (w *Watcher) ClearApprovalInProgress() {
+	var flushSig *ports.TakeoverSignal
+	var syncFire func(ports.TakeoverSignal)
+	var fallbackFire func(ports.TakeoverSignal)
+	w.approvalMu.Lock()
+	flushSig, fallbackFire = w.takePendingUnposClickLocked(true)
+	syncFire = w.unposClickSyncFn
 	w.approvalUntil = time.Time{}
 	w.approvalWindowRect = domain.Rect{}
 	w.approvalPressInside = false
+	w.approvalLastEdgeAt = time.Time{}
 	w.approvalMu.Unlock()
+	if flushSig != nil {
+		if syncFire != nil {
+			func() {
+				defer func() {
+					if recover() != nil {
+						w.faultLatched.Store(true)
+						w.loopAlive.Store(false)
+					}
+				}()
+				syncFire(*flushSig)
+			}()
+		} else if fallbackFire != nil {
+			fallbackFire(*flushSig)
+		}
+	}
+}
+
+func (w *Watcher) takePendingUnposClickLocked(wantFlush bool) (*ports.TakeoverSignal, func(ports.TakeoverSignal)) {
+	if !w.pendingUnposClick {
+		return nil, nil
+	}
+	if w.pendingUnposClickTimer != nil {
+		w.pendingUnposClickTimer.Stop()
+		w.pendingUnposClickTimer = nil
+	}
+	var flushSig *ports.TakeoverSignal
+	var fire func(ports.TakeoverSignal)
+	if wantFlush {
+		detail := w.pendingUnposClickDetail
+		if detail == "" {
+			detail = "physical human input observed"
+		}
+		sig := ports.TakeoverSignal{
+			Reason:     domain.RevokeHumanTakeover,
+			Detail:     detail,
+			ObservedAt: w.pendingUnposClickAt.UTC(),
+		}
+		flushSig = &sig
+		fire = w.unposClickExpireFn
+	}
+	w.pendingUnposClick = false
+	w.pendingUnposClickDetail = ""
+	w.pendingUnposClickAt = time.Time{}
+	w.pendingUnposClickSeq++
+	return flushSig, fire
+}
+
+func (w *Watcher) cancelPendingUnposClick() {
+	w.approvalMu.Lock()
+	w.takePendingUnposClickLocked(false)
+	w.approvalMu.Unlock()
+}
+
+func (w *Watcher) onPendingUnposClickTimeout(seq uint64, fire func(ports.TakeoverSignal)) {
+	w.approvalMu.Lock()
+	if !w.pendingUnposClick || w.pendingUnposClickSeq != seq {
+		w.approvalMu.Unlock()
+		return
+	}
+	detail := w.pendingUnposClickDetail
+	obsAt := w.pendingUnposClickAt
+	w.pendingUnposClick = false
+	w.pendingUnposClickDetail = ""
+	w.pendingUnposClickAt = time.Time{}
+	w.pendingUnposClickTimer = nil
+	w.approvalPressInside = false
+	if fire == nil {
+		fire = w.unposClickExpireFn
+	}
+	w.approvalMu.Unlock()
+	if fire != nil {
+		if detail == "" {
+			detail = "physical human input observed"
+		}
+		fire(ports.TakeoverSignal{
+			Reason:     domain.RevokeHumanTakeover,
+			Detail:     detail,
+			ObservedAt: obsAt.UTC(),
+		})
+	}
 }
 
 func (w *Watcher) clearApprovalPressInside() {
@@ -510,30 +644,83 @@ func (w *Watcher) absorbWithinGentleDeadZone(now time.Time, ev rawInputEvent) bo
 }
 
 func (w *Watcher) approvalExcludesPointer(now time.Time, ev rawInputEvent) bool {
+	exempt, deferred := w.handleApprovalPointer(now, ev, "")
+	return exempt || deferred
+}
+
+func (w *Watcher) handleApprovalPointer(now time.Time, ev rawInputEvent, detail string) (exempt bool, deferred bool) {
+	var flushSig *ports.TakeoverSignal
+	var fire func(ports.TakeoverSignal)
 	w.approvalMu.Lock()
-	defer w.approvalMu.Unlock()
 	until := w.approvalUntil
 	rect := w.approvalWindowRect
 	if until.IsZero() || !now.Before(until) {
 		w.approvalPressInside = false
-		return false
+		w.approvalLastEdgeAt = time.Time{}
+		flushSig, fire = w.takePendingUnposClickLocked(true)
+		w.approvalMu.Unlock()
+		if flushSig != nil && fire != nil {
+			fire(*flushSig)
+		}
+		return false, false
 	}
+	defer w.approvalMu.Unlock()
 	switch ev.kind {
 	case rawPointerMove:
-		return true
+		return true, false
 	case rawMouseClick:
-		inside := ev.hasPoint && rect.Valid() && rect.Contains(ev.point)
+		if !ev.hasPoint {
+			if w.pendingUnposClick {
+				// Second unpositioned click while first is deferred -> fail closed immediately.
+				w.takePendingUnposClickLocked(false)
+				w.approvalPressInside = false
+				return false, false
+			}
+			if !w.approvalLastEdgeAt.IsZero() {
+				delta := now.Sub(w.approvalLastEdgeAt)
+				if delta >= 0 && delta <= approvalPointerEdgeFreshness {
+					w.approvalLastEdgeAt = time.Time{}
+					w.approvalPressInside = true
+					return true, false
+				}
+				w.approvalLastEdgeAt = time.Time{}
+			}
+			if w.pendingUnposClickTimer != nil {
+				w.pendingUnposClickTimer.Stop()
+			}
+			w.pendingUnposClickSeq++
+			seq := w.pendingUnposClickSeq
+			w.pendingUnposClick = true
+			w.pendingUnposClickDetail = detail
+			w.pendingUnposClickAt = now
+			fire := w.unposClickExpireFn
+			w.pendingUnposClickTimer = time.AfterFunc(approvalUnpositionedClickGrace, func() {
+				w.onPendingUnposClickTimeout(seq, fire)
+			})
+			return false, true
+		}
+		w.takePendingUnposClickLocked(false)
+		inside := rect.Valid() && rect.Contains(ev.point)
 		w.approvalPressInside = inside
-		return inside
+		return inside, false
 	case rawMouseDrag:
+		if w.pendingUnposClick {
+			w.takePendingUnposClickLocked(false)
+			w.approvalPressInside = false
+			return false, false
+		}
 		if w.approvalPressInside && ev.hasPoint && rect.Valid() && rect.Contains(ev.point) {
-			return true
+			return true, false
 		}
 		// Once a drag leaves rect (or started outside), fail closed.
 		w.approvalPressInside = false
-		return false
+		return false, false
 	default:
-		return false
+		if w.pendingUnposClick {
+			w.takePendingUnposClickLocked(false)
+			w.approvalPressInside = false
+		}
+		return false, false
 	}
 }
 
@@ -622,6 +809,7 @@ func (w *Watcher) Start(ctx context.Context, onSignal func(ports.TakeoverSignal)
 
 	rawCh := make(chan rawInputEvent, rawEventQueueSize)
 	escCh := make(chan rawInputEvent, escUrgentQueueSize)
+	deferredCh := make(chan ports.TakeoverSignal, 4)
 	healthCh := make(chan bool, 16)
 	ready := make(chan struct{})
 	var readyOnce sync.Once
@@ -655,6 +843,25 @@ func (w *Watcher) Start(ctx context.Context, onSignal func(ports.TakeoverSignal)
 		w.loopAlive.Store(false)
 		publishHealth(false)
 	}
+
+	w.approvalMu.Lock()
+	w.unposClickExpireFn = func(sig ports.TakeoverSignal) {
+		if !w.isCurrentGen(gen) || runCtx.Err() != nil {
+			return
+		}
+		select {
+		case deferredCh <- sig:
+		default:
+			latchFault("deferred takeover queue overflow")
+		}
+	}
+	w.unposClickSyncFn = func(sig ports.TakeoverSignal) {
+		if !w.isCurrentGen(gen) || runCtx.Err() != nil {
+			return
+		}
+		onSignal(sig)
+	}
+	w.approvalMu.Unlock()
 
 	// Non-blocking native hook emitter: NEVER invokes user callbacks inline inside OS hooks!
 	emitRaw := func(ev rawInputEvent) {
@@ -780,12 +987,20 @@ func (w *Watcher) Start(ctx context.Context, onSignal func(ports.TakeoverSignal)
 			default:
 			}
 			select {
+			case sig := <-deferredCh:
+				invokeSignal(sig)
+				continue
+			default:
+			}
+			select {
 			case <-runCtx.Done():
 				return
 			case ev := <-escCh:
 				if sig, ok := w.processRawEvent(ev); ok {
 					invokeSignal(sig)
 				}
+			case sig := <-deferredCh:
+				invokeSignal(sig)
 			case ev := <-rawCh:
 				if sig, ok := w.processRawEvent(ev); ok {
 					invokeSignal(sig)
@@ -819,6 +1034,11 @@ func (w *Watcher) Start(ctx context.Context, onSignal func(ports.TakeoverSignal)
 
 		// Cancel runCtx on EVERY runner exit path so watchdog & dispatcher exit immediately with zero leaks.
 		cancel()
+		w.approvalMu.Lock()
+		w.takePendingUnposClickLocked(false)
+		w.unposClickExpireFn = nil
+		w.unposClickSyncFn = nil
+		w.approvalMu.Unlock()
 		w.running.Store(false)
 		w.loopAlive.Store(false)
 		w.keyboardValid.Store(false)
@@ -904,6 +1124,7 @@ func (w *Watcher) processRawEvent(ev rawInputEvent) (ports.TakeoverSignal, bool)
 			reason = domain.RevokeEscTerminate
 			detail = "double Escape terminate interrupt"
 		}
+		w.cancelPendingUnposClick()
 		return ports.TakeoverSignal{
 			Reason:     reason,
 			Detail:     detail,
@@ -942,7 +1163,18 @@ func (w *Watcher) processRawEvent(ev rawInputEvent) (ports.TakeoverSignal, bool)
 	case rawMouseDrag:
 		w.refreshMouseButtonHeld()
 	}
-	if w.approvalExcludesPointer(now, ev) {
+	detail := ev.detail
+	if detail == "" {
+		detail = "physical human input observed"
+	}
+	if ev.winFlags != 0 || ev.extraZero || ev.injected || ev.lowerILInjected {
+		extraLabel := "nonzero"
+		if ev.extraZero {
+			extraLabel = "zero"
+		}
+		detail = fmt.Sprintf("%s (flags=0x%x extra=%s armed=%t)", detail, ev.winFlags, extraLabel, armed)
+	}
+	if exempt, deferred := w.handleApprovalPointer(now, ev, detail); exempt || deferred {
 		return ports.TakeoverSignal{}, false
 	}
 	if w.MouseMode() == MouseModeCoexist && ev.kind == rawPointerMove && !w.IsMouseButtonHeld() {
@@ -960,17 +1192,6 @@ func (w *Watcher) processRawEvent(ev rawInputEvent) (ports.TakeoverSignal, bool)
 	}
 	w.deadZoneMu.Unlock()
 
-	detail := ev.detail
-	if detail == "" {
-		detail = "physical human input observed"
-	}
-	if ev.winFlags != 0 || ev.extraZero || ev.injected || ev.lowerILInjected {
-		extraLabel := "nonzero"
-		if ev.extraZero {
-			extraLabel = "zero"
-		}
-		detail = fmt.Sprintf("%s (flags=0x%x extra=%s armed=%t)", detail, ev.winFlags, extraLabel, armed)
-	}
 	return ports.TakeoverSignal{
 		Reason:     domain.RevokeHumanTakeover,
 		Detail:     detail,

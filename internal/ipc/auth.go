@@ -49,6 +49,7 @@ const (
 	MsgApprovalChallenge    = "approval.challenge"
 	MsgApprovalSubscribe    = "approval.subscribe"
 	MsgApprovalWindowBounds = "approval.window_bounds"
+	MsgApprovalPointerEdge  = "approval.pointer_edge"
 	MsgLeaseAcquire         = "lease.acquire"
 	MsgLeaseRelease         = "lease.release"
 	MsgEmergencyStop        = "emergency.stop"
@@ -549,8 +550,8 @@ func VerifyEnvelopeWithSecret(secret []byte, env Envelope, now time.Time, maxSke
 
 func roleAllowsMessage(role domain.PrincipalRole, msgType string) bool {
 	switch msgType {
-	case MsgApprovalDecision, MsgApprovalSubscribe, MsgApprovalWindowBounds:
-		// ONLY the isolated minimal approval process may subscribe to challenges, report its window bounds, or submit approval decisions.
+	case MsgApprovalDecision, MsgApprovalSubscribe, MsgApprovalWindowBounds, MsgApprovalPointerEdge:
+		// ONLY the isolated minimal approval process may subscribe to challenges, report its window bounds/pointer edges, or submit approval decisions.
 		return role == domain.RoleApproval
 	case MsgProvisionPeer, MsgBrokerShutdown, MsgSetApprovalTier, MsgSetWindowLock, MsgResetSessionTaint, MsgUndoLastAction:
 		// ONLY the verified parent launcher orchestrator may provision sibling peers, request graceful drain, switch approval tier, toggle window lock, reset transient session web taint, or invoke user-initiated LIFO undo.

@@ -690,7 +690,7 @@ func TestV093ThreePlanners413And400TailOnlyReplacement(t *testing.T) {
 		PrefixTurns: []PrefixTurn{{Role: PrefixRoleUser, Kind: TurnKindGoalAnchor, Pinned: true, Text: "hist", ImageJPEG: img}},
 		TargetKey:   pAnth400.TargetKey(),
 	}); err != nil || aCalls.Load() != 2 || strings.Contains(anthRetryRaw, `"type":"image"`) {
-		t.Fatalf("Anthropic 400 strip-all failed: calls=%d err=%v raw=%s", aCalls.Load(), err, anthRetryRaw)
+		t.Fatalf("Anthropic 400 strip-all failed: calls=%d err=%v raw_len=%d", aCalls.Load(), err, len(anthRetryRaw))
 	}
 }
 
@@ -704,10 +704,10 @@ func TestV093OmitScreenshotStripsEntireRequest(t *testing.T) {
 	assertNoImages := func(t *testing.T, raw string, meta PrefixCallMeta, label string) {
 		t.Helper()
 		if strings.Contains(raw, "data:image/jpeg") || strings.Contains(raw, `"type":"image"`) || strings.Contains(raw, `"type":"input_image"`) {
-			t.Fatalf("%s OmitScreenshot=true leaked image into request: %s", label, raw)
+			t.Fatalf("%s OmitScreenshot=true leaked image into request (len=%d)", label, len(raw))
 		}
 		if meta.ImagesInWire != 0 || meta.WireImageBytes != 0 {
-			t.Fatalf("%s expected 0 wire images/bytes, got %+v", label, meta)
+			t.Fatalf("%s expected 0 wire images/bytes, got images=%d bytes=%d", label, meta.ImagesInWire, meta.WireImageBytes)
 		}
 	}
 

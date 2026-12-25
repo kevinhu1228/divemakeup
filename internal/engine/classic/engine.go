@@ -664,6 +664,9 @@ func (e *Engine) runInternal(
 		if prefixMem != nil {
 			metrics.PrefixCompactions = prefixMem.CompactionEvents()
 			metrics.PrefixEpoch = prefixMem.PrefixEpoch()
+		} else {
+			metrics.UniqueImagesSent = plannerImagesSent
+			metrics.TotalImageBytesSent = plannerImageBytesSent
 		}
 		res.Metrics = metrics
 	}
@@ -722,15 +725,32 @@ func (e *Engine) runInternal(
 		}
 		return true, true
 	}
-	recordMetaForCall := func(meta PrefixCallMeta, callErr error, activeImg []byte, omitScreenshot bool) {
+	calcRemainingImageBytes := func() int64 {
+		if e.cfg.MaxImageBytesPerTask <= 0 {
+			return 0
+		}
+		rem := e.cfg.MaxImageBytesPerTask - plannerImageBytesSent
+		if rem <= 0 {
+			return -1
+		}
+		return rem
+	}
+	recordMetaForCall := func(meta PrefixCallMeta, callErr error, activeImg []byte, omitScreenshot bool, extraImgs ...[]byte) {
 		hasUsageOrWire := callErr == nil || meta.PromptTokens > 0 || meta.OutputTokens > 0 || meta.WireImageBytes > 0 || meta.ImagesInWire > 0
 		if !hasUsageOrWire {
 			return
 		}
 		recordPrefixCallMeta(metrics, meta)
 		plannerImageBytesSent = metrics.TotalImageBytesSent
-		if !omitScreenshot && len(activeImg) > 0 && (callErr == nil || meta.ImagesInWire > 0) {
+		if !omitScreenshot && len(activeImg) > 0 && (meta.ImagesInWire > 0 || (callErr == nil && meta.WireImageBytes > 0)) {
 			trackUniqueFrame(activeImg)
+			if meta.ImagesInWire >= 2 {
+				for _, ei := range extraImgs {
+					if len(ei) > 0 {
+						trackUniqueFrame(ei)
+					}
+				}
+			}
 		}
 		if !meta.Target.IsZero() {
 			handleTargetSwitch(meta.Target)
@@ -1512,6 +1532,18 @@ func (e *Engine) runInternal(
 		if !usePrefix && imageAllowed && activeImgLen > 0 && (e.cfg.MaxImagesPerTask > 0 || e.cfg.MaxImageBytesPerTask > 0) {
 			plannerImagesSent++
 			plannerImageBytesSent += base64EncodedBytes(int64(activeImgLen))
+			if len(activeWaitMotionJPEG) > 0 {
+				wmB64 := base64EncodedBytes(int64(len(activeWaitMotionJPEG)))
+				overWMCount := e.cfg.MaxImagesPerTask > 0 && plannerImagesSent+1 > e.cfg.MaxImagesPerTask
+				overWMBytes := e.cfg.MaxImageBytesPerTask > 0 && plannerImageBytesSent+wmB64 > e.cfg.MaxImageBytesPerTask
+				if overWMCount || overWMBytes {
+					activeWaitMotionJPEG = nil
+				} else {
+					plannerImagesSent++
+					plannerImageBytesSent += wmB64
+				}
+			}
+			syncMetrics()
 		}
 		var reqUserPointer *domain.Point
 		var userPointerHint string
@@ -1656,17 +1688,18 @@ func (e *Engine) runInternal(
 		antiRepeatRetried := false
 		planDiscardedForSteer := false
 		var (
-			turnStartSeq       = seq
-			turnReqUserText    string
-			turnHistImg        []byte
-			turnUsedZoomCrop   bool
-			turnCallTarget     = prefixTarget
-			turnCallMeta       PrefixCallMeta
-			turnCommitted      bool
-			turnReflected      bool
-			turnOmitScreenshot = baseBudgetOmit
+			turnStartSeq               = seq
+			turnReqUserText            string
+			turnHistImg                []byte
+			turnUsedZoomCrop           bool
+			turnCallTarget             = prefixTarget
+			turnCallMeta               PrefixCallMeta
+			turnCommitted              bool
+			turnReflected              bool
+			plannerSawLiveCurrentFrame bool
 		)
 		for planAttempt := 0; ; planAttempt++ {
+			plannerSawLiveCurrentFrame = false
 			if err := ctx.Err(); err != nil {
 				res.Status = RunStoppedEpoch
 				res.Detail = err.Error()
@@ -1742,16 +1775,27 @@ func (e *Engine) runInternal(
 				activeImg := selectPlannerImageJPEG(planReq)
 				extraBytes := 0
 				if !omitScreenshot && len(reqWaitMotion) > 0 && len(reqRecalledJPEG) == 0 && len(reqInspectJPEG) == 0 && len(activeImg) > 0 {
-					extraBytes = len(reqWaitMotion)
+					maxInPrefix := prefixMem.Config().MaxInPrefixImages
+					if (maxInPrefix > 0 && maxInPrefix < 2) || (e.cfg.MaxImagesPerTask > 0 && plannerImagesSent+2 > e.cfg.MaxImagesPerTask) {
+						reqWaitMotion = nil
+						planReq.WaitMotionJPEG = nil
+					} else {
+						extraBytes = len(reqWaitMotion)
+					}
 				}
 				nextImgBytes, nextImgW, nextImgH := 0, 0, 0
+				nextImgCount := 0
 				if !omitScreenshot && len(activeImg) > 0 {
 					nextImgBytes = len(activeImg)
+					nextImgCount = 1
+					if extraBytes > 0 {
+						nextImgCount = 2
+					}
 					if cfg, decErr := jpeg.DecodeConfig(bytes.NewReader(activeImg)); decErr == nil && cfg.Width > 0 && cfg.Height > 0 {
 						nextImgW, nextImgH = cfg.Width, cfg.Height
 					}
 				}
-				prefixMem.CompactIfNeeded(nextImgBytes+extraBytes, nextImgW, nextImgH, false)
+				prefixMem.CompactIfNeededWithCount(nextImgCount, nextImgBytes+extraBytes, nextImgW, nextImgH, false)
 				if extraBytes > 0 {
 					if omitExtra, _ := enforceWireImageBudget(false, int64(nextImgBytes+extraBytes)); omitExtra {
 						reqWaitMotion = nil
@@ -1779,24 +1823,22 @@ func (e *Engine) runInternal(
 					}
 					planReq.OmitScreenshot = true
 				}
-				if planAttempt == 0 {
-					turnOmitScreenshot = omitScreenshot
-				}
 				syncMetrics()
 
 				pReq := PrefixPlanRequest{
-					PlanRequest:  planReq,
-					SystemPrompt: prefixMem.SystemPrompt(),
-					PrefixTurns:  prefixMem.SnapshotTurns(),
-					TargetKey:    prefixTarget,
-					PrefixEpoch:  prefixMem.PrefixEpoch(),
-					GoalVersion:  prePlanGoalVer,
-					Mode:         prefixModeFastActHeader,
+					PlanRequest:            planReq,
+					SystemPrompt:           prefixMem.SystemPrompt(),
+					PrefixTurns:            prefixMem.SnapshotTurns(),
+					TargetKey:              prefixTarget,
+					PrefixEpoch:            prefixMem.PrefixEpoch(),
+					GoalVersion:            prePlanGoalVer,
+					Mode:                   prefixModeFastActHeader,
+					MaxRemainingImageBytes: calcRemainingImageBytes(),
 				}
 				var callMeta PrefixCallMeta
 				plan, callMeta, pErr = prefixPlanner.PlanWithPrefix(ctx, pReq)
 				if errors.Is(pErr, ErrPayloadTooLarge) && ctx.Err() == nil && e.epochValid(startEpoch) {
-					recordMetaForCall(callMeta, pErr, activeImg, omitScreenshot)
+					recordMetaForCall(callMeta, pErr, activeImg, omitScreenshot, reqWaitMotion)
 					reqWaitMotion = nil
 					extraBytes = 0
 					planReq.WaitMotionJPEG = nil
@@ -1841,17 +1883,34 @@ func (e *Engine) runInternal(
 						}
 					}
 					if retryUseful {
+						omitScreenshot, _ = enforceWireImageBudget(omitScreenshot, int64(len(activeImg)))
+						if omitScreenshot {
+							reqObs.EncodedJPEG = nil
+							reqInspectJPEG = nil
+							reqInspectTransform = nil
+							reqRecalledSeq = 0
+							reqRecalledJPEG = nil
+							activeImg = nil
+							nextImgBytes = 0
+							planReq.Observation = reqObs
+							planReq.InspectJPEG = nil
+							planReq.InspectTransform = nil
+							planReq.RecalledStepSeq = 0
+							planReq.RecalledJPEG = nil
+							planReq.OmitScreenshot = true
+						}
 						syncMetrics()
 						pReq.PlanRequest = planReq
 						pReq.PrefixTurns = prefixMem.SnapshotTurns()
 						pReq.TargetKey = prefixTarget
 						pReq.PrefixEpoch = prefixMem.PrefixEpoch()
+						pReq.MaxRemainingImageBytes = calcRemainingImageBytes()
 						plan, callMeta, pErr = prefixPlanner.PlanWithPrefix(ctx, pReq)
 					} else {
 						callMeta = PrefixCallMeta{}
 					}
 				}
-				recordMetaForCall(callMeta, pErr, activeImg, omitScreenshot)
+				recordMetaForCall(callMeta, pErr, activeImg, omitScreenshot, reqWaitMotion)
 				turnCallMeta = callMeta
 				if !callMeta.Target.IsZero() {
 					turnCallTarget = normalizePlannerTargetKey(callMeta.Target)
@@ -1859,6 +1918,7 @@ func (e *Engine) runInternal(
 					turnCallTarget = prefixTarget
 				}
 				if pErr == nil {
+					plannerSawLiveCurrentFrame = !omitScreenshot && len(reqRecalledJPEG) == 0 && len(selectPlannerImageJPEG(planReq)) > 0 && callMeta.ImagesInWire > 0
 					if !e.epochValid(startEpoch) {
 						res.Status = RunStoppedEpoch
 						res.Detail = "execution epoch revoked during planning"
@@ -1882,6 +1942,9 @@ func (e *Engine) runInternal(
 				}
 			} else {
 				plan, pErr = e.cfg.Planner.Plan(ctx, planReq)
+				if pErr == nil {
+					plannerSawLiveCurrentFrame = !omitScreenshot && len(reqRecalledJPEG) == 0 && len(selectPlannerImageJPEG(planReq)) > 0
+				}
 			}
 			infDur := time.Since(tInf)
 			lastPlannerRTTMS = max(infDur.Milliseconds(), 0)
@@ -2071,6 +2134,7 @@ func (e *Engine) runInternal(
 			}
 			if inspectTransform != nil && len(batchActions) > 0 && batchElemIDs[0] == 0 {
 				probeAct := batchActions[0]
+				probeAct.Waypoints = slices.Clone(probeAct.Waypoints)
 				if mapErr := mapActionCropToFull(&probeAct, *inspectTransform); mapErr != nil {
 					maxX := max(inspectTransform.OutputWidth-1, 0)
 					maxY := max(inspectTransform.OutputHeight-1, 0)
@@ -2671,7 +2735,7 @@ func (e *Engine) runInternal(
 				ObservationID: stepBefore.ObservationID,
 				Action:        act,
 			}
-			if bi == 0 && !turnOmitScreenshot && !isSensObs && !stepBefore.CapturedAt.IsZero() &&
+			if bi == 0 && plannerSawLiveCurrentFrame && !isSensObs && !stepBefore.CapturedAt.IsZero() &&
 				len(stepBefore.EncodedJPEG) > 0 && isRepeatClickGuardActionKind(act.Kind) {
 				if grid := computeClassicObservedTargetGrid(act, stepBefore); grid != "" {
 					prop.ObservedTargetGrid = grid
@@ -4059,15 +4123,22 @@ func mapActionCropToFull(act *domain.Action, zt grounding.ZoomTransform) error {
 		if err != nil {
 			return err
 		}
-		for i, wp := range act.Waypoints {
-			mappedWP, wErr := zt.MapCropToFull(wp)
-			if wErr != nil {
-				return wErr
+		var mapped []domain.Point
+		if len(act.Waypoints) > 0 {
+			mapped = make([]domain.Point, len(act.Waypoints))
+			for i, wp := range act.Waypoints {
+				mappedWP, wErr := zt.MapCropToFull(wp)
+				if wErr != nil {
+					return wErr
+				}
+				mapped[i] = mappedWP
 			}
-			act.Waypoints[i] = mappedWP
 		}
 		act.TargetPoint = p0
 		act.EndPoint = p1
+		if mapped != nil {
+			act.Waypoints = mapped
+		}
 	case domain.ActionScroll:
 		if !act.CoordinateLess && (act.TargetPoint.X != 0 || act.TargetPoint.Y != 0) {
 			pt, err := zt.MapCropToFull(act.TargetPoint)

@@ -52,13 +52,14 @@ func TestEvalScriptIsolatedConfigValid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s: %v", scriptPath, err)
 	}
+	script := strings.ReplaceAll(string(data), "\r\n", "\n")
 	const startMarker = `cat >"$ISOLATED_CFG" <<'JSON'` + "\n"
 	const endMarker = "\nJSON\n"
-	startIdx := strings.Index(string(data), startMarker)
+	startIdx := strings.Index(script, startMarker)
 	if startIdx < 0 {
 		t.Fatalf("isolated config heredoc start marker not found in %s", scriptPath)
 	}
-	rest := string(data)[startIdx+len(startMarker):]
+	rest := script[startIdx+len(startMarker):]
 	endIdx := strings.Index(rest, endMarker)
 	if endIdx < 0 {
 		t.Fatalf("isolated config heredoc end marker not found in %s", scriptPath)

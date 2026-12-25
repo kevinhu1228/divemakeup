@@ -312,6 +312,9 @@ func (a Action) Validate() error {
 	if a.WaitUntilMS != 0 {
 		return fmt.Errorf("domain: wait_until_ms is only allowed for action kind %q", ActionWait)
 	}
+	if a.Kind == ActionDrag && a.MouseButton != "" && a.MouseButton != "left" {
+		return errors.New(`domain: drag action only supports mouse_button "left"`)
+	}
 	if len(a.Waypoints) > 0 {
 		if a.Kind != ActionDrag {
 			return fmt.Errorf("domain: waypoints are only allowed for action kind %q", ActionDrag)

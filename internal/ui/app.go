@@ -977,6 +977,10 @@ type DesktopApp struct {
 	lastPerms                          atomic.Value // control.PermissionSnapshot for lock-free Tray/QuickSettings sync
 	lastLang                           atomic.Value // Language snapshot for lock-free Tray/QuickSettings sync
 	turnBusy                           atomic.Bool
+	readOnlyTurnMu                     sync.Mutex
+	readOnlyTurnID                     string
+	readOnlyTurnGen                    uint64
+	readOnlyTurnPending                bool
 	duckSink                           *duckingAudioSink
 	windowLockEnabled                  atomic.Bool
 	lockedAppLabel                     atomic.Value // string
@@ -1257,12 +1261,44 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 			},
 			OnIssue: func(iss control.Issue) {
 				app.setVoiceConnecting(PTTSourceAny, false)
-				if iss.Severity == control.IssueSeverityError || iss.Severity == control.IssueSeverityCritical {
+				isErr := iss.Severity == control.IssueSeverityError || iss.Severity == control.IssueSeverityCritical
+				if isErr {
 					app.clearExplicitPTTCommit()
 					app.cancelVADPrestart(true)
 				}
-				if !app.turnBusy.Load() || iss.Severity == control.IssueSeverityError || iss.Severity == control.IssueSeverityCritical {
+				if !app.turnBusy.Load() || isErr {
 					app.setVoiceTranscribing(false)
+				}
+				if isErr && !app.isExecModeActive() {
+					app.turnBusy.Store(false)
+					app.islandBusy.Store(false)
+					app.cancelSlowConnRequest()
+					app.resetLiveBarOrb()
+					app.triggerTrayRefresh()
+					cpErr := iss
+					if app.Dispatcher != nil {
+						app.Dispatcher.Post(WindowRoleQuickInput, func() {
+							if app.QuickInput == nil {
+								return
+							}
+							if app.QuickInput.Busy != nil {
+								app.QuickInput.Busy.Set(false)
+							}
+							inReply := app.QuickInput.Mode != nil && app.QuickInput.Mode.Peek() == IslandModeReply
+							if app.islandHandoff.IsActive() || inReply {
+								if app.QuickInput.ErrorText != nil {
+									lang := app.currentLangSnapshot()
+									if app.QuickInput.Lang != nil {
+										lang = app.QuickInput.Lang.Get()
+									}
+									app.QuickInput.ErrorText.Set(cpErr.Title(string(lang)))
+								}
+								if inReply && (app.QuickInput.ReplyParagraphs == nil || len(app.QuickInput.ReplyParagraphs.Peek()) == 0) {
+									app.QuickInput.Mode.Set(IslandModePrompt)
+								}
+							}
+						})
+					}
 				}
 				// Avoid popping a redundant floating LiveBar permission card directly over the
 				// Onboarding wizard when Onboarding already renders the exact advisory inline.
@@ -1589,6 +1625,44 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 			},
 			OnUserTranscript: func(ep uint64, turnID string, text string) {
 				app.handleUserTranscript(ep, turnID, text)
+			},
+			OnTurnComplete: func(_ uint64, turnID string) {
+				if app.isExecModeActive() {
+					return
+				}
+				app.readOnlyTurnMu.Lock()
+				if app.readOnlyTurnPending {
+					app.readOnlyTurnMu.Unlock()
+					return
+				}
+				curTurnID := app.readOnlyTurnID
+				myGen := app.readOnlyTurnGen
+				if curTurnID != "" && turnID != "" && curTurnID != turnID {
+					app.readOnlyTurnMu.Unlock()
+					return
+				}
+				app.readOnlyTurnID = ""
+				app.readOnlyTurnMu.Unlock()
+				app.turnBusy.Store(false)
+				app.islandBusy.Store(false)
+				app.cancelSlowConnRequest()
+				if app.Dispatcher != nil {
+					app.Dispatcher.Post(WindowRoleQuickInput, func() {
+						app.readOnlyTurnMu.Lock()
+						stale := app.readOnlyTurnGen != myGen || app.readOnlyTurnPending
+						app.readOnlyTurnMu.Unlock()
+						if stale || app.QuickInput == nil {
+							return
+						}
+						if app.QuickInput.Busy != nil {
+							app.QuickInput.Busy.Set(false)
+						}
+						if app.QuickInput.Mode != nil && app.QuickInput.Mode.Peek() == IslandModeReply &&
+							(app.QuickInput.ReplyParagraphs == nil || len(app.QuickInput.ReplyParagraphs.Peek()) == 0) {
+							app.QuickInput.Mode.Set(IslandModePrompt)
+						}
+					})
+				}
 			},
 			OnAudioDuck: func(_ bool, gain float32) {
 				if app.duckSink != nil {
@@ -15006,16 +15080,33 @@ func (a *DesktopApp) Run() error {
 			if a.QuickInput.Busy != nil {
 				a.QuickInput.Busy.Set(true)
 			}
+			var submittedReadOnlyGen uint64
 			if a.isExecModeActive() {
 				// Opensky BAR-3: immediately yield keyboard focus back to the previous foreground app
 				// before observing/acting, while keeping non-focusable LiveBar visible at top-center with Stop.
 				closeIslandSheet()
 			} else if a.QuickInput.Mode != nil {
+				a.readOnlyTurnMu.Lock()
+				a.readOnlyTurnGen++
+				submittedReadOnlyGen = a.readOnlyTurnGen
+				a.readOnlyTurnID = ""
+				a.readOnlyTurnPending = true
+				a.readOnlyTurnMu.Unlock()
 				a.beginSlowConnRequest()
 				a.QuickInput.Mode.Set(IslandModeReply)
 			}
-			go func(origPrompt, execPrompt string) {
+			go func(origPrompt, execPrompt string, roGen uint64) {
 				turnID, err := a.submitActivePromptWithOrigin(context.Background(), execPrompt, origPrompt)
+				if roGen != 0 {
+					a.readOnlyTurnMu.Lock()
+					if a.readOnlyTurnGen == roGen {
+						a.readOnlyTurnPending = false
+						if err == nil && turnID != "" {
+							a.readOnlyTurnID = turnID
+						}
+					}
+					a.readOnlyTurnMu.Unlock()
+				}
 				if err != nil {
 					if errors.Is(err, errExecTaskBusy) {
 						a.Logger.Warn("prompt submission rejected: controlled execution task busy", "epoch", a.Epochs.Current())
@@ -15083,7 +15174,7 @@ func (a *DesktopApp) Run() error {
 						a.QuickInput.AddRecentTask(origPrompt, submittedAt, canUndo)
 					}
 				})
-			}(text, resolved)
+			}(text, resolved, submittedReadOnlyGen)
 		}
 
 		// Sync & wire 8-row instant-apply QuickSettings drawer (ZERO Save button).

@@ -136,6 +136,7 @@ type SessionCoreCallbacks struct {
 	OnPTTChanged                   func(active bool, source PTTSource)
 	OnTranscriptDelta              func(epoch uint64, turnID, text string)
 	OnTranscriptDone               func(epoch uint64, turnID, text string)
+	OnTurnComplete                 func(epoch uint64, turnID string)
 	OnUserTranscript               func(epoch uint64, turnID, text string)
 	OnDegradedNotice               func(notice tutor.DegradedNotice)
 	OnShortUtterance               func(transcript string)
@@ -4929,6 +4930,9 @@ func (c *SessionCore) buildEngineCallbacks(sandboxID, sessionID string) tutor.Ca
 			if sandboxID != "" {
 				// Sandbox previews render inside a standalone canvas with zero OS menu-bar inset.
 				c.VerifySandbox(sandboxID, domain.Point{})
+			}
+			if c.cb.OnTurnComplete != nil {
+				c.cb.OnTurnComplete(ep, turnID)
 			}
 		},
 		OnCutInputs: func(mode control.StopMode, _ control.SessionPhase) {

@@ -417,6 +417,11 @@ func mergeAttemptMeta(total *PrefixCallMeta, attempt PrefixCallMeta, fallbackTar
 	total.OutputTokens += max(attempt.OutputTokens, 0)
 	if attempt.CacheUsageKnown {
 		total.CacheUsageKnown = true
+		if attempt.CacheKnownPromptTokens > 0 {
+			total.CacheKnownPromptTokens += attempt.CacheKnownPromptTokens
+		} else {
+			total.CacheKnownPromptTokens += max(attempt.PromptTokens, 0)
+		}
 	}
 	total.ImagesInWire = attempt.ImagesInWire
 	if !attempt.Target.IsZero() {
@@ -424,6 +429,77 @@ func mergeAttemptMeta(total *PrefixCallMeta, attempt PrefixCallMeta, fallbackTar
 	} else if !fallbackTarget.IsZero() {
 		total.Target = fallbackTarget
 	}
+}
+
+func clearPlanRequestImages(req *PlanRequest) {
+	if req == nil {
+		return
+	}
+	req.OmitScreenshot = true
+	req.Observation.EncodedJPEG = nil
+	req.InspectJPEG = nil
+	req.InspectTransform = nil
+	req.RecalledJPEG = nil
+	req.RecalledStepSeq = 0
+	req.WaitMotionJPEG = nil
+}
+
+func estimateActiveWireImageBytes(req PlanRequest) int64 {
+	if req.OmitScreenshot {
+		return 0
+	}
+	img := selectPlannerImageJPEG(req)
+	if len(img) == 0 {
+		return 0
+	}
+	total := base64EncodedBytes(int64(len(img)))
+	if len(req.RecalledJPEG) == 0 && len(req.InspectJPEG) == 0 && len(req.WaitMotionJPEG) > 0 {
+		total += base64EncodedBytes(int64(len(req.WaitMotionJPEG)))
+	}
+	return total
+}
+
+func estimatePrefixTurnsBase64Bytes(turns []PrefixTurn) int64 {
+	var total int64
+	for i := range turns {
+		if len(turns[i].ImageJPEG) > 0 {
+			total += base64EncodedBytes(int64(len(turns[i].ImageJPEG)))
+		}
+		if len(turns[i].ExtraImageJPEG) > 0 {
+			total += base64EncodedBytes(int64(len(turns[i].ExtraImageJPEG)))
+		}
+	}
+	return total
+}
+
+func stripImagesFromTurns(turns []PrefixTurn) []PrefixTurn {
+	if len(turns) == 0 {
+		return nil
+	}
+	out := make([]PrefixTurn, len(turns))
+	for i, t := range turns {
+		cp := clonePrefixTurn(t)
+		if len(cp.ImageJPEG) > 0 || len(cp.ExtraImageJPEG) > 0 {
+			cp.ImageJPEG = nil
+			cp.ImageWidth = 0
+			cp.ImageHeight = 0
+			cp.ImageBytes = 0
+			cp.ExtraImageJPEG = nil
+			cp.ExtraImageWidth = 0
+			cp.ExtraImageHeight = 0
+			cp.ExtraImageBytes = 0
+			cp.AnchorImage = false
+			if !strings.Contains(cp.Text, strippedImagePlaceholder) {
+				if strings.TrimSpace(cp.Text) == "" {
+					cp.Text = strippedImagePlaceholder
+				} else {
+					cp.Text = strings.TrimRight(cp.Text, "\n") + "\n" + strippedImagePlaceholder
+				}
+			}
+		}
+		out[i] = cp
+	}
+	return out
 }
 
 // PlanWithPrefix routes shared-prefix multi-turn planning across primary and fallback routes.
@@ -435,6 +511,7 @@ func (r *CooldownRouter) PlanWithPrefix(ctx context.Context, req PrefixPlanReque
 	var minRemaining time.Duration
 	var totalMeta PrefixCallMeta
 	tried := 0
+	remBytes := req.MaxRemainingImageBytes
 
 	for _, rt := range r.routes {
 		if cooling, rem := r.registry.InCooldown(rt.Key); cooling {
@@ -456,6 +533,7 @@ func (r *CooldownRouter) PlanWithPrefix(ctx context.Context, req PrefixPlanReque
 			)
 			if isPrefix {
 				effReq := req
+				effReq.MaxRemainingImageBytes = remBytes
 				if !req.TargetKey.IsZero() && !req.TargetKey.Equal(rtKey) {
 					// Cross-provider / cross-protocol cold-start: never leak incompatible ExtraContent or tool_use blocks.
 					effReq.PrefixTurns = buildColdStartTurns(req.PrefixTurns, req.GoalVersion)
@@ -464,9 +542,22 @@ func (r *CooldownRouter) PlanWithPrefix(ctx context.Context, req PrefixPlanReque
 				} else if effReq.TargetKey.IsZero() {
 					effReq.TargetKey = rtKey
 				}
+				if req.MaxRemainingImageBytes != 0 {
+					needed := estimateActiveWireImageBytes(effReq.PlanRequest) + estimatePrefixTurnsBase64Bytes(effReq.PrefixTurns)
+					if remBytes < 0 || needed > remBytes {
+						clearPlanRequestImages(&effReq.PlanRequest)
+						effReq.PrefixTurns = stripImagesFromTurns(effReq.PrefixTurns)
+					}
+				}
 				dec, meta, err = pp.PlanWithPrefix(ctx, effReq)
 			} else {
 				singleReq := req.PlanRequest
+				if req.MaxRemainingImageBytes != 0 {
+					needed := estimateActiveWireImageBytes(singleReq)
+					if remBytes < 0 || needed > remBytes {
+						clearPlanRequestImages(&singleReq)
+					}
+				}
 				if len(req.PrefixTurns) > 0 {
 					singleReq.AdvisoryHint = appendAdvisorySummary(singleReq.AdvisoryHint, BuildColdStartSummaryFromTurns(req.PrefixTurns))
 				}
@@ -476,6 +567,10 @@ func (r *CooldownRouter) PlanWithPrefix(ctx context.Context, req PrefixPlanReque
 					if img := selectPlannerImageJPEG(singleReq); len(img) > 0 {
 						meta.ImagesInWire = 1
 						meta.WireImageBytes = base64EncodedBytes(int64(len(img)))
+						if len(singleReq.RecalledJPEG) == 0 && len(singleReq.InspectJPEG) == 0 && len(singleReq.WaitMotionJPEG) > 0 {
+							meta.ImagesInWire++
+							meta.WireImageBytes += base64EncodedBytes(int64(len(singleReq.WaitMotionJPEG)))
+						}
 					}
 				}
 			}
@@ -484,6 +579,7 @@ func (r *CooldownRouter) PlanWithPrefix(ctx context.Context, req PrefixPlanReque
 				r.registry.RecordSuccess(rt.Key)
 				meta.WireImageBytes = totalMeta.WireImageBytes
 				meta.PromptTokens = totalMeta.PromptTokens
+				meta.CacheKnownPromptTokens = totalMeta.CacheKnownPromptTokens
 				meta.CachedReadTokens = totalMeta.CachedReadTokens
 				meta.CacheCreationTokens = totalMeta.CacheCreationTokens
 				meta.OutputTokens = totalMeta.OutputTokens
@@ -492,6 +588,16 @@ func (r *CooldownRouter) PlanWithPrefix(ctx context.Context, req PrefixPlanReque
 					meta.Target = rtKey
 				}
 				return dec, meta, nil
+			}
+			if req.MaxRemainingImageBytes != 0 && meta.WireImageBytes > 0 {
+				if remBytes > 0 {
+					remBytes -= meta.WireImageBytes
+					if remBytes <= 0 {
+						remBytes = -1
+					}
+				} else {
+					remBytes = -1
+				}
 			}
 			if ctx.Err() != nil || !IsTransientPlannerError(err) {
 				return PlanDecision{}, totalMeta, err
@@ -554,6 +660,7 @@ func (r *CooldownRouter) ReflectWithPrefix(ctx context.Context, req PrefixReflec
 				r.registry.RecordSuccess(rt.Key)
 				meta.WireImageBytes = totalMeta.WireImageBytes
 				meta.PromptTokens = totalMeta.PromptTokens
+				meta.CacheKnownPromptTokens = totalMeta.CacheKnownPromptTokens
 				meta.CachedReadTokens = totalMeta.CachedReadTokens
 				meta.CacheCreationTokens = totalMeta.CacheCreationTokens
 				meta.OutputTokens = totalMeta.OutputTokens

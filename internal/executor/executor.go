@@ -33,6 +33,13 @@ var (
 	ErrUserMouseHeld = errors.New("executor: user mouse button is actively held; deferring pointer action")
 )
 
+// PreparableExecutor allows platform executors requiring an interactive OS permission handshake
+// (such as the Linux Wayland RemoteDesktop portal) to negotiate and cache their backend eagerly,
+// decoupled from any single action's revocable context.
+type PreparableExecutor interface {
+	Prepare(ctx context.Context) error
+}
+
 // Options configures the broker-exclusive OS input executor.
 type Options struct {
 	// SourceTag is the per-process CSPRNG correlation tag shared strictly with takeover.Watcher.
@@ -54,7 +61,11 @@ func New(opts Options) broker.Executor {
 // NewReleaseOnly returns a restricted executor for cmd/dive-supervisor crash recovery that
 // ONLY allows ReleaseKey and ReleaseButton, failing closed on any Execute call.
 func NewReleaseOnly(sourceTag uint64) broker.Executor {
-	return &releaseOnlyExecutor{inner: newNativeExecutor(Options{SourceTag: sourceTag})}
+	inner := newNativeExecutor(Options{SourceTag: sourceTag})
+	if ro, ok := inner.(interface{ setReleaseOnly() }); ok {
+		ro.setReleaseOnly()
+	}
+	return &releaseOnlyExecutor{inner: inner}
 }
 
 type releaseOnlyExecutor struct {

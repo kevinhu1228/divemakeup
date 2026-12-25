@@ -17,6 +17,13 @@ const (
 	DefaultPatchHeight        = 108
 	DefaultPatchChannelDelta  = 24
 	DefaultPatchMaxDriftRatio = 0.008 // >0.8% drifted pixels (~200px in 240x108) invalidates pending click/approval
+	// Wayland ScreenCast embeds the compositor pointer cursor inside captured frames; tolerate only a
+	// single small cursor-sized cluster outside the inner target core when explicitly enabled.
+	embeddedCursorCoreHalfW      = 10
+	embeddedCursorCoreHalfH      = 7
+	embeddedCursorWindowSize     = 36
+	embeddedCursorMaxWindowPx    = 450
+	embeddedCursorMaxRemainRatio = 0.0015
 	// MaxPreDispatchSettleDelay caps slow-machine focus repaint settle wait before final sampling (Codex P0-2).
 	MaxPreDispatchSettleDelay = 150 * time.Millisecond
 	// MaxPreDispatchSampleTimeout bounds post-settle frame capture so a stuck sampler cannot hang takeover cleanup (Pi Shard 1 P2-2).
@@ -60,8 +67,8 @@ func VerifyTargetPatchStable(
 	maxChannelDelta int,
 	settleDelay time.Duration,
 ) (matched bool, maxObservedDelta int, changedRatio float64, err error) {
-	matched, maxObservedDelta, changedRatio, _, err = verifyTargetPatchStableWithReason(
-		ctx, before, sampleAfter, target, maxChannelDelta, settleDelay,
+	matched, maxObservedDelta, changedRatio, _, err = verifyTargetPatchStableWithOpts(
+		ctx, before, sampleAfter, target, maxChannelDelta, settleDelay, false,
 	)
 	return matched, maxObservedDelta, changedRatio, err
 }
@@ -73,6 +80,18 @@ func verifyTargetPatchStableWithReason(
 	target image.Point,
 	maxChannelDelta int,
 	settleDelay time.Duration,
+) (matched bool, maxObservedDelta int, changedRatio float64, mismatchDetail string, err error) {
+	return verifyTargetPatchStableWithOpts(ctx, before, sampleAfter, target, maxChannelDelta, settleDelay, false)
+}
+
+func verifyTargetPatchStableWithOpts(
+	ctx context.Context,
+	before *image.RGBA,
+	sampleAfter func(context.Context) (after *image.RGBA, identityValid bool),
+	target image.Point,
+	maxChannelDelta int,
+	settleDelay time.Duration,
+	allowEmbeddedCursor bool,
 ) (matched bool, maxObservedDelta int, changedRatio float64, mismatchDetail string, err error) {
 	if before == nil || sampleAfter == nil {
 		return false, 255, 1.0, "", nil
@@ -118,18 +137,22 @@ func verifyTargetPatchStableWithReason(
 	if sr.after == before {
 		return false, 255, 1.0, "", nil
 	}
-	matched, maxObservedDelta, changedRatio, mismatchDetail = patchMatchesWithDetail(before, sr.after, target, maxChannelDelta)
+	matched, maxObservedDelta, changedRatio, mismatchDetail = patchMatchesWithOpts(before, sr.after, target, maxChannelDelta, allowEmbeddedCursor)
 	return matched, maxObservedDelta, changedRatio, mismatchDetail, nil
 }
 
 // PatchMatches compares a 240x108 RGB local patch centered at target between before and after frames.
 // Fails closed if either image is nil or dimensions mismatch.
 func PatchMatches(before, after *image.RGBA, target image.Point, maxChannelDelta int) (matched bool, maxObservedDelta int, changedRatio float64) {
-	matched, maxObservedDelta, changedRatio, _ = patchMatchesWithDetail(before, after, target, maxChannelDelta)
+	matched, maxObservedDelta, changedRatio, _ = patchMatchesWithOpts(before, after, target, maxChannelDelta, false)
 	return matched, maxObservedDelta, changedRatio
 }
 
 func patchMatchesWithDetail(before, after *image.RGBA, target image.Point, maxChannelDelta int) (matched bool, maxObservedDelta int, changedRatio float64, mismatchDetail string) {
+	return patchMatchesWithOpts(before, after, target, maxChannelDelta, false)
+}
+
+func patchMatchesWithOpts(before, after *image.RGBA, target image.Point, maxChannelDelta int, allowEmbeddedCursor bool) (matched bool, maxObservedDelta int, changedRatio float64, mismatchDetail string) {
 	if before == nil || after == nil {
 		return false, 255, 1.0, ""
 	}
@@ -147,10 +170,28 @@ func patchMatchesWithDetail(before, after *image.RGBA, target image.Point, maxCh
 		return false, 255, 1.0, ""
 	}
 
-	total := 0
+	w := patch.Dx()
+	h := patch.Dy()
+	total := w * h
+	if total == 0 {
+		return false, 255, 1.0, ""
+	}
+
+	var pref []int
+	stride := w + 1
+	if allowEmbeddedCursor {
+		pref = make([]int, (h+1)*stride)
+	}
+
 	changed := 0
-	for y := patch.Min.Y; y < patch.Max.Y; y++ {
-		for x := patch.Min.X; x < patch.Max.X; x++ {
+	coreTotal := 0
+	coreChanged := 0
+	for py := 0; py < h; py++ {
+		y := patch.Min.Y + py
+		inCoreY := absInt(y-target.Y) <= embeddedCursorCoreHalfH
+		rowSum := 0
+		for px := 0; px < w; px++ {
+			x := patch.Min.X + px
 			off1 := before.PixOffset(x, y)
 			off2 := after.PixOffset(x, y)
 			dr := absInt(int(before.Pix[off1]) - int(after.Pix[off2]))
@@ -160,17 +201,50 @@ func patchMatchesWithDetail(before, after *image.RGBA, target image.Point, maxCh
 			if d > maxObservedDelta {
 				maxObservedDelta = d
 			}
-			if d > maxChannelDelta {
+			isChanged := d > maxChannelDelta
+			if isChanged {
 				changed++
+				rowSum++
 			}
-			total++
+			if inCoreY && absInt(x-target.X) <= embeddedCursorCoreHalfW {
+				coreTotal++
+				if isChanged {
+					coreChanged++
+				}
+			}
+			if allowEmbeddedCursor {
+				pref[(py+1)*stride+(px+1)] = pref[py*stride+(px+1)] + rowSum
+			}
 		}
 	}
-	if total == 0 {
-		return false, 255, 1.0, ""
-	}
 	changedRatio = float64(changed) / float64(total)
-	return changedRatio <= DefaultPatchMaxDriftRatio, maxObservedDelta, changedRatio, ""
+	if changedRatio <= DefaultPatchMaxDriftRatio {
+		return true, maxObservedDelta, changedRatio, ""
+	}
+	if !allowEmbeddedCursor {
+		return false, maxObservedDelta, changedRatio, ""
+	}
+	if coreTotal == 0 || float64(coreChanged)/float64(coreTotal) > DefaultPatchMaxDriftRatio {
+		return false, maxObservedDelta, changedRatio, fmt.Sprintf("target core drifted (%.2f%% changed)", float64(coreChanged)*100/float64(max(coreTotal, 1)))
+	}
+	winW := min(embeddedCursorWindowSize, w)
+	winH := min(embeddedCursorWindowSize, h)
+	maxBoxChanged := 0
+	for y0 := 0; y0 <= h-winH; y0++ {
+		y1 := y0 + winH
+		for x0 := 0; x0 <= w-winW; x0++ {
+			x1 := x0 + winW
+			box := pref[y1*stride+x1] - pref[y0*stride+x1] - pref[y1*stride+x0] + pref[y0*stride+x0]
+			if box > maxBoxChanged {
+				maxBoxChanged = box
+			}
+		}
+	}
+	remainingRatio := float64(changed-maxBoxChanged) / float64(total)
+	if maxBoxChanged <= embeddedCursorMaxWindowPx && remainingRatio <= embeddedCursorMaxRemainRatio {
+		return true, maxObservedDelta, changedRatio, ""
+	}
+	return false, maxObservedDelta, changedRatio, ""
 }
 
 // PlanningWatch detects unexpected popups/screen mutations during model planning by comparing against
