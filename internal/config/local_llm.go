@@ -413,6 +413,32 @@ func modelFromPayload(payload map[string]any) string {
 	return m
 }
 
+func isDashScopeThinkingQwenModel(baseURL, model string) bool {
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	if host != "aliyuncs.com" && !strings.HasSuffix(host, ".aliyuncs.com") {
+		return false
+	}
+	m := strings.ToLower(strings.TrimSpace(model))
+	isQwenGen := strings.HasPrefix(m, "qwen3.5") ||
+		strings.HasPrefix(m, "qwen3.6") ||
+		strings.HasPrefix(m, "qwen3.7") ||
+		strings.HasPrefix(m, "qwen3.8") ||
+		strings.HasPrefix(m, "qwen4")
+	if !isQwenGen {
+		return false
+	}
+	for _, excl := range []string{"ocr", "asr", "tts", "audio", "livetranslate", "embedding", "rerank", "gui-"} {
+		if strings.Contains(m, excl) {
+			return false
+		}
+	}
+	return true
+}
+
 func usesThinkingTypeDisabled(baseURL, model string) bool {
 	if IsOpenCodeEndpoint(baseURL) {
 		return true
@@ -477,6 +503,9 @@ func ApplyDisableThinkingForModel(payload map[string]any, baseURL, model string,
 		payload["thinking"] = map[string]any{"type": "disabled"}
 		return true
 	}
+	if isDashScopeThinkingQwenModel(baseURL, model) {
+		payload["enable_thinking"] = false
+	}
 	payload["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
 	payload["think"] = false
 	return true
@@ -495,17 +524,12 @@ func ApplyLowThinkingForReflect(payload map[string]any, baseURL, model, configur
 		effort = normEffort
 	}
 	if IsOpenCodeEndpoint(baseURL) {
-		if usesThinkingTypeDisabled("", model) {
-			payload["thinking"] = map[string]any{"type": "enabled"}
-			delete(payload, "temperature")
-			return true, false
+		if normEffort == "medium" {
+			effort = "low"
 		}
-		if IsOpenAIMaxCompletionTokensModel(model) || IsMOSSReasoningModel(model) {
-			payload["reasoning_effort"] = effort
-			delete(payload, "temperature")
-			return false, true
-		}
-		return false, false
+		payload["reasoning_effort"] = effort
+		delete(payload, "temperature")
+		return false, true
 	}
 	if IsMOSSEndpoint(baseURL) ||
 		IsMOSSReasoningModel(model) ||
@@ -526,6 +550,11 @@ func ApplyLowThinkingForReflect(payload map[string]any, baseURL, model, configur
 	if !IsLoopbackEndpoint(baseURL) && usesThinkingTypeDisabled(baseURL, model) {
 		payload["thinking"] = map[string]any{"type": "enabled"}
 		delete(payload, "temperature")
+		return true, false
+	}
+	if isDashScopeThinkingQwenModel(baseURL, model) {
+		payload["enable_thinking"] = true
+		payload["thinking_budget"] = 1024
 		return true, false
 	}
 	if normEffort != "" && normEffort != "none" {
@@ -550,6 +579,8 @@ func StripInjectedDisableThinkingPayload(payload map[string]any, stripReasoningE
 	}
 	delete(payload, "thinking")
 	delete(payload, "think")
+	delete(payload, "enable_thinking")
+	delete(payload, "thinking_budget")
 	delete(payload, "chat_template_kwargs")
 	if stripReasoningEffort {
 		delete(payload, "reasoning_effort")

@@ -1782,7 +1782,7 @@ func IsOpenCodeEndpoint(rawURL string) bool {
 		return false
 	}
 	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
-	if host == "opencode.ai" || strings.HasSuffix(host, ".opencode.ai") {
+	if host == "opencode.ai" || strings.HasSuffix(host, ".opencode.ai") || strings.HasPrefix(host, "opencode.") {
 		return true
 	}
 	if !IsLoopbackHost(host) {

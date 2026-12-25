@@ -30,6 +30,7 @@ func TestV079OpenCodeGoRegistryAndHelpers(t *testing.T) {
 		"https://opencode.ai/inference/go/v1/chat/completions",
 		"https://opencode.ai/inference/go/openai/v1/chat/completions",
 		"https://api.opencode.ai./zen/go/v1/chat/completions",
+		"https://opencode.hicyou.de/v1/chat/completions",
 		"http://127.0.0.1:18080/inference/go/v1/chat/completions",
 		"http://127.0.0.1:18080/zen/go/v1/chat/completions",
 	} {
@@ -55,6 +56,10 @@ func TestV079OpenCodeGoRegistryAndHelpers(t *testing.T) {
 	safeRe := regexp.MustCompile(`^dive-[a-z0-9-]+$`)
 	hk1, hv1, ok1 := OpenCodeSessionHeader("https://opencode.ai/inference/go/v1/chat/completions", "plan", "")
 	hk2, hv2, ok2 := OpenCodeSessionHeader("https://opencode.ai/zen/go/v1/chat/completions", "plan", "")
+	hk3, hv3, ok3 := OpenCodeSessionHeader("https://opencode.hicyou.de/v1/chat/completions", "plan", "t1")
+	if !ok3 || hk3 != "x-opencode-session" || !safeRe.MatchString(hv3) {
+		t.Fatalf("expected x-opencode-session for opencode.hicyou.de, got (%q,%q,%v)", hk3, hv3, ok3)
+	}
 	if !ok1 || !ok2 || hk1 != "x-opencode-session" || hk2 != "x-opencode-session" {
 		t.Fatalf("unexpected header names/ok: (%q,%q,%v) (%q,%q,%v)", hk1, hv1, ok1, hk2, hv2, ok2)
 	}
@@ -151,6 +156,29 @@ func TestV079ApplyDisableThinkingForModelRouting(t *testing.T) {
 	}
 	if _, ok := deleg["thinking"].(map[string]any); !ok || deleg["think"] != nil {
 		t.Fatalf("expected delegated thinking={type:disabled} only, got %#v", deleg)
+	}
+
+	// Ensure ApplyLowThinkingForReflect matches opencode.hicyou.de and DashScope Qwen3.8/4 vs gui-plus.
+	ocRefl := map[string]any{"temperature": 0}
+	thinkInj, reInj := ApplyLowThinkingForReflect(ocRefl, "https://opencode.hicyou.de/v1/chat/completions", "deepseek-v4.1-flash", "", localCfg)
+	if thinkInj || !reInj || ocRefl["reasoning_effort"] != "low" {
+		t.Fatalf("opencode.hicyou.de reflect unexpected: think=%v re=%v payload=%#v", thinkInj, reInj, ocRefl)
+	}
+	if _, hasThink := ocRefl["thinking"]; hasThink {
+		t.Fatalf("opencode.hicyou.de reflect must not inject thinking field: %#v", ocRefl)
+	}
+	if _, hasTemp := ocRefl["temperature"]; hasTemp {
+		t.Fatalf("opencode.hicyou.de reflect must strip temperature: %#v", ocRefl)
+	}
+	qwRefl := map[string]any{"temperature": 0}
+	thinkInj, reInj = ApplyLowThinkingForReflect(qwRefl, "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "qwen3.8-flash", "", localCfg)
+	if !thinkInj || reInj || qwRefl["enable_thinking"] != true || qwRefl["thinking_budget"] != 1024 {
+		t.Fatalf("dashscope qwen3.8-flash reflect unexpected: think=%v re=%v payload=%#v", thinkInj, reInj, qwRefl)
+	}
+	guiRefl := map[string]any{"temperature": 0}
+	thinkInj, reInj = ApplyLowThinkingForReflect(guiRefl, "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "gui-plus", "", localCfg)
+	if thinkInj || reInj || guiRefl["enable_thinking"] != nil || guiRefl["thinking_budget"] != nil {
+		t.Fatalf("dashscope gui-plus reflect must not inject thinking fields: think=%v re=%v payload=%#v", thinkInj, reInj, guiRefl)
 	}
 
 	// Ensure bytes.Equal works cleanly for SecretKeyOpenCodeGoAPIKey round-trip in MemorySecretStore.
