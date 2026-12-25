@@ -1294,6 +1294,12 @@ func (e *darwinExecutor) ExecuteWithProgress(ctx context.Context, act domain.Act
 		if err := e.postMouse(kCGEventLeftMouseDown, act.TargetPoint, kCGMouseButtonLeft, 1); err != nil {
 			return domain.OutcomeFailed, broker.ExecProgress{}, err
 		}
+		for _, wp := range act.Waypoints {
+			if err := e.moveTo(ctx, wp, act.Speed, true); err != nil {
+				_ = e.postMouse(kCGEventLeftMouseUp, wp, kCGMouseButtonLeft, 1)
+				return domain.OutcomeUnknown, broker.ExecProgress{}, err
+			}
+		}
 		if err := e.moveTo(ctx, act.EndPoint, act.Speed, true); err != nil {
 			_ = e.postMouse(kCGEventLeftMouseUp, act.EndPoint, kCGMouseButtonLeft, 1)
 			return domain.OutcomeUnknown, broker.ExecProgress{}, err

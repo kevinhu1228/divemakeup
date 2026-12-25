@@ -4,16 +4,24 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"image"
 	"image/color"
 	"math"
+	"strings"
 
 	"github.com/web-casa/divemakeup/internal/domain"
 )
 
 const (
-	targetDigestVersion = "v2"
-	maxScanPixels       = 64_000_000
+	targetDigestVersion          = "v2"
+	observedGridVersion          = "obsgrid:v2"
+	observedGridSide             = 8
+	observedGridCellBytes        = 3
+	observedGridMinMatches       = 62 // >= 62/64 cells (96.875%)
+	observedGridCenterMinMatches = 15 // >= 15/16 center 4x4 cells
+	observedGridMaxChanDiff      = 6  // <= 6/255 direct 8-bit mean channel difference
+	maxScanPixels                = 64_000_000
 )
 
 // SelfPollutionConfig controls automated detection of own-overlay leakage into raw screen captures.
@@ -300,6 +308,125 @@ func ComputeScopedTargetDigest(
 		}
 	}
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
+}
+
+// ComputeObservedTargetGrid encodes a deterministic 8x8 quantized RGB grid around targetPx
+// bound to displayID, window instance identity, and exact clamped patch geometry.
+// The ASCII output contains no raw image bytes and is safe strictly for in-memory/IPC comparison
+// (never persisted to audit logs or telemetry).
+func ComputeObservedTargetGrid(
+	img image.Image,
+	displayID string,
+	win domain.WindowIdentity,
+	targetPx domain.Point,
+	halfSizePx int,
+) string {
+	if img == nil || !targetPx.Valid() {
+		return ""
+	}
+	if halfSizePx <= 0 {
+		halfSizePx = 48
+	}
+	if halfSizePx > 128 {
+		halfSizePx = 128
+	}
+	b := img.Bounds()
+	if b.Empty() {
+		return ""
+	}
+	if targetPx.X < float64(b.Min.X) || targetPx.X >= float64(b.Max.X) ||
+		targetPx.Y < float64(b.Min.Y) || targetPx.Y >= float64(b.Max.Y) {
+		return ""
+	}
+	cx := int(math.Floor(targetPx.X))
+	cy := int(math.Floor(targetPx.Y))
+	patch := image.Rect(cx-halfSizePx, cy-halfSizePx, cx+halfSizePx, cy+halfSizePx).Intersect(b)
+	if patch.Empty() {
+		return ""
+	}
+	pw, ph := patch.Dx(), patch.Dy()
+	var cells [observedGridSide * observedGridSide * observedGridCellBytes]byte
+	for gy := 0; gy < observedGridSide; gy++ {
+		y0 := patch.Min.Y + (gy*ph)/observedGridSide
+		y1 := patch.Min.Y + ((gy+1)*ph)/observedGridSide
+		if y1 <= y0 {
+			y1 = min(y0+1, patch.Max.Y)
+		}
+		for gx := 0; gx < observedGridSide; gx++ {
+			x0 := patch.Min.X + (gx*pw)/observedGridSide
+			x1 := patch.Min.X + ((gx+1)*pw)/observedGridSide
+			if x1 <= x0 {
+				x1 = min(x0+1, patch.Max.X)
+			}
+			var rSum, gSum, bSum, count uint64
+			for y := y0; y < y1; y++ {
+				for x := x0; x < x1; x++ {
+					c := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+					rSum += uint64(c.R)
+					gSum += uint64(c.G)
+					bSum += uint64(c.B)
+					count++
+				}
+			}
+			if count > 0 {
+				idx := (gy*observedGridSide + gx) * observedGridCellBytes
+				cells[idx] = uint8(rSum / count)
+				cells[idx+1] = uint8(gSum / count)
+				cells[idx+2] = uint8(bSum / count)
+			}
+		}
+	}
+	return fmt.Sprintf(
+		"%s|%s|%s|%d|%d|%d,%d,%d,%d|%s",
+		observedGridVersion,
+		hex.EncodeToString([]byte(displayID)),
+		hex.EncodeToString([]byte(win.WindowID)),
+		win.PID,
+		win.ProcessStartUnixNano,
+		patch.Min.X, patch.Min.Y, pw, ph,
+		hex.EncodeToString(cells[:]),
+	)
+}
+
+// ObservedTargetGridMatches verifies exact metadata identity (display, window instance, patch rect)
+// and compares direct 8-bit mean RGB cells: at least 62/64 total cells and at least 15/16 center
+// 4x4 cells must match within <= 6/255 per channel.
+func ObservedTargetGridMatches(gridA, gridB string) bool {
+	if gridA == "" || gridB == "" {
+		return false
+	}
+	partsA := strings.Split(gridA, "|")
+	partsB := strings.Split(gridB, "|")
+	if len(partsA) != 7 || len(partsB) != 7 || partsA[0] != observedGridVersion || partsB[0] != observedGridVersion {
+		return false
+	}
+	for i := 1; i < 6; i++ {
+		if partsA[i] != partsB[i] {
+			return false
+		}
+	}
+	rawA, errA := hex.DecodeString(partsA[6])
+	rawB, errB := hex.DecodeString(partsB[6])
+	wantLen := observedGridSide * observedGridSide * observedGridCellBytes
+	if errA != nil || errB != nil || len(rawA) != wantLen || len(rawB) != wantLen {
+		return false
+	}
+	matched := 0
+	centerMatched := 0
+	for i := 0; i < observedGridSide*observedGridSide; i++ {
+		off := i * observedGridCellBytes
+		if absDiffU8(rawA[off], rawB[off]) <= observedGridMaxChanDiff &&
+			absDiffU8(rawA[off+1], rawB[off+1]) <= observedGridMaxChanDiff &&
+			absDiffU8(rawA[off+2], rawB[off+2]) <= observedGridMaxChanDiff {
+			matched++
+			gx := i % observedGridSide
+			gy := i / observedGridSide
+			if gx >= 2 && gx <= 5 && gy >= 2 && gy <= 5 {
+				centerMatched++
+			}
+		}
+	}
+	return matched >= observedGridMinMatches && centerMatched >= observedGridCenterMinMatches
 }
 
 func writeLenPrefixed(h interface{ Write([]byte) (int, error) }, s string) {

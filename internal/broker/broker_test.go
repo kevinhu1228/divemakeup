@@ -1,12 +1,14 @@
 package broker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"math"
 	"os"
 	"path/filepath"
@@ -20,6 +22,7 @@ import (
 
 	"github.com/web-casa/divemakeup/internal/domain"
 	"github.com/web-casa/divemakeup/internal/ipc"
+	"github.com/web-casa/divemakeup/internal/privacy"
 )
 
 type fakeExecutor struct {
@@ -2094,5 +2097,176 @@ func TestDaemonApprovalWindowBoundsValidationAndRoleEnforcement(t *testing.T) {
 		Bounds:      validBounds,
 	}, nil); err == nil || !strings.Contains(err.Error(), ErrInvalidApproval.Error()) {
 		t.Fatalf("expected ErrInvalidApproval for expired challenge bounds, got %v", err)
+	}
+}
+
+func TestRelaxedSafeObservedTargetGridRepeatClickAndWaypoints(t *testing.T) {
+	encodeColor := func(c color.RGBA) []byte {
+		img := image.NewRGBA(image.Rect(0, 0, 300, 300))
+		for y := 0; y < 300; y++ {
+			for x := 0; x < 300; x++ {
+				img.SetRGBA(x, y, c)
+			}
+		}
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
+			t.Fatalf("encode jpeg: %v", err)
+		}
+		return buf.Bytes()
+	}
+	jpgA := encodeColor(color.RGBA{R: 30, G: 90, B: 200, A: 255})
+	jpgB := encodeColor(color.RGBA{R: 220, G: 130, B: 20, A: 255})
+	jpgC := encodeColor(color.RGBA{R: 200, G: 20, B: 40, A: 255})
+
+	win := domain.WindowIdentity{
+		WindowID:             "win-grid",
+		PID:                  410,
+		ProcessStartUnixNano: 4100,
+		AppID:                "com.example.lamp",
+		Title:                "Festival",
+		Bounds:               domain.Rect{X: 0, Y: 0, Width: 300, Height: 300},
+		Integrity:            domain.IntegrityMedium,
+	}
+	gridOf := func(raw []byte, pt domain.Point) string {
+		img, err := jpeg.Decode(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatalf("decode jpeg: %v", err)
+		}
+		return privacy.ComputeObservedTargetGrid(img, "", win, pt, 48)
+	}
+
+	var mu sync.Mutex
+	now := time.Now()
+	curCap := now
+	curJPG := jpgA
+	curDigest := "dig-a"
+	verifier := func(_ context.Context, p domain.ActionProposal) (domain.ObservationSnapshot, error) {
+		mu.Lock()
+		c, j, d := curCap, curJPG, curDigest
+		mu.Unlock()
+		return domain.ObservationSnapshot{
+			ObservationID:      "obs-" + d,
+			SessionID:          "sess-g",
+			Epoch:              p.Epoch,
+			DisplayRevision:    1,
+			TargetRevision:     1,
+			CapturedAt:         c,
+			EncodedJPEG:        j,
+			TargetRegionDigest: d,
+			ActiveWindow:       win,
+		}, nil
+	}
+	var gotPrompt ApprovalPrompt
+	exec := &fakeExecutor{}
+	b, err := NewSafetyBroker(Config{
+		SessionID:       "sess-g",
+		Executor:        exec,
+		Verifier:        verifier,
+		ApprovalSink:    func(p ApprovalPrompt) { gotPrompt = p },
+		Quiet:           NewQuietPeriodGuard(QuietPeriodConfig{}),
+		RelaxedApproval: true,
+		NowFn:           func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewSafetyBroker: %v", err)
+	}
+	b.SetTakeoverMonitorHealthy(true)
+	_ = b.AcquireWriteLease("rt-1", domain.RoleRuntime)
+
+	click := func(id string, pt domain.Point, obsGrid string, obsAt time.Time) domain.ActionProposal {
+		p := domain.ActionProposal{
+			SessionID:     "sess-g",
+			Epoch:         b.CurrentEpoch(),
+			PrincipalID:   "rt-1",
+			PrincipalRole: domain.RoleRuntime,
+			ActionID:      id,
+			ObservationID: "obs-req",
+			Action: domain.Action{
+				Kind:           domain.ActionClick,
+				TargetWindowID: "win-grid",
+				TargetPoint:    pt,
+				BaseRisk:       domain.RiskL2Interactive,
+				Summary:        "Cycle lamp",
+			},
+		}
+		if obsGrid != "" {
+			p.ObservedTargetGrid = obsGrid
+			p.ObservedAtUnixNano = obsAt.UTC().UnixNano()
+		}
+		return p
+	}
+
+	// 1. First click succeeds on frame A.
+	if res, err := b.Propose(context.Background(), click("g1", domain.Point{X: 150, Y: 150}, "", time.Time{})); err != nil || res.Outcome != domain.OutcomeVerified {
+		t.Fatalf("g1 failed: res=%+v err=%v", res, err)
+	}
+
+	// 2. relaxed_safe: planner observed updated frame B AFTER g1 dispatch, and live frame is B -> allowed without L3!
+	mu.Lock()
+	now = now.Add(80 * time.Millisecond)
+	obsTimeB := now
+	curCap = now
+	curJPG = jpgB
+	curDigest = "dig-b"
+	mu.Unlock()
+	if res, err := b.Propose(context.Background(), click("g2", domain.Point{X: 150, Y: 150}, gridOf(jpgB, domain.Point{X: 150, Y: 150}), obsTimeB)); err != nil || res.ApprovalRequired || res.Outcome != domain.OutcomeVerified {
+		t.Fatalf("expected relaxed_safe observed fresh morphed click to succeed, got res=%+v err=%v", res, err)
+	}
+
+	// 3. relaxed_safe: TOCTOU swap (planner saw B, live frame morphed to C before dispatch) -> MUST escalate L3!
+	mu.Lock()
+	now = now.Add(80 * time.Millisecond)
+	obsTimeSwap := now
+	curCap = now
+	curJPG = jpgC
+	curDigest = "dig-c"
+	mu.Unlock()
+	gotPrompt = ApprovalPrompt{}
+	if res, err := b.Propose(context.Background(), click("g3", domain.Point{X: 150, Y: 150}, gridOf(jpgB, domain.Point{X: 150, Y: 150}), obsTimeSwap)); err != nil || !res.ApprovalRequired || res.Reason != repeatClickEscalateReason || !gotPrompt.NeedsHand {
+		t.Fatalf("expected TOCTOU swap to escalate L3, got res=%+v prompt=%+v err=%v", res, gotPrompt, err)
+	}
+
+	// 4. standard tier: EVEN with matching ObservedTargetGrid on fresh frame -> MUST STILL escalate L3!
+	if err := b.SetApprovalTier(ApprovalTierStandard); err != nil {
+		t.Fatalf("set standard tier: %v", err)
+	}
+	stdObs := domain.ObservationSnapshot{
+		ObservationID:      "obs-std-b",
+		SessionID:          "sess-g",
+		Epoch:              b.CurrentEpoch(),
+		DisplayRevision:    1,
+		TargetRevision:     1,
+		CapturedAt:         now.Add(200 * time.Millisecond),
+		EncodedJPEG:        jpgB,
+		TargetRegionDigest: "dig-std-morphed",
+		ActiveWindow:       win,
+	}
+	if !b.shouldEscalateRepeatClick(click("g4", domain.Point{X: 150, Y: 150}, gridOf(jpgB, domain.Point{X: 150, Y: 150}), now.Add(150*time.Millisecond)), stdObs, false) {
+		t.Fatal("standard tier MUST escalate repeat click on changed digest even with matching ObservedTargetGrid")
+	}
+	// Reset to relaxed_safe to test out-of-window drag waypoint rejection.
+	if err := b.SetApprovalTier(ApprovalTierRelaxedSafe); err != nil {
+		t.Fatalf("restore relaxed_safe: %v", err)
+	}
+	b.HandleTakeover(domain.RevokeEscPause, "reset")
+	dragBad := domain.ActionProposal{
+		SessionID:     "sess-g",
+		Epoch:         b.CurrentEpoch(),
+		PrincipalID:   "rt-1",
+		PrincipalRole: domain.RoleRuntime,
+		ActionID:      "wp-oob",
+		ObservationID: "obs-wp",
+		Action: domain.Action{
+			Kind:           domain.ActionDrag,
+			TargetWindowID: "win-grid",
+			TargetPoint:    domain.Point{X: 50, Y: 50},
+			Waypoints:      []domain.Point{{X: 450, Y: 50}}, // outside 300x300 active window
+			EndPoint:       domain.Point{X: 200, Y: 200},
+			BaseRisk:       domain.RiskL2Interactive,
+			Summary:        "Drag with oob waypoint",
+		},
+	}
+	if _, err := b.Propose(context.Background(), dragBad); !errors.Is(err, ErrTargetVerification) {
+		t.Fatalf("expected ErrTargetVerification for out-of-bounds drag waypoint, got %v", err)
 	}
 }

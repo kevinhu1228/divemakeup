@@ -203,17 +203,17 @@ func TestV053CatalogAndPlannerBudgetBounds(t *testing.T) {
 	if cfg.Planner.SendImage {
 		t.Fatal("Planner.SendImage must default to false")
 	}
-	if DefaultPlannerMaxImagesPerTask != 16 {
-		t.Fatalf("DefaultPlannerMaxImagesPerTask = %d, want 16", DefaultPlannerMaxImagesPerTask)
+	if DefaultPlannerMaxImagesPerTask != 64 {
+		t.Fatalf("DefaultPlannerMaxImagesPerTask = %d, want 64", DefaultPlannerMaxImagesPerTask)
 	}
-	if DefaultPlannerMaxImageBytesPerTask != 8*1024*1024 {
-		t.Fatalf("DefaultPlannerMaxImageBytesPerTask = %d, want %d", DefaultPlannerMaxImageBytesPerTask, 8*1024*1024)
+	if DefaultPlannerMaxImageBytesPerTask != 32*1024*1024 {
+		t.Fatalf("DefaultPlannerMaxImageBytesPerTask = %d, want %d", DefaultPlannerMaxImageBytesPerTask, 32*1024*1024)
 	}
-	if cfg.Planner.EffectiveMaxImagesPerTask() != 16 {
-		t.Fatalf("EffectiveMaxImagesPerTask = %d, want 16", cfg.Planner.EffectiveMaxImagesPerTask())
+	if cfg.Planner.EffectiveMaxImagesPerTask() != 64 {
+		t.Fatalf("EffectiveMaxImagesPerTask = %d, want 64", cfg.Planner.EffectiveMaxImagesPerTask())
 	}
-	if cfg.Planner.EffectiveMaxImageBytesPerTask() != 8*1024*1024 {
-		t.Fatalf("EffectiveMaxImageBytesPerTask = %d, want %d", cfg.Planner.EffectiveMaxImageBytesPerTask(), 8*1024*1024)
+	if cfg.Planner.EffectiveMaxImageBytesPerTask() != 32*1024*1024 {
+		t.Fatalf("EffectiveMaxImageBytesPerTask = %d, want %d", cfg.Planner.EffectiveMaxImageBytesPerTask(), 32*1024*1024)
 	}
 	cfg.Planner.MaxImagesPerTask = MaxPlannerImagesPerTaskCeiling + 1
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "max_images_per_task") {

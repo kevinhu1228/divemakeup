@@ -750,6 +750,12 @@ func (e *windowsExecutor) ExecuteWithProgress(ctx context.Context, act domain.Ac
 		if err := e.sendInputs([]winInput{makeMouseInput(0, 0, 0, dragDown, extra)}); err != nil {
 			return domain.OutcomeFailed, broker.ExecProgress{}, err
 		}
+		for _, wp := range act.Waypoints {
+			if err := e.moveTo(ctx, wp, act.Speed); err != nil {
+				_ = e.sendInputs([]winInput{makeMouseInput(0, 0, 0, dragUp, extra)})
+				return domain.OutcomeUnknown, broker.ExecProgress{}, err
+			}
+		}
 		if err := e.moveTo(ctx, act.EndPoint, act.Speed); err != nil {
 			_ = e.sendInputs([]winInput{makeMouseInput(0, 0, 0, dragUp, extra)})
 			return domain.OutcomeUnknown, broker.ExecProgress{}, err

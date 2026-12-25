@@ -274,6 +274,12 @@ func (e *linuxExecutor) ExecuteWithProgress(ctx context.Context, act domain.Acti
 		if err := be.mouseButton("left", true); err != nil {
 			return domain.OutcomeFailed, broker.ExecProgress{}, err
 		}
+		for _, wp := range act.Waypoints {
+			if err := e.moveTo(ctx, be, wp, act.Speed); err != nil {
+				_ = be.mouseButton("left", false)
+				return domain.OutcomeUnknown, broker.ExecProgress{}, err
+			}
+		}
 		if err := e.moveTo(ctx, be, act.EndPoint, act.Speed); err != nil {
 			_ = be.mouseButton("left", false)
 			return domain.OutcomeUnknown, broker.ExecProgress{}, err

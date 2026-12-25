@@ -431,8 +431,17 @@ func buildFastActUserPromptText(req PlanRequest) string {
 }
 
 func appendChatUserMessage(msgs []map[string]any, txt string, imgJPEG []byte) []map[string]any {
+	return appendChatUserMessageWithImages(msgs, txt, imgJPEG)
+}
+
+func appendChatUserMessageWithImages(msgs []map[string]any, txt string, imgs ...[]byte) []map[string]any {
 	parts := []map[string]any{{"type": "text", "text": txt}}
-	if len(imgJPEG) > 0 {
+	hasImg := false
+	for _, imgJPEG := range imgs {
+		if len(imgJPEG) == 0 {
+			continue
+		}
+		hasImg = true
 		parts = append(parts, map[string]any{
 			"type": "image_url",
 			"image_url": map[string]string{
@@ -453,7 +462,7 @@ func appendChatUserMessage(msgs []map[string]any, txt string, imgJPEG []byte) []
 			return msgs
 		}
 	}
-	if len(imgJPEG) == 0 {
+	if !hasImg {
 		return append(msgs, map[string]any{"role": "user", "content": txt})
 	}
 	return append(msgs, map[string]any{"role": "user", "content": parts})
@@ -481,14 +490,15 @@ const (
 	defaultAnthropicVersion   = "2023-06-01"
 	classicSystemPrompt       = `You are Dive Makeup's bounded desktop planning model. Given the user's goal, active window metadata, interactive AX controls, and recent step transcript, choose the next desktop action (or a short deterministic micro-batch of 1 to 4 actions), request a read-only 2x zoom inspection of a dense UI region, recall an earlier archived screenshot read-only, ask a brief clarification question when blocked by ambiguity, or finish the task.
 Return ONLY valid JSON matching:
-{"done":false,"summary":"short step summary","thought":"brief reasoning","working_memory":"concise key facts/orders/constraints to remember","recall_step":0,"clarify_question":"","inspect_roi":null,"action":{"kind":"open_url|open_app|move|click|double_click|right_click|drag|scroll|text|press|hotkey|release|focus_window|wait","element_id":0,"x":0,"y":0,"end_x":0,"end_y":0,"delta_x":0,"delta_y":0,"wait_ms":0,"text":"","app":"","keys":[],"mouse_button":"","target_window_id":"","summary":""}}
+{"done":false,"summary":"short step summary","thought":"brief reasoning","working_memory":"concise key facts/orders/constraints to remember","recall_step":0,"clarify_question":"","inspect_roi":null,"action":{"kind":"open_url|open_app|move|click|double_click|right_click|drag|scroll|text|press|hotkey|release|focus_window|wait","element_id":0,"x":0,"y":0,"end_x":0,"end_y":0,"waypoints":[],"delta_x":0,"delta_y":0,"wait_ms":0,"wait_until_ms":0,"hold":false,"text":"","app":"","keys":[],"mouse_button":"","target_window_id":"","summary":""}}
 Or return a bounded single-turn sequence of 1..4 actions inside the current view via "actions":[ ... ] (preferred for deterministic chains like [click search input, text "query", press "return"], [hotkey ["command","l"], text "https://google.com", press "return"], or spreadsheet/form filling inside the same window such as [click target cell, text "value", press ["enter"]] or [text "value", press ["tab"], text "next_value", press ["enter"]]).
-Required fields: kind="open_url" MUST put the full http:// or https:// URL in "text" (and optional target browser name ONLY for kind="open_url" in "app", e.g. "Safari", "Google Chrome", "Brave Browser", "Firefox", "Microsoft Edge"; omit "app" when no specific browser is requested); kind="open_app" MUST put the application name in "text"; kind="text" requires non-empty "text"; kind="press" or "hotkey" requires non-empty "keys"; kind="focus_window" requires "target_window_id"; kind="wait" is a read-only pause for page loads/animations with optional integer "wait_ms" (default 1000, max 5000) and NO click coordinates, keys, text, app, or target_window_id.
+Required fields: kind="open_url" MUST put the full http:// or https:// URL in "text" (and optional target browser name ONLY for kind="open_url" in "app", e.g. "Safari", "Google Chrome", "Brave Browser", "Firefox", "Microsoft Edge"; omit "app" when no specific browser is requested); kind="open_app" MUST put the application name in "text"; kind="text" requires non-empty "text"; kind="press" or "hotkey" requires non-empty "keys"; kind="focus_window" requires "target_window_id"; kind="wait" is a read-only pause for page loads/animations with optional integer "wait_ms" (default 1000, max 5000) or "wait_until_ms" (task-elapsed monotonic deadline in ms; RTT is subtracted automatically) and NO click coordinates, keys, text, app, or target_window_id. Optional "hold":true keeps click/drag/press/hotkey held until a later "release" action. Optional "waypoints" (1..8 [x,y] points) adds curved/polyline path points on kind="drag".
 Prefer {"kind":"open_url","text":"https://..."} to open any HTTP/HTTPS URL directly in 1 step instead of multiple Spotlight/hotkey steps.
 When the user asks to open a website in a specific browser (including "open Safari and open Google"), do it in 1 step with {"kind":"open_url","text":"https://www.google.com","app":"Safari"} instead of emitting open_app before open_url.
 Prefer {"kind":"open_app","text":"App Name"} to launch or switch to an application directly in 1 step. When falling back to OS launchers: on macOS prefer "hotkey" with ["command","space"] (Spotlight), then "text" with the app name, then "hotkey" with ["return"]; on Windows prefer "hotkey" with ["win"] (Start search), then "text" with the app name, then "hotkey" with ["return"].
 When "Interactive Controls" are listed, prefer setting 1-based "element_id" on pointer actions (click, double_click, right_click, move) to hit the exact control center. When numbered blue Set-of-Marks badges [1]..[N] appear on the screenshot, each badge number corresponds 1:1 to element_id in "Interactive Controls".
 When a small black arrow cursor with a white outline is drawn on the screenshot, its tip marks the current system mouse cursor position.
+When a red crosshair with a white outline is drawn on the screenshot, its center marks where the previous pointer action landed so you can self-correct any pixel offset.
 To remember key facts, bindings, pending cells, or constraints across steps and compactions, update the optional concise "working_memory" string (<= 512 chars). To re-view an earlier step's archived full-frame screenshot read-only (zero OS action), set "recall_step" to that positive 1-based step number and omit "action"/"actions".
 To zoom into a small/dense area without performing any OS action, set "inspect_roi":{"x":0,"y":0,"width":200,"height":150} (in full-frame pixels) and omit "action"/"actions". When the prompt states "Inspect Zoom Active", return action coordinates ("x","y","end_x","end_y") in the zoomed image's pixel space (0..upscaled_w, 0..upscaled_h) and Dive Makeup will map them deterministically back to full-frame coordinates.
 If user clarification is needed, set "clarify_question" and omit "action"/"actions". If the goal is complete, set "done":true and omit "action"/"actions". Never fabricate verification of an unconfirmed action. Always write "summary", "thought", and "clarify_question" in the same language as the user's goal unless an explicit "Output language:" instruction is provided.`
@@ -524,6 +534,11 @@ type PlanRequest struct {
 	WorkingMemory    string                   // Optional bounded untrusted working-memory scratchpad (re-injected on single-turn or after compaction).
 	RecalledStepSeq  int                      // Optional 1-based prior step seq for a read-only recall_frame turn.
 	RecalledJPEG     []byte                   // Optional archived non-sensitive JPEG for RecalledStepSeq.
+	WaitMotionJPEG   []byte                   // Optional 2x2 chronological motion strip captured during the preceding wait.
+	TaskElapsedMS    int64                    // Optional monotonic milliseconds elapsed since task start.
+	FrameCapturedMS  int64                    // Optional monotonic capture time offset relative to task start.
+	LastPlannerRTTMS int64                    // Optional previous planner call RTT in milliseconds.
+	HasHeldInput     bool                     // True when a hold=true action is active without a subsequent release.
 	AdvisoryHint     string                   // Optional non-authoritative harness advisory (e.g. unchanged screen after verified step).
 	SkillGuidance    string                   // Optional bounded (<=800 rune) non-authoritative built-in starter skill reference steps.
 	OmitScreenshot   bool                     // When true (e.g. inline schema-repair retry), planners MUST omit screenshots.
@@ -563,10 +578,12 @@ type OpenAIToolCallWire struct {
 
 // OpenAIMessageWire models an OpenAI-compatible chat message preserving tool_calls and extra_content.
 type OpenAIMessageWire struct {
-	Role         string               `json:"role"`
-	Content      string               `json:"content,omitempty"`
-	ToolCalls    []OpenAIToolCallWire `json:"tool_calls,omitempty"`
-	ExtraContent json.RawMessage      `json:"extra_content,omitempty"`
+	Role             string               `json:"role"`
+	Content          string               `json:"content,omitempty"`
+	ReasoningContent string               `json:"reasoning_content,omitempty"`
+	Reasoning        string               `json:"reasoning,omitempty"`
+	ToolCalls        []OpenAIToolCallWire `json:"tool_calls,omitempty"`
+	ExtraContent     json.RawMessage      `json:"extra_content,omitempty"`
 }
 
 // Planner generates the next discrete desktop action or completion signal from an observation.
@@ -924,6 +941,10 @@ func buildUserPromptText(req PlanRequest) string {
 		b.WriteString(langInstr)
 	}
 	fmt.Fprintf(&b, "Step: %d\n", req.StepSeq)
+	if req.TaskElapsedMS > 0 || req.LastPlannerRTTMS > 0 || req.HasHeldInput {
+		fmt.Fprintf(&b, "Timing: task_elapsed_ms=%d frame_time_ms=%d last_rtt_ms=%d held_input=%t\n",
+			max(req.TaskElapsedMS, 0), max(req.FrameCapturedMS, 0), max(req.LastPlannerRTTMS, 0), req.HasHeldInput)
+	}
 	w := req.Observation.ActiveWindow
 	fmt.Fprintf(&b, "Active Window: id=%q app=%q title=%q bounds=(%.0f,%.0f %.0fx%.0f)\n",
 		w.WindowID, w.AppID, w.Title, w.Bounds.X, w.Bounds.Y, w.Bounds.Width, w.Bounds.Height)
@@ -959,6 +980,8 @@ func buildUserPromptText(req PlanRequest) string {
 	if req.RecalledStepSeq > 0 && len(req.RecalledJPEG) > 0 {
 		fmt.Fprintf(&b, "Historical Recall Active: the attached image is the archived read-only screenshot from earlier Step #%d (NOT the live screen). Extract needed visual facts into \"working_memory\", and do NOT click obsolete coordinates from Step #%d unless verified on the live screen.\n",
 			req.RecalledStepSeq, req.RecalledStepSeq)
+	} else if !req.OmitScreenshot && len(req.WaitMotionJPEG) > 0 && req.InspectTransform == nil && len(req.Observation.EncodedJPEG) > 0 {
+		b.WriteString("Wait Motion Strip Attached: image 1 shows 2x2 chronological motion frames captured during the preceding wait; image 2 is the current live full-resolution screen — ground ALL coordinates strictly on image 2.\n")
 	}
 	if req.InspectTransform != nil {
 		zt := req.InspectTransform
@@ -1383,8 +1406,8 @@ func (p *OpenAICompatPlanner) ReflectWithPrefix(ctx context.Context, req PrefixR
 	}
 	reflectUserText := buildReflectUserPromptText(req)
 	imgBytes := selectPlannerImageJPEG(PlanRequest{Observation: req.Observation, OmitScreenshot: req.OmitScreenshot})
-	msgs, wireImages, wireImgBytes := p.buildChatMessages(sysPrompt, req.PrefixTurns, reflectUserText, imgBytes, req.OmitScreenshot)
-	rawPlan, _, meta, err := p.sendChatPayload(reflectCtx, req.TaskID, msgs, imgBytes, wireImages > 0, req.OmitScreenshot, true, wireImages, wireImgBytes, keyCopy)
+	msgs, wireImages, wireImgBytes := p.buildChatMessages(sysPrompt, req.PrefixTurns, reflectUserText, nil, imgBytes, req.OmitScreenshot)
+	rawPlan, _, meta, err := p.sendChatPayload(reflectCtx, req.TaskID, msgs, imgBytes, wireImages > 0, req.OmitScreenshot, true, true, wireImages, wireImgBytes, keyCopy)
 	if err != nil {
 		return ReflectDecision{}, meta, wrapReflectTimeoutErr(ctx, reflectCtx, err)
 	}
@@ -1395,7 +1418,7 @@ func (p *OpenAICompatPlanner) ReflectWithPrefix(ctx context.Context, req PrefixR
 	return dec, meta, nil
 }
 
-func (p *OpenAICompatPlanner) buildChatMessages(sysPrompt string, history []PrefixTurn, userText string, activeImg []byte, omitImages bool) ([]map[string]any, int, int64) {
+func (p *OpenAICompatPlanner) buildChatMessages(sysPrompt string, history []PrefixTurn, userText string, extraImg, activeImg []byte, omitImages bool) ([]map[string]any, int, int64) {
 	myKey := p.TargetKey()
 	allowImg := p.sendImage && !omitImages && !config.IsKnownTextOnlyModel(p.model)
 	msgs := make([]map[string]any, 0, len(history)+2)
@@ -1406,13 +1429,20 @@ func (p *OpenAICompatPlanner) buildChatMessages(sysPrompt string, history []Pref
 	for _, turn := range history {
 		switch turn.Role {
 		case PrefixRoleUser:
-			var img []byte
-			if allowImg && !turn.SensitiveBlocked && len(turn.ImageJPEG) > 0 {
-				img = turn.ImageJPEG
-				wireImages++
-				wireImgBytes += base64EncodedBytes(int64(len(img)))
+			var imgs [][]byte
+			if allowImg && !turn.SensitiveBlocked {
+				if len(turn.ExtraImageJPEG) > 0 {
+					imgs = append(imgs, turn.ExtraImageJPEG)
+					wireImages++
+					wireImgBytes += base64EncodedBytes(int64(len(turn.ExtraImageJPEG)))
+				}
+				if len(turn.ImageJPEG) > 0 {
+					imgs = append(imgs, turn.ImageJPEG)
+					wireImages++
+					wireImgBytes += base64EncodedBytes(int64(len(turn.ImageJPEG)))
+				}
 			}
-			msgs = appendChatUserMessage(msgs, turn.Text, img)
+			msgs = appendChatUserMessageWithImages(msgs, turn.Text, imgs...)
 		case PrefixRoleAssistant:
 			if turn.Protocol != nil && turn.Protocol.Target.Equal(myKey) {
 				m := map[string]any{"role": "assistant"}
@@ -1442,18 +1472,22 @@ func (p *OpenAICompatPlanner) buildChatMessages(sysPrompt string, history []Pref
 		}
 	}
 
-	var curImg []byte
+	var curImgs [][]byte
 	if allowImg && len(activeImg) > 0 {
-		curImg = activeImg
+		if len(extraImg) > 0 {
+			curImgs = append(curImgs, extraImg)
+			wireImages++
+			wireImgBytes += base64EncodedBytes(int64(len(extraImg)))
+		}
+		curImgs = append(curImgs, activeImg)
 		wireImages++
 		wireImgBytes += base64EncodedBytes(int64(len(activeImg)))
 	}
-	msgs = appendChatUserMessage(msgs, userText, curImg)
+	msgs = appendChatUserMessageWithImages(msgs, userText, curImgs...)
 	return msgs, wireImages, wireImgBytes
 }
 
 func (p *OpenAICompatPlanner) execChat(ctx context.Context, req PlanRequest, sysPrompt string, history []PrefixTurn, isMultiTurn, isReflect, omitImages bool) (PlanDecision, PrefixCallMeta, error) {
-	_ = isReflect
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
@@ -1468,12 +1502,17 @@ func (p *OpenAICompatPlanner) execChat(ctx context.Context, req PlanRequest, sys
 		userText = buildFastActUserPromptText(req)
 	}
 	imgBytes := selectPlannerImageJPEG(req)
+	var extraImg []byte
+	if !omitImages && len(req.RecalledJPEG) == 0 && len(req.InspectJPEG) == 0 && len(req.WaitMotionJPEG) > 0 && len(imgBytes) > 0 {
+		extraImg = req.WaitMotionJPEG
+	}
 	if omitImages {
 		imgBytes = nil
+		extraImg = nil
 	}
-	msgs, wireImages, wireImgBytes := p.buildChatMessages(sysPrompt, history, userText, imgBytes, omitImages)
+	msgs, wireImages, wireImgBytes := p.buildChatMessages(sysPrompt, history, userText, extraImg, imgBytes, omitImages)
 	activeSentImg := p.sendImage && !omitImages && len(imgBytes) > 0 && !config.IsKnownTextOnlyModel(p.model)
-	rawPlan, extraContent, meta, err := p.sendChatPayload(ctx, req.TaskID, msgs, imgBytes, activeSentImg, omitImages, isMultiTurn, wireImages, wireImgBytes, keyCopy)
+	rawPlan, extraContent, meta, err := p.sendChatPayload(ctx, req.TaskID, msgs, imgBytes, activeSentImg, omitImages, isMultiTurn, isReflect, wireImages, wireImgBytes, keyCopy)
 	if err != nil {
 		return PlanDecision{}, meta, err
 	}
@@ -1575,6 +1614,9 @@ func rescaleNormalized1000Action(act *domain.Action, elemID int, ox, oy, w, h fl
 	act.TargetPoint = mapPt(act.TargetPoint)
 	if act.Kind == domain.ActionDrag {
 		act.EndPoint = mapPt(act.EndPoint)
+		for i := range act.Waypoints {
+			act.Waypoints[i] = mapPt(act.Waypoints[i])
+		}
 	}
 }
 
@@ -1620,16 +1662,20 @@ func rescaleNormalized1000Decision(dec *PlanDecision, req PlanRequest, activeImg
 	}
 }
 
-func (p *OpenAICompatPlanner) sendChatPayload(ctx context.Context, taskID string, msgs []map[string]any, activeImg []byte, activeSentImg, omitImages, isMultiTurn bool, wireImages int, wireImgBytes int64, keyCopy []byte) (string, json.RawMessage, PrefixCallMeta, error) {
+func (p *OpenAICompatPlanner) sendChatPayload(ctx context.Context, taskID string, msgs []map[string]any, activeImg []byte, activeSentImg, omitImages, isMultiTurn, isReflect bool, wireImages int, wireImgBytes int64, keyCopy []byte) (string, json.RawMessage, PrefixCallMeta, error) {
 	baseMeta := PrefixCallMeta{
 		ImagesInWire:   wireImages,
 		WireImageBytes: wireImgBytes,
 		Target:         p.TargetKey(),
 	}
+	maxTok := p.maxTokens
+	if isReflect && maxTok < 4096 {
+		maxTok = 4096
+	}
 	bodyObj := map[string]any{
 		"model":       p.model,
 		"temperature": 0,
-		"max_tokens":  p.maxTokens,
+		"max_tokens":  maxTok,
 		"response_format": map[string]string{
 			"type": "json_object",
 		},
@@ -1647,13 +1693,15 @@ func (p *OpenAICompatPlanner) sendChatPayload(ctx context.Context, taskID string
 	}
 	thinkingInjected := false
 	reasoningEffortInjected := false
-	if p.disableThinking {
+	if isReflect {
+		thinkingInjected, reasoningEffortInjected = config.ApplyLowThinkingForReflect(bodyObj, p.endpoint, p.model, p.reasoningEffort, config.LocalLLMConfig{})
+	} else if p.disableThinking {
 		thinkingInjected = config.ApplyDisableThinkingForModel(bodyObj, p.endpoint, p.model, config.LocalLLMConfig{})
 	} else if p.reasoningEffort != "" {
 		bodyObj["reasoning_effort"] = p.reasoningEffort
 		reasoningEffortInjected = true
 	}
-	config.ApplyOpenAICompatModelParams(bodyObj, p.endpoint, p.model, p.maxTokens, false)
+	config.ApplyOpenAICompatModelParams(bodyObj, p.endpoint, p.model, maxTok, false)
 
 	sendOnce := func(payload map[string]any) (int, time.Duration, []byte, error) {
 		rawReq, err := json.Marshal(payload)
@@ -1745,7 +1793,7 @@ func (p *OpenAICompatPlanner) sendChatPayload(ctx context.Context, taskID string
 					delete(retryObj, "response_format")
 					changed = true
 				}
-				if !strings.Contains(errLower, "reasoning_effort") {
+				if !isReflect && !strings.Contains(errLower, "reasoning_effort") {
 					retryObj["reasoning_effort"] = "low"
 					changed = true
 				}
@@ -1864,6 +1912,102 @@ func (p *OpenAICompatPlanner) sendChatPayload(ctx context.Context, taskID string
 	}
 	meta.RawAssistantText = verbatimAssistantText
 	if rawPlan == "" {
+		reasoningText := strings.TrimSpace(msg.ReasoningContent)
+		if reasoningText == "" {
+			reasoningText = strings.TrimSpace(msg.Reasoning)
+		}
+		if isReflect && reasoningText != "" && strings.EqualFold(strings.TrimSpace(parsed.Choices[0].FinishReason), "length") && ctx.Err() == nil {
+			redactedReasoning := telemetry.RedactPatterns(strings.ToValidUTF8(reasoningText, ""))
+			redactedReasoning = strings.Map(func(r rune) rune {
+				if (r < 0x20 && r != '\n' && r != '\t') || r == 0x7f {
+					return ' '
+				}
+				return r
+			}, redactedReasoning)
+			excerptRunes := []rune(redactedReasoning)
+			if len(excerptRunes) > 1500 {
+				excerptRunes = excerptRunes[len(excerptRunes)-1500:]
+			}
+			rescuePrompt := fmt.Sprintf("[Completed reasoning excerpt]\n%s\n\nOutput ONLY the final valid reflection JSON object with exact keys: goal_satisfied, should_continue, verified_progress, failure_diagnosis, next_action_plan.", string(excerptRunes))
+			rescueMsgs := []map[string]any{
+				{"role": "user", "content": rescuePrompt},
+			}
+			rescueMaxTok := 512
+			rescueObj := map[string]any{
+				"model":       p.model,
+				"temperature": 0,
+				"max_tokens":  rescueMaxTok,
+				"response_format": map[string]string{
+					"type": "json_object",
+				},
+				"messages": rescueMsgs,
+			}
+			if config.IsOpenAIMaxCompletionTokensModel(p.model) {
+				rescueMaxTok = 1024
+				rescueObj["max_tokens"] = rescueMaxTok
+				rescueObj["reasoning_effort"] = "low"
+			}
+			config.ApplyDisableThinkingForModel(rescueObj, p.endpoint, p.model, config.LocalLLMConfig{})
+			config.ApplyOpenAICompatModelParams(rescueObj, p.endpoint, p.model, rescueMaxTok, false)
+			rStatus, _, rRaw, rErr := sendOnce(rescueObj)
+			if rErr != nil && ctx.Err() != nil {
+				return "", nil, meta, ctx.Err()
+			}
+			if (rStatus == http.StatusBadRequest || rStatus == http.StatusUnprocessableEntity) && ctx.Err() == nil {
+				rescueRetry := clonePlannerBody(rescueObj)
+				delete(rescueRetry, "response_format")
+				delete(rescueRetry, "temperature")
+				config.StripInjectedDisableThinkingPayload(rescueRetry, true)
+				rStatus, _, rRaw, rErr = sendOnce(rescueRetry)
+				if rErr != nil && ctx.Err() != nil {
+					return "", nil, meta, ctx.Err()
+				}
+			}
+			if rErr == nil && rStatus >= 200 && rStatus < 300 {
+				var rParsed struct {
+					Choices []struct {
+						Message OpenAIMessageWire `json:"message"`
+					} `json:"choices"`
+					Usage struct {
+						PromptTokens        int64 `json:"prompt_tokens"`
+						CompletionTokens    int64 `json:"completion_tokens"`
+						PromptTokensDetails *struct {
+							CachedTokens *int64 `json:"cached_tokens"`
+						} `json:"prompt_tokens_details"`
+						PromptCacheHitTokens *int64 `json:"prompt_cache_hit_tokens"`
+					} `json:"usage"`
+				}
+				if json.Unmarshal(rRaw, &rParsed) == nil {
+					var rCached int64
+					if rParsed.Usage.PromptTokensDetails != nil && rParsed.Usage.PromptTokensDetails.CachedTokens != nil {
+						rCached = max(*rParsed.Usage.PromptTokensDetails.CachedTokens, 0)
+					} else if rParsed.Usage.PromptCacheHitTokens != nil {
+						rCached = max(*rParsed.Usage.PromptCacheHitTokens, 0)
+					}
+					recordUsageWithCache(
+						p.costTracker,
+						p.endpoint,
+						providerLabel,
+						p.model,
+						rParsed.Usage.PromptTokens,
+						rParsed.Usage.CompletionTokens,
+						rCached,
+						0,
+						0,
+					)
+					meta.PromptTokens += max(rParsed.Usage.PromptTokens, 0)
+					meta.OutputTokens += max(rParsed.Usage.CompletionTokens, 0)
+					meta.CachedReadTokens += rCached
+					if len(rParsed.Choices) > 0 {
+						rescued := strings.TrimSpace(rParsed.Choices[0].Message.Content)
+						if rescued != "" {
+							meta.RawAssistantText = rescued
+							return rescued, extraContent, meta, nil
+						}
+					}
+				}
+			}
+		}
 		if strings.EqualFold(strings.TrimSpace(parsed.Choices[0].FinishReason), "length") {
 			return "", nil, meta, errors.New("classic openai: completion truncated by max_tokens during reasoning (finish_reason=length)")
 		}
@@ -1985,9 +2129,12 @@ func anthropicActionSchemaProperties() map[string]any {
 		"y":                map[string]string{"type": "number", "description": "Target Y coordinate."},
 		"end_x":            map[string]string{"type": "number", "description": "Drag end X coordinate."},
 		"end_y":            map[string]string{"type": "number", "description": "Drag end Y coordinate."},
+		"waypoints":        map[string]any{"type": "array", "description": "Optional 1..8 intermediate [x,y] points for curved/polyline drag.", "maxItems": domain.MaxActionWaypoints, "items": map[string]any{"type": "array", "items": map[string]string{"type": "number"}, "minItems": 2, "maxItems": 2}},
 		"delta_x":          map[string]string{"type": "number", "description": "Horizontal scroll delta (non-zero for horizontal scroll)."},
 		"delta_y":          map[string]string{"type": "number", "description": "Vertical scroll delta (non-zero for vertical scroll)."},
 		"wait_ms":          map[string]string{"type": "integer", "description": "Read-only wait duration in milliseconds (1..5000, default 1000) ONLY for kind=\"wait\"."},
+		"wait_until_ms":    map[string]string{"type": "integer", "description": "Optional monotonic task-elapsed deadline in ms for kind=\"wait\" (auto-subtracts inference RTT)."},
+		"hold":             map[string]string{"type": "boolean", "description": "Optional hold flag for click, drag, press, or hotkey until a subsequent release action."},
 		"text":             map[string]string{"type": "string", "description": "Required payload: for kind=\"open_url\" put the full https://... (or http://...) URL here; for kind=\"open_app\" put the application name here; for kind=\"text\" put the exact text to type here."},
 		"app":              map[string]string{"type": "string", "description": "Optional target browser name ONLY for kind=\"open_url\" (e.g. \"Safari\", \"Google Chrome\", \"Brave Browser\", \"Firefox\", \"Microsoft Edge\"); omit when no specific browser is requested."},
 		"keys":             map[string]any{"type": "array", "items": map[string]string{"type": "string"}, "description": "Required non-empty key list for kind=\"press\" or kind=\"hotkey\"."},
@@ -2252,7 +2399,7 @@ func extractAnthropicToolUseIDsRaw(blocks []json.RawMessage) []string {
 	return ids
 }
 
-func (p *AnthropicCompatPlanner) buildAnthropicMessages(history []PrefixTurn, userText string, activeImg []byte, omitImages, addHistoryBreakpoint bool) ([]map[string]any, int, int64) {
+func (p *AnthropicCompatPlanner) buildAnthropicMessages(history []PrefixTurn, userText string, extraImg, activeImg []byte, omitImages, addHistoryBreakpoint bool) ([]map[string]any, int, int64) {
 	myKey := p.TargetKey()
 	allowImg := p.sendImage && !omitImages
 	msgs := make([]map[string]any, 0, len(history)+1)
@@ -2318,17 +2465,31 @@ func (p *AnthropicCompatPlanner) buildAnthropicMessages(history []PrefixTurn, us
 				blocks = append(blocks, flushToolResults(prefID, resText)...)
 			}
 			blocks = append(blocks, map[string]any{"type": "text", "text": txt})
-			if allowImg && !turn.SensitiveBlocked && len(turn.ImageJPEG) > 0 {
-				wireImages++
-				wireImgBytes += base64EncodedBytes(int64(len(turn.ImageJPEG)))
-				blocks = append(blocks, map[string]any{
-					"type": "image",
-					"source": map[string]string{
-						"type":       "base64",
-						"media_type": "image/jpeg",
-						"data":       base64.StdEncoding.EncodeToString(turn.ImageJPEG),
-					},
-				})
+			if allowImg && !turn.SensitiveBlocked {
+				if len(turn.ExtraImageJPEG) > 0 {
+					wireImages++
+					wireImgBytes += base64EncodedBytes(int64(len(turn.ExtraImageJPEG)))
+					blocks = append(blocks, map[string]any{
+						"type": "image",
+						"source": map[string]string{
+							"type":       "base64",
+							"media_type": "image/jpeg",
+							"data":       base64.StdEncoding.EncodeToString(turn.ExtraImageJPEG),
+						},
+					})
+				}
+				if len(turn.ImageJPEG) > 0 {
+					wireImages++
+					wireImgBytes += base64EncodedBytes(int64(len(turn.ImageJPEG)))
+					blocks = append(blocks, map[string]any{
+						"type": "image",
+						"source": map[string]string{
+							"type":       "base64",
+							"media_type": "image/jpeg",
+							"data":       base64.StdEncoding.EncodeToString(turn.ImageJPEG),
+						},
+					})
+				}
 			}
 			msgs = appendAnthropicMessage(msgs, "user", blocks)
 		}
@@ -2340,6 +2501,18 @@ func (p *AnthropicCompatPlanner) buildAnthropicMessages(history []PrefixTurn, us
 	}
 	curBlocks = append(curBlocks, map[string]any{"type": "text", "text": userText})
 	if allowImg && len(activeImg) > 0 {
+		if len(extraImg) > 0 {
+			wireImages++
+			wireImgBytes += base64EncodedBytes(int64(len(extraImg)))
+			curBlocks = append(curBlocks, map[string]any{
+				"type": "image",
+				"source": map[string]string{
+					"type":       "base64",
+					"media_type": "image/jpeg",
+					"data":       base64.StdEncoding.EncodeToString(extraImg),
+				},
+			})
+		}
 		wireImages++
 		wireImgBytes += base64EncodedBytes(int64(len(activeImg)))
 		curBlocks = append(curBlocks, map[string]any{
@@ -2411,7 +2584,7 @@ func (p *AnthropicCompatPlanner) ReflectWithPrefix(ctx context.Context, req Pref
 	if req.OmitScreenshot {
 		imgBytes = nil
 	}
-	msgs, wireImages, wireImgBytes := p.buildAnthropicMessages(req.PrefixTurns, reflectUserText, imgBytes, req.OmitScreenshot, true)
+	msgs, wireImages, wireImgBytes := p.buildAnthropicMessages(req.PrefixTurns, reflectUserText, nil, imgBytes, req.OmitScreenshot, true)
 	rawBlocks, meta, err := p.sendAnthropicPayload(reflectCtx, req.TaskID, sysPrompt, msgs, imgBytes, p.sendImage && !req.OmitScreenshot && len(imgBytes) > 0, true, wireImages, wireImgBytes, keyCopy)
 	if err != nil {
 		return ReflectDecision{}, meta, wrapReflectTimeoutErr(ctx, reflectCtx, err)
@@ -2459,10 +2632,15 @@ func (p *AnthropicCompatPlanner) execAnthropic(ctx context.Context, req PlanRequ
 		userText = buildFastActUserPromptText(req)
 	}
 	imgBytes := selectPlannerImageJPEG(req)
+	var extraImg []byte
+	if !omitImages && len(req.RecalledJPEG) == 0 && len(req.InspectJPEG) == 0 && len(req.WaitMotionJPEG) > 0 && len(imgBytes) > 0 {
+		extraImg = req.WaitMotionJPEG
+	}
 	if omitImages {
 		imgBytes = nil
+		extraImg = nil
 	}
-	msgs, wireImages, wireImgBytes := p.buildAnthropicMessages(history, userText, imgBytes, omitImages, isMultiTurn)
+	msgs, wireImages, wireImgBytes := p.buildAnthropicMessages(history, userText, extraImg, imgBytes, omitImages, isMultiTurn)
 	activeSentImg := p.sendImage && !omitImages && len(imgBytes) > 0
 	rawBlocks, meta, err := p.sendAnthropicPayload(ctx, req.TaskID, sysPrompt, msgs, imgBytes, activeSentImg, isMultiTurn, wireImages, wireImgBytes, keyCopy)
 	if err != nil {
@@ -2921,8 +3099,8 @@ func (p *OpenAIResponsesPlanner) ReflectWithPrefix(ctx context.Context, req Pref
 	if req.OmitScreenshot {
 		imgBytes = nil
 	}
-	items, wireImages, wireImgBytes := p.buildResponsesInput(sysPrompt, req.PrefixTurns, reflectUserText, imgBytes, true, req.OmitScreenshot)
-	txt, refused, meta, err := p.sendResponsesPayload(reflectCtx, req.TaskID, sysPrompt, items, imgBytes, p.sendImage && !req.OmitScreenshot && len(imgBytes) > 0, true, wireImages, wireImgBytes, keyCopy)
+	items, wireImages, wireImgBytes := p.buildResponsesInput(sysPrompt, req.PrefixTurns, reflectUserText, nil, imgBytes, true, req.OmitScreenshot)
+	txt, refused, meta, err := p.sendResponsesPayload(reflectCtx, req.TaskID, sysPrompt, items, imgBytes, p.sendImage && !req.OmitScreenshot && len(imgBytes) > 0, true, true, wireImages, wireImgBytes, keyCopy)
 	if err != nil {
 		return ReflectDecision{}, meta, wrapReflectTimeoutErr(ctx, reflectCtx, err)
 	}
@@ -2936,7 +3114,7 @@ func (p *OpenAIResponsesPlanner) ReflectWithPrefix(ctx context.Context, req Pref
 	return dec, meta, nil
 }
 
-func (p *OpenAIResponsesPlanner) buildResponsesInput(sysPrompt string, history []PrefixTurn, userText string, activeImg []byte, isMultiTurn, omitImages bool) ([]map[string]any, int, int64) {
+func (p *OpenAIResponsesPlanner) buildResponsesInput(sysPrompt string, history []PrefixTurn, userText string, extraImg, activeImg []byte, isMultiTurn, omitImages bool) ([]map[string]any, int, int64) {
 	myKey := p.TargetKey()
 	allowImg := p.sendImage && !omitImages
 	items := make([]map[string]any, 0, len(history)+2)
@@ -2955,13 +3133,23 @@ func (p *OpenAIResponsesPlanner) buildResponsesInput(sysPrompt string, history [
 		switch turn.Role {
 		case PrefixRoleUser:
 			parts := []map[string]any{{"type": "input_text", "text": turn.Text}}
-			if allowImg && !turn.SensitiveBlocked && len(turn.ImageJPEG) > 0 {
-				wireImages++
-				wireImgBytes += base64EncodedBytes(int64(len(turn.ImageJPEG)))
-				parts = append(parts, map[string]any{
-					"type":      "input_image",
-					"image_url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(turn.ImageJPEG),
-				})
+			if allowImg && !turn.SensitiveBlocked {
+				if len(turn.ExtraImageJPEG) > 0 {
+					wireImages++
+					wireImgBytes += base64EncodedBytes(int64(len(turn.ExtraImageJPEG)))
+					parts = append(parts, map[string]any{
+						"type":      "input_image",
+						"image_url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(turn.ExtraImageJPEG),
+					})
+				}
+				if len(turn.ImageJPEG) > 0 {
+					wireImages++
+					wireImgBytes += base64EncodedBytes(int64(len(turn.ImageJPEG)))
+					parts = append(parts, map[string]any{
+						"type":      "input_image",
+						"image_url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(turn.ImageJPEG),
+					})
+				}
 			}
 			items = appendResponsesUserMessage(items, parts)
 		case PrefixRoleAssistant:
@@ -2982,6 +3170,14 @@ func (p *OpenAIResponsesPlanner) buildResponsesInput(sysPrompt string, history [
 	}
 	curParts := []map[string]any{{"type": "input_text", "text": userText}}
 	if allowImg && len(activeImg) > 0 {
+		if len(extraImg) > 0 {
+			wireImages++
+			wireImgBytes += base64EncodedBytes(int64(len(extraImg)))
+			curParts = append(curParts, map[string]any{
+				"type":      "input_image",
+				"image_url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(extraImg),
+			})
+		}
 		wireImages++
 		wireImgBytes += base64EncodedBytes(int64(len(activeImg)))
 		curParts = append(curParts, map[string]any{
@@ -3008,12 +3204,17 @@ func (p *OpenAIResponsesPlanner) execResponses(ctx context.Context, req PlanRequ
 		userText = buildFastActUserPromptText(req)
 	}
 	imgBytes := selectPlannerImageJPEG(req)
+	var extraImg []byte
+	if !omitImages && len(req.RecalledJPEG) == 0 && len(req.InspectJPEG) == 0 && len(req.WaitMotionJPEG) > 0 && len(imgBytes) > 0 {
+		extraImg = req.WaitMotionJPEG
+	}
 	if omitImages {
 		imgBytes = nil
+		extraImg = nil
 	}
-	items, wireImages, wireImgBytes := p.buildResponsesInput(sysPrompt, history, userText, imgBytes, isMultiTurn, omitImages)
+	items, wireImages, wireImgBytes := p.buildResponsesInput(sysPrompt, history, userText, extraImg, imgBytes, isMultiTurn, omitImages)
 	activeSentImg := p.sendImage && !omitImages && len(imgBytes) > 0
-	txt, refused, meta, err := p.sendResponsesPayload(ctx, req.TaskID, sysPrompt, items, imgBytes, activeSentImg, isMultiTurn, wireImages, wireImgBytes, keyCopy)
+	txt, refused, meta, err := p.sendResponsesPayload(ctx, req.TaskID, sysPrompt, items, imgBytes, activeSentImg, isMultiTurn, false, wireImages, wireImgBytes, keyCopy)
 	if err != nil {
 		return PlanDecision{}, meta, err
 	}
@@ -3027,17 +3228,21 @@ func (p *OpenAIResponsesPlanner) execResponses(ctx context.Context, req PlanRequ
 	return dec, meta, nil
 }
 
-func (p *OpenAIResponsesPlanner) sendResponsesPayload(ctx context.Context, taskID, sysPrompt string, items []map[string]any, activeImg []byte, activeSentImg, isMultiTurn bool, wireImages int, wireImgBytes int64, keyCopy []byte) (string, bool, PrefixCallMeta, error) {
+func (p *OpenAIResponsesPlanner) sendResponsesPayload(ctx context.Context, taskID, sysPrompt string, items []map[string]any, activeImg []byte, activeSentImg, isMultiTurn, isReflect bool, wireImages int, wireImgBytes int64, keyCopy []byte) (string, bool, PrefixCallMeta, error) {
 	baseMeta := PrefixCallMeta{
 		ImagesInWire:   wireImages,
 		WireImageBytes: wireImgBytes,
 		Target:         p.TargetKey(),
 	}
+	maxOutTok := p.maxTokens
+	if isReflect && maxOutTok < 4096 {
+		maxOutTok = 4096
+	}
 	bodyObj := map[string]any{
 		"model":             p.model,
 		"store":             false,
 		"temperature":       0,
-		"max_output_tokens": p.maxTokens,
+		"max_output_tokens": maxOutTok,
 		"text": map[string]any{
 			"format": map[string]string{"type": "json_object"},
 		},
@@ -3054,7 +3259,14 @@ func (p *OpenAIResponsesPlanner) sendResponsesPayload(ctx context.Context, taskI
 	// Pass maxTokens=0 so max_output_tokens is preserved while temperature is stripped for o*/gpt-5*/gpt-6*.
 	config.ApplyOpenAICompatModelParams(bodyObj, p.endpoint, p.model, 0, false)
 	reasoningInjected := false
-	if !p.disableThinking && p.reasoningEffort != "" {
+	if isReflect && (config.IsOpenAIMaxCompletionTokensModel(p.model) || (p.reasoningEffort != "" && !strings.EqualFold(strings.TrimSpace(p.reasoningEffort), "none"))) {
+		effort := strings.ToLower(strings.TrimSpace(p.reasoningEffort))
+		if effort != "medium" && effort != "high" {
+			effort = "low"
+		}
+		bodyObj["reasoning"] = map[string]any{"effort": effort}
+		reasoningInjected = true
+	} else if !p.disableThinking && p.reasoningEffort != "" {
 		bodyObj["reasoning"] = map[string]any{"effort": p.reasoningEffort}
 		reasoningInjected = true
 	}

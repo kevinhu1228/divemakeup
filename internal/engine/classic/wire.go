@@ -42,6 +42,9 @@ type ActionWire struct {
 	DeltaX         float64         `json:"delta_x,omitempty"`
 	DeltaY         float64         `json:"delta_y,omitempty"`
 	WaitMS         int             `json:"wait_ms,omitempty"`
+	WaitUntilMS    int             `json:"wait_until_ms,omitempty"`
+	Hold           bool            `json:"hold,omitempty"`
+	Waypoints      []domain.Point  `json:"waypoints,omitempty"`
 	Text           string          `json:"text,omitempty"`
 	Keys           []string        `json:"keys,omitempty"`
 	MouseButton    string          `json:"mouse_button,omitempty"`
@@ -98,6 +101,9 @@ func (a *ActionWire) UnmarshalJSON(data []byte) error {
 		DeltaX         float64         `json:"delta_x,omitempty"`
 		DeltaY         float64         `json:"delta_y,omitempty"`
 		WaitMS         json.RawMessage `json:"wait_ms,omitempty"`
+		WaitUntilMS    json.RawMessage `json:"wait_until_ms,omitempty"`
+		Hold           json.RawMessage `json:"hold,omitempty"`
+		Waypoints      json.RawMessage `json:"waypoints,omitempty"`
 		Text           json.RawMessage `json:"text,omitempty"`
 		Keys           []string        `json:"keys,omitempty"`
 		MouseButton    json.RawMessage `json:"mouse_button,omitempty"`
@@ -157,6 +163,22 @@ func (a *ActionWire) UnmarshalJSON(data []byte) error {
 			return fmt.Errorf("invalid integer field \"wait_ms\": %w", err)
 		}
 	}
+	var waitUntilMS int
+	if trimmedWU := bytes.TrimSpace(rw.WaitUntilMS); len(trimmedWU) > 0 && !bytes.Equal(trimmedWU, []byte("null")) {
+		if err := json.Unmarshal(trimmedWU, &waitUntilMS); err != nil {
+			return fmt.Errorf("invalid integer field \"wait_until_ms\": %w", err)
+		}
+	}
+	var hold bool
+	if trimmedHold := bytes.TrimSpace(rw.Hold); len(trimmedHold) > 0 && !bytes.Equal(trimmedHold, []byte("null")) {
+		if err := json.Unmarshal(trimmedHold, &hold); err != nil {
+			return fmt.Errorf("invalid boolean field \"hold\": %w", err)
+		}
+	}
+	waypoints, err := parseWaypointsWire(rw.Waypoints)
+	if err != nil {
+		return err
+	}
 	*a = ActionWire{
 		Kind:           extractWireString(rw.Kind),
 		ElementID:      rw.ElementID,
@@ -167,6 +189,9 @@ func (a *ActionWire) UnmarshalJSON(data []byte) error {
 		DeltaX:         rw.DeltaX,
 		DeltaY:         rw.DeltaY,
 		WaitMS:         waitMS,
+		WaitUntilMS:    waitUntilMS,
+		Hold:           hold,
+		Waypoints:      waypoints,
 		Text:           extractWireString(rw.Text),
 		Keys:           rw.Keys,
 		MouseButton:    extractWireString(rw.MouseButton),
@@ -357,9 +382,12 @@ func (a ActionWire) toDomainAction() (domain.Action, error) {
 		Kind:           domain.ActionKind(kind),
 		TargetPoint:    domain.Point{X: a.X, Y: a.Y},
 		EndPoint:       domain.Point{X: a.EndX, Y: a.EndY},
+		Waypoints:      a.Waypoints,
 		DeltaX:         a.DeltaX,
 		DeltaY:         a.DeltaY,
 		WaitMS:         a.WaitMS,
+		WaitUntilMS:    a.WaitUntilMS,
+		Hold:           a.Hold,
 		Text:           a.resolveText(),
 		App:            app,
 		Keys:           a.Keys,
@@ -367,6 +395,26 @@ func (a ActionWire) toDomainAction() (domain.Action, error) {
 		TargetWindowID: strings.TrimSpace(a.TargetWindowID),
 		DisplayID:      strings.TrimSpace(a.DisplayID),
 		Summary:        sanitizePlannerText(a.Summary),
+	}
+	if act.Hold {
+		switch act.Kind {
+		case domain.ActionClick, domain.ActionDrag, domain.ActionPress, domain.ActionHotkey:
+		default:
+			return domain.Action{}, &SchemaValidationError{Reason: fmt.Sprintf("hold=true is only allowed for click, drag, press, or hotkey (got %q)", act.Kind)}
+		}
+	}
+	if len(act.Waypoints) > 0 {
+		if act.Kind != domain.ActionDrag {
+			return domain.Action{}, &SchemaValidationError{Reason: "waypoints are only allowed for kind=\"drag\""}
+		}
+		if len(act.Waypoints) > domain.MaxActionWaypoints {
+			return domain.Action{}, &SchemaValidationError{Reason: fmt.Sprintf("waypoints length %d exceeds maximum %d", len(act.Waypoints), domain.MaxActionWaypoints)}
+		}
+		for i, wp := range act.Waypoints {
+			if !wp.Valid() {
+				return domain.Action{}, &SchemaValidationError{Reason: fmt.Sprintf("waypoints[%d] must have finite x,y coordinates", i)}
+			}
+		}
 	}
 	if act.Kind == domain.ActionWait {
 		if a.ElementID != 0 {
@@ -378,10 +426,56 @@ func (a ActionWire) toDomainAction() (domain.Action, error) {
 		if err := act.Validate(); err != nil {
 			return domain.Action{}, &SchemaValidationError{Reason: err.Error()}
 		}
-	} else if act.WaitMS != 0 {
-		return domain.Action{}, &SchemaValidationError{Reason: "wait_ms is only allowed for kind=\"wait\""}
+	} else {
+		if act.WaitMS != 0 {
+			return domain.Action{}, &SchemaValidationError{Reason: "wait_ms is only allowed for kind=\"wait\""}
+		}
+		if act.WaitUntilMS != 0 {
+			return domain.Action{}, &SchemaValidationError{Reason: "wait_until_ms is only allowed for kind=\"wait\""}
+		}
 	}
 	return act, nil
+}
+
+func parseWaypointsWire(raw json.RawMessage) ([]domain.Point, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(trimmed, &items); err != nil {
+		return nil, fmt.Errorf("invalid \"waypoints\" array: %w", err)
+	}
+	if len(items) == 0 {
+		return nil, nil
+	}
+	if len(items) > domain.MaxActionWaypoints {
+		return nil, fmt.Errorf("waypoints length %d exceeds maximum %d", len(items), domain.MaxActionWaypoints)
+	}
+	out := make([]domain.Point, 0, len(items))
+	for i, item := range items {
+		it := bytes.TrimSpace(item)
+		if len(it) == 0 {
+			return nil, fmt.Errorf("waypoints[%d] is empty", i)
+		}
+		if it[0] == '[' {
+			var pair []float64
+			if err := json.Unmarshal(it, &pair); err != nil || len(pair) != 2 || !isFiniteFloat(pair[0]) || !isFiniteFloat(pair[1]) {
+				return nil, fmt.Errorf("waypoints[%d] must be [x,y] with 2 finite numbers", i)
+			}
+			out = append(out, domain.Point{X: pair[0], Y: pair[1]})
+			continue
+		}
+		var obj struct {
+			X *float64 `json:"x"`
+			Y *float64 `json:"y"`
+		}
+		if err := json.Unmarshal(it, &obj); err != nil || obj.X == nil || obj.Y == nil || !isFiniteFloat(*obj.X) || !isFiniteFloat(*obj.Y) {
+			return nil, fmt.Errorf("waypoints[%d] must be {x,y} with finite coordinates", i)
+		}
+		out = append(out, domain.Point{X: *obj.X, Y: *obj.Y})
+	}
+	return out, nil
 }
 
 // ToDecision converts PlanWire into a validated PlanDecision.
@@ -549,6 +643,14 @@ func validatePlannedActionFields(act domain.Action, elemID int, bi int, maxAX in
 			!isFiniteFloat(act.EndPoint.X) || !isFiniteFloat(act.EndPoint.Y) {
 			return &SchemaValidationError{Reason: fmt.Sprintf("action[%d] drag requires finite x, y, end_x, and end_y coordinates", bi)}
 		}
+		if len(act.Waypoints) > domain.MaxActionWaypoints {
+			return &SchemaValidationError{Reason: fmt.Sprintf("action[%d] drag waypoints length %d exceeds maximum %d", bi, len(act.Waypoints), domain.MaxActionWaypoints)}
+		}
+		for wi, wp := range act.Waypoints {
+			if !wp.Valid() {
+				return &SchemaValidationError{Reason: fmt.Sprintf("action[%d] drag waypoints[%d] must have finite x,y coordinates", bi, wi)}
+			}
+		}
 	case domain.ActionScroll:
 		if elemID != 0 {
 			if elemID < 1 || elemID > maxAX {
@@ -607,7 +709,7 @@ func validatePlannedBatch(actions []domain.Action, elemIDs []int, maxAX int) err
 func formatSchemaRepairHint(err error) string {
 	detail := sanitizePlannerText(err.Error())
 	return fmt.Sprintf(
-		"Schema repair required (previous reply rejected before execution): %s. Return ONLY valid JSON matching the schema with all required fields: kind=\"open_url\" puts full http/https URL in \"text\" (and optional target browser name in \"app\"); kind=\"open_app\" puts valid application name in \"text\"; kind=\"text\" requires non-empty \"text\"; kind=\"press\"/\"hotkey\" require non-empty \"keys\"; kind=\"focus_window\" requires \"target_window_id\"; kind=\"wait\" accepts optional integer \"wait_ms\" (0..%d, default %d) with zero coordinates/keys/text; pointer/drag/scroll require explicit finite x,y when element_id is omitted (plus end_x,end_y for drag and non-zero delta_x/delta_y for scroll); \"actions\" length must be 1..%d.",
-		detail, domain.MaxActionWaitMS, domain.DefaultActionWaitMS, MaxBatchActions,
+		"Schema repair required (previous reply rejected before execution): %s. Return ONLY valid JSON matching the schema with all required fields: kind=\"open_url\" puts full http/https URL in \"text\" (and optional target browser name in \"app\"); kind=\"open_app\" puts valid application name in \"text\"; kind=\"text\" requires non-empty \"text\"; kind=\"press\"/\"hotkey\" require non-empty \"keys\"; kind=\"focus_window\" requires \"target_window_id\"; kind=\"wait\" accepts optional integer \"wait_ms\" (0..%d, default %d) or \"wait_until_ms\" (>=0) with zero coordinates/keys/text; pointer/drag/scroll require explicit finite x,y when element_id is omitted (plus end_x,end_y and optional 1..%d waypoints for drag, and non-zero delta_x/delta_y for scroll); \"hold\":true is only valid on click/drag/press/hotkey; \"actions\" length must be 1..%d.",
+		detail, domain.MaxActionWaitMS, domain.DefaultActionWaitMS, domain.MaxActionWaypoints, MaxBatchActions,
 	)
 }

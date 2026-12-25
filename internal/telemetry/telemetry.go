@@ -80,14 +80,20 @@ var (
 	}
 )
 
-// RedactString strips credential patterns, JSON secret fields, Authorization/Cookie headers,
-// and control characters from diagnostic text, and caps its length.
-func RedactString(s string) string {
+// RedactPatterns strips credential patterns, JSON secret fields, and Authorization/Cookie headers
+// without truncating the input length. Callers emitting diagnostic logs should prefer RedactString.
+func RedactPatterns(s string) string {
 	out := s
 	for _, pat := range secretPatterns {
 		out = pat.ReplaceAllString(out, "[REDACTED]")
 	}
-	return truncateClean(out, maxEventBytes)
+	return out
+}
+
+// RedactString strips credential patterns, JSON secret fields, Authorization/Cookie headers,
+// and control characters from diagnostic text, and caps its length.
+func RedactString(s string) string {
+	return truncateClean(RedactPatterns(s), maxEventBytes)
 }
 
 func sanitizeTrace(tc TraceContext) TraceContext {

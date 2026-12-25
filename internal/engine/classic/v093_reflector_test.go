@@ -1140,8 +1140,19 @@ func TestV093EngineVerbatimPrefixAndAllRemainingFixes(t *testing.T) {
 		if err != nil || chatRes.Status != RunCompleted {
 			t.Fatalf("chat engine run failed: status=%s err=%v detail=%s", chatRes.Status, err, chatRes.Detail)
 		}
-		// Turn 1 sends f1, Turn 2 sends f1 + f2 -> exact Base64 total wire bytes.
-		wantChatB64 := base64EncodedBytes(int64(len(f1)))*2 + base64EncodedBytes(int64(len(f2)))
+		// Turn 1 sends f1, Turn 2 sends f1 + f2 (with prior landing crosshair overlay) -> exact Base64 total wire bytes.
+		lp := domain.Point{X: 10, Y: 20}
+		f2Vis, _, okVis := buildPlannerVisualImageWithLanding(
+			domain.ObservationSnapshot{
+				EncodedJPEG:  f2,
+				ActiveWindow: domain.WindowIdentity{WindowID: "w1", AppID: "app", Title: "T2", Integrity: domain.IntegrityMedium},
+			},
+			nil, nil, &lp,
+		)
+		if !okVis {
+			f2Vis = f2
+		}
+		wantChatB64 := base64EncodedBytes(int64(len(f1)))*2 + base64EncodedBytes(int64(len(f2Vis)))
 		if chatRes.Metrics.TotalImageBytesSent != wantChatB64 {
 			t.Fatalf("Chat TotalImageBytesSent=%d, want exact Base64 %d", chatRes.Metrics.TotalImageBytesSent, wantChatB64)
 		}

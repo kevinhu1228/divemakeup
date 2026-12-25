@@ -2483,6 +2483,16 @@ func (b *SafetyBroker) verifyTargetWithOpts(
 				if isDisplayBoundPointerAction(proposal.Action) && !tile.ContainsDesktopPoint(proposal.Action.TargetPoint, b.physicalCoords) {
 					return domain.ObservationSnapshot{}, fmt.Errorf("%w: target point outside declared display %q bounds", ErrTargetVerification, d)
 				}
+				if proposal.Action.Kind == domain.ActionDrag {
+					if !tile.ContainsDesktopPoint(proposal.Action.EndPoint, b.physicalCoords) {
+						return domain.ObservationSnapshot{}, fmt.Errorf("%w: drag end point outside declared display %q bounds", ErrTargetVerification, d)
+					}
+					for wi, wp := range proposal.Action.Waypoints {
+						if !tile.ContainsDesktopPoint(wp, b.physicalCoords) {
+							return domain.ObservationSnapshot{}, fmt.Errorf("%w: drag waypoint[%d] outside declared display %q bounds", ErrTargetVerification, wi, d)
+						}
+					}
+				}
 				break
 			}
 		}
@@ -2500,8 +2510,15 @@ func (b *SafetyBroker) verifyTargetWithOpts(
 			} else if !obs.ActiveWindow.Bounds.Contains(proposal.Action.TargetPoint) {
 				return domain.ObservationSnapshot{}, fmt.Errorf("%w: target point outside verified active window bounds", ErrTargetVerification)
 			}
-			if proposal.Action.Kind == domain.ActionDrag && !obs.ActiveWindow.Bounds.Contains(proposal.Action.EndPoint) {
-				return domain.ObservationSnapshot{}, fmt.Errorf("%w: drag end point outside verified active window bounds", ErrTargetVerification)
+			if proposal.Action.Kind == domain.ActionDrag {
+				if !obs.ActiveWindow.Bounds.Contains(proposal.Action.EndPoint) {
+					return domain.ObservationSnapshot{}, fmt.Errorf("%w: drag end point outside verified active window bounds", ErrTargetVerification)
+				}
+				for wi, wp := range proposal.Action.Waypoints {
+					if !obs.ActiveWindow.Bounds.Contains(wp) {
+						return domain.ObservationSnapshot{}, fmt.Errorf("%w: drag waypoint[%d] outside verified active window bounds", ErrTargetVerification, wi)
+					}
+				}
 			}
 		}
 	} else if expected == nil && proposal.Action.Kind == domain.ActionScroll && proposal.Action.CoordinateLess {
@@ -3952,7 +3969,8 @@ func (b *SafetyBroker) pruneExpiredClicksLocked(now time.Time) {
 // L3 physically-pointer-approved actions are exempt.
 // Caller must hold dispatchMu (lock order: dispatchMu -> mu).
 func (b *SafetyBroker) shouldEscalateRepeatClick(proposal domain.ActionProposal, obs domain.ObservationSnapshot, l3HumanApproved bool) bool {
-	if b.ApprovalTier() == ApprovalTierFullAuto || !isRepeatClickGuardAction(proposal.Action.Kind) || l3HumanApproved {
+	tier := b.ApprovalTier()
+	if tier == ApprovalTierFullAuto || !isRepeatClickGuardAction(proposal.Action.Kind) || l3HumanApproved {
 		return false
 	}
 	winID := resolvedTargetWindow(proposal, obs).WindowID
@@ -3984,13 +4002,85 @@ func (b *SafetyBroker) shouldEscalateRepeatClick(proposal domain.ActionProposal,
 	if matched == nil {
 		return false
 	}
-	if obs.TargetRegionDigest != matched.RegionDigest {
-		return true
-	}
 	if !obs.CapturedAt.After(matched.DispatchedAt) {
 		return true
 	}
-	return false
+	if obs.TargetRegionDigest == matched.RegionDigest {
+		return false
+	}
+	if tier == ApprovalTierRelaxedSafe &&
+		proposal.ObservedTargetGrid != "" &&
+		proposal.ObservedAtUnixNano > matched.DispatchedAt.UTC().UnixNano() &&
+		proposal.ObservedAtUnixNano <= obs.CapturedAt.Add(50*time.Millisecond).UTC().UnixNano() &&
+		proposal.ObservedAtUnixNano <= now.Add(500*time.Millisecond).UTC().UnixNano() &&
+		!obs.ActiveWindow.SensitiveApp && !obs.ActiveWindow.IsSecureInput && len(obs.SensitiveRects) == 0 {
+		if liveGrid := computeProposalObservedGrid(proposal, obs, b.physicalCoords); liveGrid != "" &&
+			privacy.ObservedTargetGridMatches(proposal.ObservedTargetGrid, liveGrid) {
+			return false
+		}
+	}
+	return true
+}
+
+func computeProposalObservedGrid(proposal domain.ActionProposal, obs domain.ObservationSnapshot, physicalCoords bool) string {
+	if len(obs.EncodedJPEG) == 0 || !proposal.Action.TargetPoint.Valid() {
+		return ""
+	}
+	img := decodePatchJPEG(obs.EncodedJPEG)
+	if img == nil {
+		return ""
+	}
+	bounds := img.Bounds()
+	var targetPx domain.Point
+	displayID := strings.TrimSpace(proposal.Action.DisplayID)
+	if len(obs.Layout.Tiles) > 0 {
+		if obs.Layout.Validate() != nil {
+			return ""
+		}
+		found := false
+		if displayID != "" {
+			for _, tile := range obs.Layout.Tiles {
+				if strings.TrimSpace(tile.DisplayID) != displayID {
+					continue
+				}
+				if !tile.ContainsDesktopPoint(proposal.Action.TargetPoint, physicalCoords) {
+					return ""
+				}
+				mapped, err := obs.Layout.MapDesktopPointToModel(tile.DisplayID, proposal.Action.TargetPoint, physicalCoords)
+				if err != nil {
+					return ""
+				}
+				targetPx = mapped
+				displayID = strings.TrimSpace(tile.DisplayID)
+				found = true
+				break
+			}
+		} else {
+			for _, tile := range obs.Layout.Tiles {
+				if !tile.ContainsDesktopPoint(proposal.Action.TargetPoint, physicalCoords) {
+					continue
+				}
+				mapped, err := obs.Layout.MapDesktopPointToModel(tile.DisplayID, proposal.Action.TargetPoint, physicalCoords)
+				if err != nil {
+					return ""
+				}
+				targetPx = mapped
+				displayID = strings.TrimSpace(tile.DisplayID)
+				found = true
+				break
+			}
+		}
+		if !found {
+			return ""
+		}
+	} else {
+		targetPx = proposal.Action.TargetPoint
+	}
+	if targetPx.X < float64(bounds.Min.X) || targetPx.X >= float64(bounds.Max.X) ||
+		targetPx.Y < float64(bounds.Min.Y) || targetPx.Y >= float64(bounds.Max.Y) {
+		return ""
+	}
+	return privacy.ComputeObservedTargetGrid(img, displayID, resolvedTargetWindow(proposal, obs), targetPx, 48)
 }
 
 // recordClickOutcome conservatively updates the bounded recentClicks ring only for submitted,
@@ -4068,6 +4158,7 @@ func cloneLayout(l domain.CompositionLayout) domain.CompositionLayout {
 
 func cloneProposal(p domain.ActionProposal) domain.ActionProposal {
 	p.Action.Keys = slices.Clone(p.Action.Keys)
+	p.Action.Waypoints = slices.Clone(p.Action.Waypoints)
 	return p
 }
 
@@ -4115,6 +4206,34 @@ func validateActionSyntax(a domain.Action) error {
 	if a.Kind == domain.ActionOpenApp {
 		if _, _, err := domain.ValidateOpenAppTarget(a.Text); err != nil {
 			return fmt.Errorf("%w: %v", ErrUnsupportedAction, err)
+		}
+	}
+	if a.WaitUntilMS != 0 {
+		if a.Kind != domain.ActionWait || a.WaitUntilMS < 0 || a.WaitUntilMS > 86_400_000 {
+			return fmt.Errorf("%w: wait_until_ms is only valid (0..86400000) for wait", ErrUnsupportedAction)
+		}
+	}
+	if a.Hold {
+		switch a.Kind {
+		case domain.ActionMove, domain.ActionClick, domain.ActionDrag, domain.ActionPress, domain.ActionHotkey:
+		default:
+			return fmt.Errorf("%w: hold=true is only valid for move, click, drag, press, or hotkey", ErrUnsupportedAction)
+		}
+	}
+	if len(a.Waypoints) > 0 {
+		if a.Kind != domain.ActionDrag {
+			return fmt.Errorf("%w: waypoints are only valid for drag", ErrUnsupportedAction)
+		}
+		if len(a.Waypoints) > domain.MaxActionWaypoints {
+			return fmt.Errorf("%w: too many waypoints (%d)", ErrUnsupportedAction, len(a.Waypoints))
+		}
+		for i, wp := range a.Waypoints {
+			if !finiteFloat(wp.X) || !finiteFloat(wp.Y) {
+				return fmt.Errorf("%w: non-finite waypoint[%d]", ErrUnsupportedAction, i)
+			}
+			if math.Abs(wp.X) > maxCoordAbs || math.Abs(wp.Y) > maxCoordAbs {
+				return fmt.Errorf("%w: waypoint[%d] coordinate out of bounds", ErrUnsupportedAction, i)
+			}
 		}
 	}
 	if !finiteFloat(a.TargetPoint.X) || !finiteFloat(a.TargetPoint.Y) ||

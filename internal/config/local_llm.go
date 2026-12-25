@@ -482,6 +482,59 @@ func ApplyDisableThinkingForModel(payload map[string]any, baseURL, model string,
 	return true
 }
 
+// ApplyLowThinkingForReflect enables low-effort reasoning for same-prefix System 2 reflection
+// calls while respecting strict endpoint schemas (e.g., stripping temperature on OpenCode/DeepSeek
+// thinking calls and avoiding non-standard kwargs on DashScope/vLLM non-thinking VLMs).
+func ApplyLowThinkingForReflect(payload map[string]any, baseURL, model, configuredEffort string, localCfg LocalLLMConfig) (thinkingInjected bool, reasoningEffortInjected bool) {
+	if payload == nil {
+		return false, false
+	}
+	normEffort := strings.ToLower(strings.TrimSpace(configuredEffort))
+	effort := "low"
+	if normEffort == "medium" || normEffort == "high" {
+		effort = normEffort
+	}
+	if IsOpenCodeEndpoint(baseURL) {
+		if usesThinkingTypeDisabled("", model) {
+			payload["thinking"] = map[string]any{"type": "enabled"}
+			delete(payload, "temperature")
+			return true, false
+		}
+		if IsOpenAIMaxCompletionTokensModel(model) || IsMOSSReasoningModel(model) {
+			payload["reasoning_effort"] = effort
+			delete(payload, "temperature")
+			return false, true
+		}
+		return false, false
+	}
+	if IsMOSSEndpoint(baseURL) ||
+		IsMOSSReasoningModel(model) ||
+		IsOpenAIMaxCompletionTokensModel(model) {
+		payload["reasoning_effort"] = effort
+		return false, true
+	}
+	if mode, ok := localCfg.MatchManagedLocalEndpointURL(baseURL); ok {
+		switch mode {
+		case LocalRuntimeOllama:
+			payload["think"] = true
+			return true, false
+		default:
+			payload["chat_template_kwargs"] = map[string]any{"enable_thinking": true}
+			return true, false
+		}
+	}
+	if !IsLoopbackEndpoint(baseURL) && usesThinkingTypeDisabled(baseURL, model) {
+		payload["thinking"] = map[string]any{"type": "enabled"}
+		delete(payload, "temperature")
+		return true, false
+	}
+	if normEffort != "" && normEffort != "none" {
+		payload["reasoning_effort"] = effort
+		return false, true
+	}
+	return false, false
+}
+
 // StripDisableThinkingPayload removes non-standard thinking-suppression fields for bounded HTTP 400/422 fallback retries.
 // It intentionally preserves user-configured reasoning_effort; callers that injected reasoning_effort
 // purely for compatibility may use StripInjectedDisableThinkingPayload(payload, true).

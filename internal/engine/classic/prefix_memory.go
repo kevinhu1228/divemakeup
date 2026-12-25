@@ -29,7 +29,7 @@ const (
 	MaxInPrefixImagesCeiling        = 6
 	DefaultMaxWirePayloadBytes      = 900 * 1024 // 900 KiB raw JPEG (~1.2 MiB base64)
 	DefaultPrefixReserveOutTokens   = 2048
-	defaultReflectTimeout           = 12 * time.Second
+	defaultReflectTimeout           = 18 * time.Second
 
 	maxCompactedSummaryRunes = 2400
 	maxGoalUpdateRunes       = 1024
@@ -109,6 +109,10 @@ type PrefixTurn struct {
 	ImageWidth       int
 	ImageHeight      int
 	ImageBytes       int
+	ExtraImageJPEG   []byte // Optional transient motion strip attached ahead of ImageJPEG (in-memory only).
+	ExtraImageWidth  int
+	ExtraImageHeight int
+	ExtraImageBytes  int
 	Outcome          string
 	Verified         bool
 	SensitiveBlocked bool
@@ -376,6 +380,7 @@ func cloneMapSliceDeep(src []map[string]any) []map[string]any {
 func clonePrefixTurn(t PrefixTurn) PrefixTurn {
 	cp := t
 	cp.ImageJPEG = bytes.Clone(t.ImageJPEG)
+	cp.ExtraImageJPEG = bytes.Clone(t.ExtraImageJPEG)
 	cp.Protocol = cloneProtocolPayload(t.Protocol)
 	return cp
 }
@@ -739,6 +744,9 @@ func (m *SharedPrefixMemory) InPrefixBase64ImageBytes() int64 {
 		if len(m.turns[i].ImageJPEG) > 0 {
 			total += base64EncodedBytes(int64(len(m.turns[i].ImageJPEG)))
 		}
+		if len(m.turns[i].ExtraImageJPEG) > 0 {
+			total += base64EncodedBytes(int64(len(m.turns[i].ExtraImageJPEG)))
+		}
 	}
 	return total
 }
@@ -770,6 +778,10 @@ func (m *SharedPrefixMemory) imageStatsLocked() (int, int64) {
 			count++
 			totalBytes += int64(len(m.turns[i].ImageJPEG))
 		}
+		if len(m.turns[i].ExtraImageJPEG) > 0 {
+			count++
+			totalBytes += int64(len(m.turns[i].ExtraImageJPEG))
+		}
 	}
 	return count, totalBytes
 }
@@ -779,6 +791,9 @@ func (m *SharedPrefixMemory) estimatedTurnTokensLocked(t PrefixTurn) int {
 	toks += estimateTextTokens(t.Text)
 	if len(t.ImageJPEG) > 0 {
 		toks += EstimateImageTokens(m.cfg.Protocol, t.ImageWidth, t.ImageHeight, len(t.ImageJPEG))
+	}
+	if len(t.ExtraImageJPEG) > 0 {
+		toks += EstimateImageTokens(m.cfg.Protocol, t.ExtraImageWidth, t.ExtraImageHeight, len(t.ExtraImageJPEG))
 	}
 	if t.Protocol != nil {
 		if t.Protocol.RawAssistantText != "" && t.Protocol.RawAssistantText != t.Text {
@@ -855,6 +870,10 @@ func (m *SharedPrefixMemory) AppendTurn(turn PrefixTurn, isSensitive bool) {
 		cp.ImageWidth = 0
 		cp.ImageHeight = 0
 		cp.ImageBytes = 0
+		cp.ExtraImageJPEG = nil
+		cp.ExtraImageWidth = 0
+		cp.ExtraImageHeight = 0
+		cp.ExtraImageBytes = 0
 		if cp.Role == PrefixRoleUser &&
 			!strings.Contains(cp.Text, sensitiveImagePlaceholder) &&
 			!strings.Contains(cp.Text, "sensitive target frame and screen context omitted") {
@@ -864,18 +883,33 @@ func (m *SharedPrefixMemory) AppendTurn(turn PrefixTurn, isSensitive bool) {
 				cp.Text = strings.TrimRight(cp.Text, "\n") + "\n" + sensitiveImagePlaceholder
 			}
 		}
-	} else if len(cp.ImageJPEG) > 0 {
-		cp.ImageBytes = len(cp.ImageJPEG)
-		if cp.ImageWidth <= 0 || cp.ImageHeight <= 0 {
-			if cfg, err := jpeg.DecodeConfig(bytes.NewReader(cp.ImageJPEG)); err == nil && cfg.Width > 0 && cfg.Height > 0 {
-				cp.ImageWidth = cfg.Width
-				cp.ImageHeight = cfg.Height
-			}
-		}
 	} else {
-		cp.ImageWidth = 0
-		cp.ImageHeight = 0
-		cp.ImageBytes = 0
+		if len(cp.ImageJPEG) > 0 {
+			cp.ImageBytes = len(cp.ImageJPEG)
+			if cp.ImageWidth <= 0 || cp.ImageHeight <= 0 {
+				if cfg, err := jpeg.DecodeConfig(bytes.NewReader(cp.ImageJPEG)); err == nil && cfg.Width > 0 && cfg.Height > 0 {
+					cp.ImageWidth = cfg.Width
+					cp.ImageHeight = cfg.Height
+				}
+			}
+		} else {
+			cp.ImageWidth = 0
+			cp.ImageHeight = 0
+			cp.ImageBytes = 0
+		}
+		if len(cp.ExtraImageJPEG) > 0 {
+			cp.ExtraImageBytes = len(cp.ExtraImageJPEG)
+			if cp.ExtraImageWidth <= 0 || cp.ExtraImageHeight <= 0 {
+				if cfg, err := jpeg.DecodeConfig(bytes.NewReader(cp.ExtraImageJPEG)); err == nil && cfg.Width > 0 && cfg.Height > 0 {
+					cp.ExtraImageWidth = cfg.Width
+					cp.ExtraImageHeight = cfg.Height
+				}
+			}
+		} else {
+			cp.ExtraImageWidth = 0
+			cp.ExtraImageHeight = 0
+			cp.ExtraImageBytes = 0
+		}
 	}
 
 	m.mu.Lock()
@@ -964,13 +998,17 @@ func (m *SharedPrefixMemory) AppendSkillIfNew(skillID, guidance string) bool {
 }
 
 func (m *SharedPrefixMemory) stripTurnImageLocked(idx int) bool {
-	if idx < 0 || idx >= len(m.turns) || len(m.turns[idx].ImageJPEG) == 0 {
+	if idx < 0 || idx >= len(m.turns) || (len(m.turns[idx].ImageJPEG) == 0 && len(m.turns[idx].ExtraImageJPEG) == 0) {
 		return false
 	}
 	m.turns[idx].ImageJPEG = nil
 	m.turns[idx].ImageWidth = 0
 	m.turns[idx].ImageHeight = 0
 	m.turns[idx].ImageBytes = 0
+	m.turns[idx].ExtraImageJPEG = nil
+	m.turns[idx].ExtraImageWidth = 0
+	m.turns[idx].ExtraImageHeight = 0
+	m.turns[idx].ExtraImageBytes = 0
 	m.turns[idx].AnchorImage = false
 	if !strings.Contains(m.turns[idx].Text, strippedImagePlaceholder) {
 		if strings.TrimSpace(m.turns[idx].Text) == "" {
@@ -1119,17 +1157,29 @@ func (m *SharedPrefixMemory) CompactIfNeeded(nextImageBytes, nextImageW, nextIma
 				curImgs++
 				curImgBytes += int64(len(m.turns[i].ImageJPEG))
 			}
+			if len(m.turns[i].ExtraImageJPEG) > 0 {
+				curImgs++
+				curImgBytes += int64(len(m.turns[i].ExtraImageJPEG))
+			}
 		}
 		for i := evictIdx; i < len(middle); i++ {
 			if len(middle[i].ImageJPEG) > 0 {
 				curImgs++
 				curImgBytes += int64(len(middle[i].ImageJPEG))
 			}
+			if len(middle[i].ExtraImageJPEG) > 0 {
+				curImgs++
+				curImgBytes += int64(len(middle[i].ExtraImageJPEG))
+			}
 		}
 		for i := tailStart; i < len(m.turns); i++ {
 			if len(m.turns[i].ImageJPEG) > 0 {
 				curImgs++
 				curImgBytes += int64(len(m.turns[i].ImageJPEG))
+			}
+			if len(m.turns[i].ExtraImageJPEG) > 0 {
+				curImgs++
+				curImgBytes += int64(len(m.turns[i].ExtraImageJPEG))
 			}
 		}
 
@@ -1158,6 +1208,7 @@ func (m *SharedPrefixMemory) CompactIfNeeded(nextImageBytes, nextImageW, nextIma
 			}
 			// Explicitly zero references so large JPEG slices release immediately.
 			middle[pos].ImageJPEG = nil
+			middle[pos].ExtraImageJPEG = nil
 			middle[pos].Protocol = nil
 			middle[pos].Text = ""
 		}
@@ -1194,6 +1245,7 @@ func (m *SharedPrefixMemory) CompactIfNeeded(nextImageBytes, nextImageW, nextIma
 			// Release old slice references completely for GC.
 			for i := range m.turns {
 				m.turns[i].ImageJPEG = nil
+				m.turns[i].ExtraImageJPEG = nil
 				m.turns[i].Protocol = nil
 			}
 			m.turns = newTurns
@@ -1291,6 +1343,7 @@ func (m *SharedPrefixMemory) ResetToColdSummary(goalAnchorText string) {
 	}
 	for i := range m.turns {
 		m.turns[i].ImageJPEG = nil
+		m.turns[i].ExtraImageJPEG = nil
 		m.turns[i].Protocol = nil
 		m.turns[i].Text = ""
 	}

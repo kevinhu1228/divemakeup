@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"image/color"
+	"image/jpeg"
 	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/decision/grounding"
@@ -688,5 +690,164 @@ func TestV093EngineCommitTurnPairAnchorImageGate(t *testing.T) {
 	}
 	if anchors != 1 {
 		t.Fatalf("expected exactly 1 AnchorImage on verified business step 2 under MaxInPrefixImages=3, got %d", anchors)
+	}
+}
+
+func TestV093ReflectLengthRescueAndWireTimingWaypointsHold(t *testing.T) {
+	// 1. ReflectWithPrefix rescues finish_reason=length with reasoning_content via a single no-think JSON call.
+	var mu sync.Mutex
+	var calls int
+	var rescueBody string
+	cli := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		calls++
+		n := calls
+		if n == 2 {
+			rescueBody = string(raw)
+		}
+		mu.Unlock()
+		if n == 1 {
+			longReasoning := strings.Repeat("a", 1600) + " sk-secret1234567890abcdef Checked lamp colors and verified step 2 complete. FINAL_CONCLUSION_TAIL_MARKER"
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"choices":[{"finish_reason":"length","message":{"content":"","reasoning_content":"` + longReasoning + `"}}],"usage":{"prompt_tokens":100,"completion_tokens":4096}}`)),
+			}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"choices":[{"finish_reason":"stop","message":{"content":"{\"goal_satisfied\":false,\"should_continue\":true,\"verified_progress\":true,\"failure_diagnosis\":\"\",\"next_action_plan\":\"click next lamp\"}"}}],"usage":{"prompt_tokens":60,"completion_tokens":40}}`)),
+		}, nil
+	})}
+	dt := true
+	op, err := NewOpenAICompatPlanner(OpenAICompatConfig{
+		Endpoint:        "https://api.deepseek.com/v1/chat/completions",
+		Model:           "deepseek-flash",
+		APIKey:          "sk-test",
+		DisableThinking: &dt,
+		HTTPClient:      cli,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer op.Close()
+	rDec, rMeta, err := op.ReflectWithPrefix(context.Background(), PrefixReflectRequest{
+		TaskID:        "t-rescue",
+		Prompt:        "test",
+		StepSeq:       2,
+		TriggerReason: "milestone_6_steps",
+	})
+	if err != nil {
+		t.Fatalf("expected length rescue to succeed, got %v", err)
+	}
+	if !rDec.VerifiedProgress || !rDec.ShouldContinue || rDec.NextActionPlan != "click next lamp" {
+		t.Fatalf("unexpected rescued decision: %+v", rDec)
+	}
+	if calls != 2 || rMeta.PromptTokens != 160 || rMeta.OutputTokens != 4136 {
+		t.Fatalf("expected 2 calls and summed usage (160,4136), got calls=%d meta=%+v", calls, rMeta)
+	}
+	if !strings.Contains(rescueBody, `"type":"disabled"`) || strings.Contains(rescueBody, "image_url") {
+		t.Fatalf("rescue call must disable thinking and omit images: %s", rescueBody)
+	}
+	if strings.Contains(rescueBody, "sk-secret1234567890abcdef") || !strings.Contains(rescueBody, "[REDACTED]") {
+		t.Fatalf("rescue call must redact secrets before tail slicing: %s", rescueBody)
+	}
+	if !strings.Contains(rescueBody, "FINAL_CONCLUSION_TAIL_MARKER") {
+		t.Fatalf("rescue call must preserve tail reasoning conclusion past 512 bytes: %s", rescueBody)
+	}
+
+	// 2. ActionWire parses wait_until_ms, hold, and waypoints (both [[x,y]] and [{x,y}] forms), and rejects invalid combos.
+	if dec, err := ParsePlanJSON(`{"done":false,"action":{"kind":"wait","wait_until_ms":2500}}`); err != nil || dec.Action == nil || dec.Action.WaitUntilMS != 2500 {
+		t.Fatalf("wait_until_ms parse failed: dec=%+v err=%v", dec, err)
+	}
+	if _, err := ParsePlanJSON(`{"done":false,"action":{"kind":"wait","hold":true}}`); err == nil {
+		t.Fatal("wait with hold=true must fail")
+	}
+	if _, err := ParsePlanJSON(`{"done":false,"action":{"kind":"click","x":10,"y":20,"waypoints":[[15,25]]}}`); err == nil {
+		t.Fatal("click with waypoints must fail")
+	}
+	dragDec, err := ParsePlanJSON(`{"done":false,"action":{"kind":"drag","x":10,"y":20,"end_x":90,"end_y":80,"hold":true,"waypoints":[[30,40],{"x":60,"y":70}]}}`)
+	if err != nil || dragDec.Action == nil || !dragDec.Action.Hold || len(dragDec.Action.Waypoints) != 2 {
+		t.Fatalf("drag hold+waypoints parse failed: dec=%+v err=%v", dragDec, err)
+	}
+	if dragDec.Action.Waypoints[0] != (domain.Point{X: 30, Y: 40}) || dragDec.Action.Waypoints[1] != (domain.Point{X: 60, Y: 70}) {
+		t.Fatalf("unexpected drag waypoints: %+v", dragDec.Action.Waypoints)
+	}
+	// Crop unprojection maps waypoints as well.
+	act := *dragDec.Action
+	zt := grounding.ZoomTransform{
+		CropRect:     domain.Rect{X: 100, Y: 200, Width: 200, Height: 200},
+		FullWidth:    1000,
+		FullHeight:   800,
+		OutputWidth:  400,
+		OutputHeight: 400,
+	}
+	if err := mapActionCropToFull(&act, zt); err != nil {
+		t.Fatalf("mapActionCropToFull drag waypoints failed: %v", err)
+	}
+	if act.Waypoints[0].X != 115 || act.Waypoints[0].Y != 220 {
+		t.Fatalf("unexpected unprojected waypoint[0]: %+v", act.Waypoints[0])
+	}
+
+	// 3. buildMotionContactSheet2x2 produces a valid 640x400 JPEG, and drawLandingCrosshair marks red center pixels.
+	f1 := encodeSolidTestJPEG(t, 128, 80, color.RGBA{R: 20, G: 60, B: 180, A: 255})
+	f2 := encodeSolidTestJPEG(t, 128, 80, color.RGBA{R: 200, G: 120, B: 30, A: 255})
+	sheet := buildMotionContactSheet2x2([][]byte{f1, f2})
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(sheet))
+	if err != nil || cfg.Width != 640 || cfg.Height != 400 {
+		t.Fatalf("expected 640x400 motion sheet JPEG, got %dx%d err=%v", cfg.Width, cfg.Height, err)
+	}
+	obs := domain.ObservationSnapshot{EncodedJPEG: f1, ActiveWindow: domain.WindowIdentity{WindowID: "w1"}}
+	lp := domain.Point{X: 64, Y: 40}
+	vis, _, ok := buildPlannerVisualImageWithLanding(obs, nil, nil, &lp)
+	if !ok || len(vis) == 0 {
+		t.Fatal("expected buildPlannerVisualImageWithLanding to composite red crosshair")
+	}
+	decoded, err := jpeg.Decode(bytes.NewReader(vis))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, g, b, _ := decoded.At(64, 40).RGBA()
+	if (r>>8) < 180 || (g>>8) > 100 || (b>>8) > 100 {
+		t.Fatalf("expected red crosshair center pixel at (64,40), got rgb=(%d,%d,%d)", r>>8, g>>8, b>>8)
+	}
+
+	// 4. Active pure wait steps throttle System 2 unchanged_or_oscillation reflection.
+	var reflCount int
+	target := PlannerTargetKey{Protocol: "openai_compat", Endpoint: "https://api.deepseek.com/v1/chat/completions", Model: "deepseek-flash"}
+	reflWrap := &mockPrefixPlanner{
+		target: target,
+		onPlan: func(callIdx int, req PrefixPlanRequest) (PlanDecision, PrefixCallMeta, error) {
+			if callIdx == 0 {
+				return PlanDecision{Action: &domain.Action{Kind: domain.ActionWait, WaitMS: 10, Summary: "wait anim", BaseRisk: domain.RiskL0ReadOnly}}, PrefixCallMeta{Target: target}, nil
+			}
+			return PlanDecision{Done: true, Summary: "done"}, PrefixCallMeta{Target: target}, nil
+		},
+		onReflect: func(_ int, req PrefixReflectRequest) (ReflectDecision, PrefixCallMeta, error) {
+			if req.TriggerReason != "done_gate" {
+				reflCount++
+			}
+			return ReflectDecision{GoalSatisfied: true, ShouldContinue: false}, PrefixCallMeta{Target: target}, nil
+		},
+	}
+	eng, err := NewEngine(Config{
+		SessionID:        "s-wait-throttle",
+		ShareMode:        domain.ShareFollowActive,
+		ConversationMode: config.PlannerConversationPrefixCache,
+		ReflectMode:      config.PlannerReflectSmart,
+		Observer:         &wave11SeqObserver{snaps: []domain.ObservationSnapshot{{ObservationID: "o1", EncodedJPEG: f1, CapturedAt: time.Now(), ActiveWindow: domain.WindowIdentity{WindowID: "w1", PID: 1, ProcessStartUnixNano: 1, Integrity: domain.IntegrityMedium, Bounds: domain.Rect{Width: 128, Height: 80}}}}},
+		Proposer:         &fakePrefixProposer{},
+		Planner:          reflWrap,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Run(context.Background(), "t-wt", "Wait briefly", 4); err != nil {
+		t.Fatalf("engine wait throttle run failed: %v", err)
+	}
+	if reflCount != 0 {
+		t.Fatalf("expected 0 non-done_gate reflector calls on single active wait step, got %d", reflCount)
 	}
 }

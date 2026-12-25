@@ -23,6 +23,7 @@ import (
 	"github.com/web-casa/divemakeup/internal/decision/grounding"
 	"github.com/web-casa/divemakeup/internal/domain"
 	"github.com/web-casa/divemakeup/internal/ports"
+	"github.com/web-casa/divemakeup/internal/privacy"
 	"github.com/web-casa/divemakeup/internal/telemetry"
 )
 
@@ -616,6 +617,13 @@ func (e *Engine) runInternal(
 	uniqueImgHashes := make(map[[32]byte]struct{})
 	plannerImagesSent := 0
 	var plannerImageBytesSent int64
+	taskStartMono := time.Now()
+	var lastPlannerRTTMS int64
+	var hasHeldInput bool
+	var lastLandingPt *domain.Point
+	var lastLandingWinID string
+	var nextWaitMotionJPEG []byte
+	var pendingHistExtraImg []byte
 
 	if resumeState != nil {
 		doneRejections = resumeState.doneRejections
@@ -1093,10 +1101,13 @@ func (e *Engine) runInternal(
 			}
 		}
 		histUserText := userText
+		extraImg := pendingHistExtraImg
+		pendingHistExtraImg = nil
 		if isSens {
 			// Full sensitive-target redaction: strip window title, AX tree, focused/selected text, and JPEG.
 			histUserText = fmt.Sprintf("[Step #%d: sensitive target frame and screen context omitted from conversation history]", turnSeq)
 			userImg = nil
+			extraImg = nil
 		} else if isZoomCrop {
 			if assistantDec.RecallStep > 0 {
 				histUserText = histUserText + "\n[recall_step archived screenshot used transiently and omitted from history]"
@@ -1104,6 +1115,9 @@ func (e *Engine) runInternal(
 				histUserText = histUserText + "\n[inspect_roi 2x zoom crop used transiently and omitted from history]"
 			}
 			userImg = nil
+			extraImg = nil
+		} else if len(userImg) == 0 {
+			extraImg = nil
 		}
 		prefixMem.AppendTurn(PrefixTurn{
 			Role:             PrefixRoleUser,
@@ -1112,6 +1126,7 @@ func (e *Engine) runInternal(
 			GoalVersion:      turnGoalVer,
 			Text:             histUserText,
 			ImageJPEG:        userImg,
+			ExtraImageJPEG:   extraImg,
 			Outcome:          turnOutcome,
 			Verified:         turnVerified,
 			SensitiveBlocked: isSens,
@@ -1272,6 +1287,10 @@ func (e *Engine) runInternal(
 		if before.ObservationID == "" {
 			before.ObservationID = fmt.Sprintf("%s-obs-%03d", taskID, seq)
 		}
+		frameCapturedMS := max(time.Since(taskStartMono).Milliseconds(), 0)
+		activeWaitMotionJPEG := nextWaitMotionJPEG
+		nextWaitMotionJPEG = nil
+		pendingHistExtraImg = nil
 		if len(before.EncodedJPEG) > 0 {
 			curObsDigest := computeInteriorPerceptualDigest(before.EncodedJPEG)
 			if lastObservedDigest != nil && isHighMotionFrameDelta(*lastObservedDigest, curObsDigest) {
@@ -1473,8 +1492,16 @@ func (e *Engine) runInternal(
 				liveCursorPt = &cp
 			}
 		}
-		if imageAllowed && activeRecall == nil && len(inspectJPEG) == 0 && len(plannerObs.EncodedJPEG) > 0 && (len(topAX) > 0 || liveCursorPt != nil) {
-			if visJPEG, alignedAX, ok := buildPlannerVisualImage(before, topAX, liveCursorPt); ok {
+		var liveLandingPt *domain.Point
+		if !isSensObs && lastLandingPt != nil && lastLandingWinID != "" && lastLandingWinID == before.ActiveWindow.WindowID {
+			lp := *lastLandingPt
+			liveLandingPt = &lp
+		}
+		if !imageAllowed || isSensObs || activeRecall != nil || len(inspectJPEG) > 0 || len(plannerObs.EncodedJPEG) == 0 {
+			activeWaitMotionJPEG = nil
+		}
+		if imageAllowed && activeRecall == nil && len(inspectJPEG) == 0 && len(plannerObs.EncodedJPEG) > 0 && (len(topAX) > 0 || liveCursorPt != nil || liveLandingPt != nil) {
+			if visJPEG, alignedAX, ok := buildPlannerVisualImageWithLanding(before, topAX, liveCursorPt, liveLandingPt); ok {
 				if e.cfg.MaxImageBytesPerTask <= 0 || plannerImageBytesSent+base64EncodedBytes(int64(len(visJPEG))) <= e.cfg.MaxImageBytesPerTask {
 					plannerObs.EncodedJPEG = visJPEG
 					topAX = alignedAX
@@ -1629,14 +1656,15 @@ func (e *Engine) runInternal(
 		antiRepeatRetried := false
 		planDiscardedForSteer := false
 		var (
-			turnStartSeq     = seq
-			turnReqUserText  string
-			turnHistImg      []byte
-			turnUsedZoomCrop bool
-			turnCallTarget   = prefixTarget
-			turnCallMeta     PrefixCallMeta
-			turnCommitted    bool
-			turnReflected    bool
+			turnStartSeq       = seq
+			turnReqUserText    string
+			turnHistImg        []byte
+			turnUsedZoomCrop   bool
+			turnCallTarget     = prefixTarget
+			turnCallMeta       PrefixCallMeta
+			turnCommitted      bool
+			turnReflected      bool
+			turnOmitScreenshot = baseBudgetOmit
 		)
 		for planAttempt := 0; ; planAttempt++ {
 			if err := ctx.Err(); err != nil {
@@ -1660,6 +1688,7 @@ func (e *Engine) runInternal(
 				reqRecalledSeq = activeRecall.seq
 				reqRecalledJPEG = activeRecall.jpeg
 			}
+			reqWaitMotion := activeWaitMotionJPEG
 			omitScreenshot := baseBudgetOmit
 			if planAttempt > 0 {
 				// Privacy & budget invariant: inline schema-repair and anti-repeat retries NEVER resend screenshots,
@@ -1668,6 +1697,7 @@ func (e *Engine) runInternal(
 				reqInspectJPEG = nil
 				reqRecalledSeq = 0
 				reqRecalledJPEG = nil
+				reqWaitMotion = nil
 				omitScreenshot = true
 			}
 			// Surface working memory across single-turn mode, post-compaction turns, and cross-provider fallbacks
@@ -1689,6 +1719,11 @@ func (e *Engine) runInternal(
 				WorkingMemory:    reqWorkingMem,
 				RecalledStepSeq:  reqRecalledSeq,
 				RecalledJPEG:     reqRecalledJPEG,
+				WaitMotionJPEG:   reqWaitMotion,
+				TaskElapsedMS:    max(time.Since(taskStartMono).Milliseconds(), 0),
+				FrameCapturedMS:  frameCapturedMS,
+				LastPlannerRTTMS: lastPlannerRTTMS,
+				HasHeldInput:     hasHeldInput,
 				AdvisoryHint:     repairHint,
 				SkillGuidance:    reqSkillGuidance,
 				OmitScreenshot:   omitScreenshot,
@@ -1705,6 +1740,10 @@ func (e *Engine) runInternal(
 					planReq.Prompt = curPrompt
 				}
 				activeImg := selectPlannerImageJPEG(planReq)
+				extraBytes := 0
+				if !omitScreenshot && len(reqWaitMotion) > 0 && len(reqRecalledJPEG) == 0 && len(reqInspectJPEG) == 0 && len(activeImg) > 0 {
+					extraBytes = len(reqWaitMotion)
+				}
 				nextImgBytes, nextImgW, nextImgH := 0, 0, 0
 				if !omitScreenshot && len(activeImg) > 0 {
 					nextImgBytes = len(activeImg)
@@ -1712,24 +1751,36 @@ func (e *Engine) runInternal(
 						nextImgW, nextImgH = cfg.Width, cfg.Height
 					}
 				}
-				prefixMem.CompactIfNeeded(nextImgBytes, nextImgW, nextImgH, false)
-				omitScreenshot, _ = enforceWireImageBudget(omitScreenshot, int64(len(activeImg)))
+				prefixMem.CompactIfNeeded(nextImgBytes+extraBytes, nextImgW, nextImgH, false)
+				if extraBytes > 0 {
+					if omitExtra, _ := enforceWireImageBudget(false, int64(nextImgBytes+extraBytes)); omitExtra {
+						reqWaitMotion = nil
+						extraBytes = 0
+						planReq.WaitMotionJPEG = nil
+					}
+				}
+				omitScreenshot, _ = enforceWireImageBudget(omitScreenshot, int64(len(activeImg)+extraBytes))
 				if omitScreenshot {
 					reqObs.EncodedJPEG = nil
 					reqInspectJPEG = nil
 					reqRecalledSeq = 0
 					reqRecalledJPEG = nil
+					reqWaitMotion = nil
 					activeImg = nil
 					nextImgBytes = 0
 					planReq.Observation = reqObs
 					planReq.InspectJPEG = nil
 					planReq.RecalledStepSeq = 0
 					planReq.RecalledJPEG = nil
+					planReq.WaitMotionJPEG = nil
 					if planAttempt == 0 {
 						reqInspectTransform = nil
 						planReq.InspectTransform = nil
 					}
 					planReq.OmitScreenshot = true
+				}
+				if planAttempt == 0 {
+					turnOmitScreenshot = omitScreenshot
 				}
 				syncMetrics()
 
@@ -1746,6 +1797,9 @@ func (e *Engine) runInternal(
 				plan, callMeta, pErr = prefixPlanner.PlanWithPrefix(ctx, pReq)
 				if errors.Is(pErr, ErrPayloadTooLarge) && ctx.Err() == nil && e.epochValid(startEpoch) {
 					recordMetaForCall(callMeta, pErr, activeImg, omitScreenshot)
+					reqWaitMotion = nil
+					extraBytes = 0
+					planReq.WaitMotionJPEG = nil
 					compacted := prefixMem.CompactIfNeeded(nextImgBytes, nextImgW, nextImgH, true)
 					stripped := 0
 					if !compacted {
@@ -1821,14 +1875,18 @@ func (e *Engine) runInternal(
 				turnUsedZoomCrop = len(reqInspectJPEG) > 0 || len(reqRecalledJPEG) > 0
 				if !omitScreenshot && !isSensObs && !turnUsedZoomCrop && len(reqObs.EncodedJPEG) > 0 {
 					turnHistImg = reqObs.EncodedJPEG
+					pendingHistExtraImg = reqWaitMotion
 				} else {
 					turnHistImg = nil
+					pendingHistExtraImg = nil
 				}
 			} else {
 				plan, pErr = e.cfg.Planner.Plan(ctx, planReq)
 			}
+			infDur := time.Since(tInf)
+			lastPlannerRTTMS = max(infDur.Milliseconds(), 0)
 			if e.cfg.Clocks != nil {
-				e.cfg.Clocks.Record(telemetry.ClockInf, time.Since(tInf))
+				e.cfg.Clocks.Record(telemetry.ClockInf, infDur)
 			}
 			if pErr != nil {
 				if IsRecoverableSchemaError(pErr) {
@@ -2347,12 +2405,32 @@ func (e *Engine) runInternal(
 					res.Checkpoint = buildCheckpoint(false, true)
 					return res, wErr
 				}
+				if rawAct.WaitUntilMS > 0 {
+					rem := int(int64(rawAct.WaitUntilMS) - time.Since(taskStartMono).Milliseconds())
+					switch {
+					case rem <= 0:
+						waitMS = 25
+					case rem > domain.MaxActionWaitMS:
+						waitMS = domain.MaxActionWaitMS
+					default:
+						waitMS = rem
+					}
+				}
 				waitSum := sanitizePlannerText(rawAct.Summary)
 				if waitSum == "" {
 					waitSum = fmt.Sprintf("wait %dms", waitMS)
 				}
 				e.emitProgress("planning", seq, waitSum)
-				if err := sleepCtx(ctx, time.Duration(waitMS)*time.Millisecond); err != nil {
+				if !batchHasNonWait && len(batchActions) == 1 && waitMS >= 400 && e.cfg.Observer != nil && imageAllowed && !isSensObs {
+					strip, sErr := e.sleepAndCaptureWaitMotionStrip(ctx, startEpoch, time.Duration(waitMS)*time.Millisecond, before)
+					if sErr != nil {
+						res.Status = RunStoppedEpoch
+						res.Detail = sErr.Error()
+						res.Checkpoint = buildCheckpoint(false, true)
+						return res, sErr
+					}
+					nextWaitMotionJPEG = strip
+				} else if err := sleepCtx(ctx, time.Duration(waitMS)*time.Millisecond); err != nil {
 					res.Status = RunStoppedEpoch
 					res.Detail = err.Error()
 					res.Checkpoint = buildCheckpoint(false, true)
@@ -2593,6 +2671,13 @@ func (e *Engine) runInternal(
 				ObservationID: stepBefore.ObservationID,
 				Action:        act,
 			}
+			if bi == 0 && !turnOmitScreenshot && !isSensObs && !stepBefore.CapturedAt.IsZero() &&
+				len(stepBefore.EncodedJPEG) > 0 && isRepeatClickGuardActionKind(act.Kind) {
+				if grid := computeClassicObservedTargetGrid(act, stepBefore); grid != "" {
+					prop.ObservedTargetGrid = grid
+					prop.ObservedAtUnixNano = stepBefore.CapturedAt.UTC().UnixNano()
+				}
+			}
 			propRes, propErr := e.cfg.Proposer.Propose(ctx, prop)
 			dispDur := time.Since(t0)
 			if e.cfg.Clocks != nil {
@@ -2801,6 +2886,30 @@ func (e *Engine) runInternal(
 				consecutiveDriftRetries = 0
 				if isVerifiedOSMutatingStep(act.Kind, "verified", true) {
 					metrics.VerifiedMutatingSteps++
+				}
+				if act.Hold {
+					hasHeldInput = true
+				} else if act.Kind == domain.ActionRelease {
+					hasHeldInput = false
+				}
+				if !isSensObs {
+					switch act.Kind {
+					case domain.ActionClick, domain.ActionDoubleClick, domain.ActionRightClick, domain.ActionMove:
+						if act.TargetPoint.Valid() {
+							pt := act.TargetPoint
+							lastLandingPt = &pt
+							lastLandingWinID = stepBefore.ActiveWindow.WindowID
+						}
+					case domain.ActionDrag:
+						if act.EndPoint.Valid() {
+							pt := act.EndPoint
+							lastLandingPt = &pt
+							lastLandingWinID = stepBefore.ActiveWindow.WindowID
+						}
+					case domain.ActionOpenURL, domain.ActionOpenApp, domain.ActionFocusWindow:
+						lastLandingPt = nil
+						lastLandingWinID = ""
+					}
 				}
 				batchTurnOutcome = "verified"
 				batchTurnVerified = true
@@ -3082,6 +3191,30 @@ func (e *Engine) runInternal(
 				if isVerifiedOSMutatingStep(act.Kind, "submitted", ok) {
 					metrics.VerifiedMutatingSteps++
 				}
+				if act.Hold {
+					hasHeldInput = true
+				} else if act.Kind == domain.ActionRelease {
+					hasHeldInput = false
+				}
+				if !isSensObs {
+					switch act.Kind {
+					case domain.ActionClick, domain.ActionDoubleClick, domain.ActionRightClick, domain.ActionMove:
+						if act.TargetPoint.Valid() {
+							pt := act.TargetPoint
+							lastLandingPt = &pt
+							lastLandingWinID = stepBefore.ActiveWindow.WindowID
+						}
+					case domain.ActionDrag:
+						if act.EndPoint.Valid() {
+							pt := act.EndPoint
+							lastLandingPt = &pt
+							lastLandingWinID = stepBefore.ActiveWindow.WindowID
+						}
+					case domain.ActionOpenURL, domain.ActionOpenApp, domain.ActionFocusWindow:
+						lastLandingPt = nil
+						lastLandingWinID = ""
+					}
+				}
 				batchTurnOutcome = "submitted"
 				batchTurnVerified = ok
 				batchTurnSummary = firstNonEmpty(act.Summary, batchTurnSummary)
@@ -3225,9 +3358,9 @@ func (e *Engine) runInternal(
 			switch {
 			case batchHadRejectedOrFailed:
 				reflectTrigger = "action_rejected_or_failed"
-			case consecutiveUnchanged >= 1 || oscillating || consecutiveOscillations >= 1:
+			case (consecutiveUnchanged >= 1 && (batchHasNonWait || consecutiveWaits > maxConsecutivePureWaits)) || oscillating || consecutiveOscillations >= 1:
 				reflectTrigger = "unchanged_or_oscillation"
-			case metrics.VerifiedMutatingSteps > 0 && metrics.VerifiedMutatingSteps-lastReflectMutatingStep >= reflectMilestoneInterval:
+			case batchHasNonWait && metrics.VerifiedMutatingSteps > 0 && metrics.VerifiedMutatingSteps-lastReflectMutatingStep >= reflectMilestoneInterval:
 				reflectTrigger = "milestone_6_steps"
 				lastReflectMutatingStep = metrics.VerifiedMutatingSteps
 			case reflectMode == config.PlannerReflectAlways:
@@ -3926,6 +4059,13 @@ func mapActionCropToFull(act *domain.Action, zt grounding.ZoomTransform) error {
 		if err != nil {
 			return err
 		}
+		for i, wp := range act.Waypoints {
+			mappedWP, wErr := zt.MapCropToFull(wp)
+			if wErr != nil {
+				return wErr
+			}
+			act.Waypoints[i] = mappedWP
+		}
 		act.TargetPoint = p0
 		act.EndPoint = p1
 	case domain.ActionScroll:
@@ -4243,9 +4383,12 @@ func buildPlannerSoMImage(obs domain.ObservationSnapshot, elements []grounding.E
 
 // buildPlannerVisualImage decodes a copy of obs.EncodedJPEG (NEVER mutating obs.EncodedJPEG),
 // optionally renders numbered Set-of-Marks badges [1..N] via grounding.RenderSoMOverlay and/or
-// composites a crisp 14x20 white-outlined black arrow cursor at cursorPt, and returns a brand-new
-// JPEG buffer alongside the strictly 1:1 aligned AX element slice when SoM badges are drawn.
+// composites a crisp 14x20 white-outlined black arrow cursor at cursorPt.
 func buildPlannerVisualImage(obs domain.ObservationSnapshot, elements []grounding.Element, cursorPt *domain.Point) ([]byte, []grounding.Element, bool) {
+	return buildPlannerVisualImageWithLanding(obs, elements, cursorPt, nil)
+}
+
+func buildPlannerVisualImageWithLanding(obs domain.ObservationSnapshot, elements []grounding.Element, cursorPt, landingPt *domain.Point) ([]byte, []grounding.Element, bool) {
 	if len(obs.EncodedJPEG) == 0 {
 		return nil, elements, false
 	}
@@ -4257,7 +4400,8 @@ func buildPlannerVisualImage(obs domain.ObservationSnapshot, elements []groundin
 		}
 	}
 	hasCursorCandidate := cursorPt != nil && cursorPt.Valid()
-	if !hasSoMCandidate && !hasCursorCandidate {
+	hasLandingCandidate := landingPt != nil && landingPt.Valid()
+	if !hasSoMCandidate && !hasCursorCandidate && !hasLandingCandidate {
 		return nil, elements, false
 	}
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(obs.EncodedJPEG))
@@ -4290,7 +4434,11 @@ func buildPlannerVisualImage(obs domain.ObservationSnapshot, elements []groundin
 	if hasCursorCandidate {
 		cursorPX, cursorPY, cursorOK = projectDesktopPointToImagePoint(*cursorPt, obs, cfg.Width, cfg.Height)
 	}
-	if len(alignedAX) == 0 && !cursorOK {
+	landingPX, landingPY, landingOK := 0, 0, false
+	if hasLandingCandidate {
+		landingPX, landingPY, landingOK = projectDesktopPointToImagePoint(*landingPt, obs, cfg.Width, cfg.Height)
+	}
+	if len(alignedAX) == 0 && !cursorOK && !landingOK {
 		return nil, elements, false
 	}
 	img, err := jpeg.Decode(bytes.NewReader(obs.EncodedJPEG))
@@ -4307,12 +4455,15 @@ func buildPlannerVisualImage(obs domain.ObservationSnapshot, elements []groundin
 		}
 	}
 	if canvas == nil {
-		if !cursorOK {
+		if !cursorOK && !landingOK {
 			return nil, elements, false
 		}
 		sb := img.Bounds()
 		canvas = image.NewRGBA(image.Rect(0, 0, sb.Dx(), sb.Dy()))
 		draw.Draw(canvas, canvas.Bounds(), img, sb.Min, draw.Src)
+	}
+	if landingOK {
+		drawLandingCrosshair(canvas, landingPX, landingPY)
 	}
 	if cursorOK {
 		drawCompositeCursorArrow(canvas, cursorPX, cursorPY)
@@ -4470,6 +4621,249 @@ func drawCompositeCursorArrow(dst *image.RGBA, px, py int) {
 			}
 		}
 	}
+}
+
+func drawLandingCrosshair(dst *image.RGBA, px, py int) {
+	if dst == nil {
+		return
+	}
+	b := dst.Bounds()
+	white := color.RGBA{R: 255, G: 255, B: 255, A: 255}
+	red := color.RGBA{R: 255, G: 32, B: 32, A: 255}
+	set := func(x, y int, c color.RGBA) {
+		if x >= b.Min.X && x < b.Max.X && y >= b.Min.Y && y < b.Max.Y {
+			dst.SetRGBA(x, y, c)
+		}
+	}
+	const rad = 12
+	for dy := -rad - 1; dy <= rad+1; dy++ {
+		for dx := -rad - 1; dx <= rad+1; dx++ {
+			dist := math.Hypot(float64(dx), float64(dy))
+			if dist >= rad-1.5 && dist <= rad+1.5 {
+				if dist >= rad-0.7 && dist <= rad+0.7 {
+					set(px+dx, py+dy, red)
+				} else {
+					set(px+dx, py+dy, white)
+				}
+			}
+		}
+	}
+	for d := -rad - 5; d <= rad+5; d++ {
+		if absInt(d) < 3 {
+			continue
+		}
+		set(px+d, py-1, white)
+		set(px+d, py+1, white)
+		set(px-1, py+d, white)
+		set(px+1, py+d, white)
+	}
+	for d := -rad - 5; d <= rad+5; d++ {
+		set(px+d, py, red)
+		set(px, py+d, red)
+	}
+	for dy := -1; dy <= 1; dy++ {
+		for dx := -1; dx <= 1; dx++ {
+			set(px+dx, py+dy, red)
+		}
+	}
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func isRepeatClickGuardActionKind(kind domain.ActionKind) bool {
+	return kind == domain.ActionClick || kind == domain.ActionDoubleClick || kind == domain.ActionRightClick
+}
+
+func computeClassicObservedTargetGrid(act domain.Action, obs domain.ObservationSnapshot) string {
+	if len(obs.EncodedJPEG) == 0 || !act.TargetPoint.Valid() {
+		return ""
+	}
+	img, err := jpeg.Decode(bytes.NewReader(obs.EncodedJPEG))
+	if err != nil || img == nil {
+		return ""
+	}
+	bounds := img.Bounds()
+	var targetPx domain.Point
+	displayID := strings.TrimSpace(act.DisplayID)
+	physicalCoords := domain.DesktopUsesPhysicalCoords(runtime.GOOS)
+	if len(obs.Layout.Tiles) > 0 {
+		if obs.Layout.Validate() != nil {
+			return ""
+		}
+		found := false
+		if displayID != "" {
+			for _, tile := range obs.Layout.Tiles {
+				if strings.TrimSpace(tile.DisplayID) != displayID {
+					continue
+				}
+				if !tile.ContainsDesktopPoint(act.TargetPoint, physicalCoords) {
+					return ""
+				}
+				mapped, mErr := obs.Layout.MapDesktopPointToModel(tile.DisplayID, act.TargetPoint, physicalCoords)
+				if mErr != nil {
+					return ""
+				}
+				targetPx = mapped
+				displayID = strings.TrimSpace(tile.DisplayID)
+				found = true
+				break
+			}
+		} else {
+			for _, tile := range obs.Layout.Tiles {
+				if !tile.ContainsDesktopPoint(act.TargetPoint, physicalCoords) {
+					continue
+				}
+				mapped, mErr := obs.Layout.MapDesktopPointToModel(tile.DisplayID, act.TargetPoint, physicalCoords)
+				if mErr != nil {
+					return ""
+				}
+				targetPx = mapped
+				displayID = strings.TrimSpace(tile.DisplayID)
+				found = true
+				break
+			}
+		}
+		if !found {
+			return ""
+		}
+	} else {
+		targetPx = act.TargetPoint
+	}
+	if targetPx.X < float64(bounds.Min.X) || targetPx.X >= float64(bounds.Max.X) ||
+		targetPx.Y < float64(bounds.Min.Y) || targetPx.Y >= float64(bounds.Max.Y) {
+		return ""
+	}
+	return privacy.ComputeObservedTargetGrid(img, displayID, obs.ActiveWindow, targetPx, 48)
+}
+
+func (e *Engine) sleepAndCaptureWaitMotionStrip(ctx context.Context, epoch uint64, dur time.Duration, initial domain.ObservationSnapshot) ([]byte, error) {
+	if dur < 400*time.Millisecond || e.cfg.Observer == nil {
+		return nil, sleepCtx(ctx, dur)
+	}
+	type motionSample struct {
+		jpeg   []byte
+		digest screenPerceptualDigest
+	}
+	var collected []motionSample
+	if !IsSensitiveObservation(initial) && !initial.SelfPolluted && len(initial.EncodedJPEG) > 0 {
+		collected = append(collected, motionSample{
+			jpeg:   initial.EncodedJPEG,
+			digest: computeInteriorPerceptualDigest(initial.EncodedJPEG),
+		})
+	}
+	samples := 4
+	if len(collected) == 1 {
+		samples = 3
+	}
+	interval := dur / time.Duration(samples)
+	if interval < 120*time.Millisecond {
+		samples = max(2, int(dur/(120*time.Millisecond)))
+		interval = dur / time.Duration(samples)
+	}
+	start := time.Now()
+	for i := 1; i <= samples; i++ {
+		target := start.Add(time.Duration(i) * interval)
+		if i == samples {
+			target = start.Add(dur)
+		}
+		if wait := time.Until(target); wait > 0 {
+			if err := sleepCtx(ctx, wait); err != nil {
+				return nil, err
+			}
+		}
+		if !e.epochValid(epoch) {
+			return nil, errEpochRevokedDuringCapture
+		}
+		if len(collected) >= 4 {
+			continue
+		}
+		snap, err := e.captureSafeObservation(ctx, epoch)
+		if err != nil || IsSensitiveObservation(snap) || snap.SelfPolluted || len(snap.EncodedJPEG) == 0 {
+			continue
+		}
+		collected = append(collected, motionSample{
+			jpeg:   snap.EncodedJPEG,
+			digest: computeInteriorPerceptualDigest(snap.EncodedJPEG),
+		})
+	}
+	if len(collected) < 2 {
+		return nil, nil
+	}
+	hasChange := false
+	for i := 1; i < len(collected); i++ {
+		if !collected[i].digest.unchangedFrom(collected[0].digest) {
+			hasChange = true
+			break
+		}
+	}
+	if !hasChange {
+		return nil, nil
+	}
+	jpegs := make([][]byte, len(collected))
+	for i := range collected {
+		jpegs[i] = collected[i].jpeg
+	}
+	return buildMotionContactSheet2x2(jpegs), nil
+}
+
+func buildMotionContactSheet2x2(frames [][]byte) []byte {
+	if len(frames) < 2 {
+		return nil
+	}
+	if len(frames) > 4 {
+		frames = frames[len(frames)-4:]
+	}
+	const cellW, cellH = 320, 200
+	sheet := image.NewRGBA(image.Rect(0, 0, cellW*2, cellH*2))
+	draw.Draw(sheet, sheet.Bounds(), &image.Uniform{C: color.RGBA{R: 15, G: 23, B: 42, A: 255}}, image.Point{}, draw.Src)
+	for idx, raw := range frames {
+		cfg, cfgErr := jpeg.DecodeConfig(bytes.NewReader(raw))
+		if cfgErr != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 32_000_000 {
+			continue
+		}
+		img, err := jpeg.Decode(bytes.NewReader(raw))
+		if err != nil || img == nil {
+			continue
+		}
+		sb := img.Bounds()
+		sw, sh := sb.Dx(), sb.Dy()
+		if sw <= 0 || sh <= 0 {
+			continue
+		}
+		ox := (idx % 2) * cellW
+		oy := (idx / 2) * cellH
+		for y := 0; y < cellH; y++ {
+			sy := sb.Min.Y + (y*sh)/cellH
+			for x := 0; x < cellW; x++ {
+				sx := sb.Min.X + (x*sw)/cellW
+				sheet.Set(ox+x, oy+y, img.At(sx, sy))
+			}
+		}
+		badgeBG := color.RGBA{R: 15, G: 23, B: 42, A: 255}
+		badgeFG := color.RGBA{R: 250, G: 204, B: 21, A: 255}
+		for by := 4; by < 20; by++ {
+			for bx := 4; bx < 8+idx*10+8; bx++ {
+				sheet.SetRGBA(ox+bx, oy+by, badgeBG)
+			}
+		}
+		for pip := 0; pip <= idx; pip++ {
+			for py := 8; py < 16; py++ {
+				for px := 8 + pip*10; px < 14+pip*10; px++ {
+					sheet.SetRGBA(ox+px, oy+py, badgeFG)
+				}
+			}
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, sheet, &jpeg.Options{Quality: 55}); err != nil || buf.Len() == 0 {
+		return nil
+	}
+	return buf.Bytes()
 }
 
 func focusedContextWithinAuthorizedBounds(fc *FocusedContext, obs domain.ObservationSnapshot) bool {

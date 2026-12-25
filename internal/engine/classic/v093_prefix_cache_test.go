@@ -251,11 +251,18 @@ func TestV093OpenAICompatPrefixStability4StepsAndDeepSeekCache(t *testing.T) {
 	if strings.Contains(reflectRaw, "sig_turn_1") {
 		t.Fatalf("cross-model call MUST NOT replay foreign ExtraContent: %s", reflectRaw)
 	}
-	// Verify FAST_ACT and LOW_THINK_REFLECT share identical thinking parameters.
+	// Verify asymmetric fast/slow thinking switching on DeepSeek: FAST_ACT disables thinking,
+	// while LOW_THINK_REFLECT enables thinking and strips temperature for low-effort deliberation.
 	planThink, _ := json.Marshal(planBody["thinking"])
 	reflThink, _ := json.Marshal(reflectBody["thinking"])
-	if string(planThink) != string(reflThink) || string(planThink) != `{"type":"disabled"}` {
-		t.Fatalf("thinking parameter mismatch between FAST_ACT (%s) and REFLECT (%s)", planThink, reflThink)
+	if string(planThink) != `{"type":"disabled"}` {
+		t.Fatalf("expected FAST_ACT thinking disabled, got %s", planThink)
+	}
+	if string(reflThink) != `{"type":"enabled"}` {
+		t.Fatalf("expected LOW_THINK_REFLECT thinking enabled on DeepSeek, got %s", reflThink)
+	}
+	if _, hasTemp := reflectBody["temperature"]; hasTemp {
+		t.Fatalf("expected LOW_THINK_REFLECT on DeepSeek to omit temperature, got %#v", reflectBody["temperature"])
 	}
 }
 
@@ -332,8 +339,12 @@ func TestV093OpenAIResponsesDeveloperPrefixAndGPT61Params(t *testing.T) {
 		if _, hasMCT := b["max_completion_tokens"]; hasMCT {
 			t.Fatalf("call %d Responses MUST NOT inject max_completion_tokens: %+v", i, b)
 		}
-		if mot, ok := b["max_output_tokens"].(float64); !ok || mot != 1024 {
-			t.Fatalf("call %d expected max_output_tokens=1024, got %#v", i, b["max_output_tokens"])
+		wantMaxOut := 1024.0
+		if i == 1 {
+			wantMaxOut = 4096.0
+		}
+		if mot, ok := b["max_output_tokens"].(float64); !ok || mot != wantMaxOut {
+			t.Fatalf("call %d expected max_output_tokens=%.0f, got %#v", i, wantMaxOut, b["max_output_tokens"])
 		}
 		if storeVal, ok := b["store"].(bool); !ok || storeVal {
 			t.Fatalf("call %d expected store=false, got %#v", i, b["store"])

@@ -220,6 +220,8 @@ const (
 	DefaultActionWaitMS = 1000
 	// MaxActionWaitMS bounds read-only wait steps so planners cannot stall a run indefinitely.
 	MaxActionWaitMS = 5000
+	// MaxActionWaypoints bounds intermediate polyline points for ActionDrag.
+	MaxActionWaypoints = 8
 )
 
 // SpeedPreset controls logarithmic pointer movement pacing.
@@ -237,7 +239,8 @@ type Action struct {
 	DisplayID   string
 	TileRect    Rect
 	TargetPoint Point
-	EndPoint    Point // used by drag
+	EndPoint    Point   // used by drag
+	Waypoints   []Point `json:"waypoints,omitempty"` // optional intermediate points for drag (max MaxActionWaypoints)
 	// CoordinateLess explicitly requests broker-resolved center targeting for ActionScroll when
 	// TargetPoint is (0,0). SafetyBroker resolves it ONCE into a concrete TargetPoint before
 	// verification, approval digest minting, and execution (preserving S32 out-of-bounds fail-closed).
@@ -261,6 +264,7 @@ type Action struct {
 	// and before approval digest minting); proposers MUST leave it 0 (validateActionSyntax rejects non-zero).
 	TargetPID    int
 	WaitMS       int `json:"wait_ms,omitempty"`
+	WaitUntilMS  int `json:"wait_until_ms,omitempty"`
 	Summary      string
 	Irreversible bool
 	BaseRisk     ActionRisk
@@ -270,6 +274,9 @@ type Action struct {
 func (a Action) EffectiveWaitMS() (int, error) {
 	if a.WaitMS < 0 || a.WaitMS > MaxActionWaitMS {
 		return 0, fmt.Errorf("domain: invalid wait_ms %d (must be 0..%d)", a.WaitMS, MaxActionWaitMS)
+	}
+	if a.WaitUntilMS < 0 {
+		return 0, fmt.Errorf("domain: invalid wait_until_ms %d (must be >= 0)", a.WaitUntilMS)
 	}
 	if a.WaitMS == 0 {
 		return DefaultActionWaitMS, nil
@@ -284,8 +291,8 @@ func (a Action) Validate() error {
 		if _, err := a.EffectiveWaitMS(); err != nil {
 			return err
 		}
-		if a.TargetPoint.X != 0 || a.TargetPoint.Y != 0 || a.EndPoint.X != 0 || a.EndPoint.Y != 0 {
-			return errors.New("domain: wait action must not carry pointer coordinates")
+		if a.TargetPoint.X != 0 || a.TargetPoint.Y != 0 || a.EndPoint.X != 0 || a.EndPoint.Y != 0 || len(a.Waypoints) > 0 {
+			return errors.New("domain: wait action must not carry pointer coordinates or waypoints")
 		}
 		if a.CoordinateLess || a.DeltaX != 0 || a.DeltaY != 0 {
 			return errors.New("domain: wait action must not carry scroll deltas or coordinate_less")
@@ -302,23 +309,41 @@ func (a Action) Validate() error {
 	if a.WaitMS != 0 {
 		return fmt.Errorf("domain: wait_ms is only allowed for action kind %q", ActionWait)
 	}
+	if a.WaitUntilMS != 0 {
+		return fmt.Errorf("domain: wait_until_ms is only allowed for action kind %q", ActionWait)
+	}
+	if len(a.Waypoints) > 0 {
+		if a.Kind != ActionDrag {
+			return fmt.Errorf("domain: waypoints are only allowed for action kind %q", ActionDrag)
+		}
+		if len(a.Waypoints) > MaxActionWaypoints {
+			return fmt.Errorf("domain: too many waypoints (%d, max %d)", len(a.Waypoints), MaxActionWaypoints)
+		}
+		for i, wp := range a.Waypoints {
+			if !wp.Valid() {
+				return fmt.Errorf("domain: waypoint[%d] must have finite coordinates", i)
+			}
+		}
+	}
 	return nil
 }
 
 // ActionProposal wraps an Action with strict epoch, observation, and policy versioning.
 type ActionProposal struct {
-	SessionID       string
-	Epoch           uint64
-	TurnID          string
-	ActionID        string
-	PrincipalID     string
-	PrincipalRole   PrincipalRole
-	ObservationID   string
-	DisplayRevision uint64
-	TargetRevision  uint64
-	PolicyRevision  uint64
-	Action          Action
-	Deadline        time.Time
+	SessionID          string
+	Epoch              uint64
+	TurnID             string
+	ActionID           string
+	PrincipalID        string
+	PrincipalRole      PrincipalRole
+	ObservationID      string
+	DisplayRevision    uint64
+	TargetRevision     uint64
+	PolicyRevision     uint64
+	ObservedTargetGrid string `json:"observed_target_grid,omitempty"`
+	ObservedAtUnixNano int64  `json:"observed_at_unix_nano,omitempty"`
+	Action             Action
+	Deadline           time.Time
 }
 
 // ActionResult is the structured broker outcome returned after handling a proposal.
