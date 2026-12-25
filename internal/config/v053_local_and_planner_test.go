@@ -203,8 +203,17 @@ func TestV053CatalogAndPlannerBudgetBounds(t *testing.T) {
 	if cfg.Planner.SendImage {
 		t.Fatal("Planner.SendImage must default to false")
 	}
-	if cfg.Planner.EffectiveMaxImagesPerTask() != DefaultPlannerMaxImagesPerTask {
-		t.Fatalf("EffectiveMaxImagesPerTask = %d, want %d", cfg.Planner.EffectiveMaxImagesPerTask(), DefaultPlannerMaxImagesPerTask)
+	if DefaultPlannerMaxImagesPerTask != 16 {
+		t.Fatalf("DefaultPlannerMaxImagesPerTask = %d, want 16", DefaultPlannerMaxImagesPerTask)
+	}
+	if DefaultPlannerMaxImageBytesPerTask != 8*1024*1024 {
+		t.Fatalf("DefaultPlannerMaxImageBytesPerTask = %d, want %d", DefaultPlannerMaxImageBytesPerTask, 8*1024*1024)
+	}
+	if cfg.Planner.EffectiveMaxImagesPerTask() != 16 {
+		t.Fatalf("EffectiveMaxImagesPerTask = %d, want 16", cfg.Planner.EffectiveMaxImagesPerTask())
+	}
+	if cfg.Planner.EffectiveMaxImageBytesPerTask() != 8*1024*1024 {
+		t.Fatalf("EffectiveMaxImageBytesPerTask = %d, want %d", cfg.Planner.EffectiveMaxImageBytesPerTask(), 8*1024*1024)
 	}
 	cfg.Planner.MaxImagesPerTask = MaxPlannerImagesPerTaskCeiling + 1
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "max_images_per_task") {

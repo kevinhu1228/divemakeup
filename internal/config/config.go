@@ -284,9 +284,9 @@ const (
 	DefaultPlannerProtocol             = CustomProtocolOpenAI
 	DefaultPlannerBaseURL              = "https://api.deepseek.com/v1"
 	DefaultPlannerModel                = "deepseek-flash"
-	DefaultPlannerMaxImagesPerTask     = 6
+	DefaultPlannerMaxImagesPerTask     = 16
 	MaxPlannerImagesPerTaskCeiling     = 32
-	DefaultPlannerMaxImageBytesPerTask = 2 * 1024 * 1024
+	DefaultPlannerMaxImageBytesPerTask = 8 * 1024 * 1024
 	MaxPlannerImageBytesCeiling        = 16 * 1024 * 1024
 	PlannerConversationPrefixCache     = "prefix_cache"
 	PlannerConversationSingleTurn      = "single_turn"
