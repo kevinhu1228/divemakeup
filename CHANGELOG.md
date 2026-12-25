@@ -26,7 +26,7 @@ See [docs/releases/v0.9.0.md](docs/releases/v0.9.0.md) for full release notes.
 - **Unified Expanded Task Panel (`460px`)**: Honest live step route (`In progress`, no fabricated total steps), Recent Tasks with one-click Replay & 0-LLM deterministic Undo (`SafetyBroker.UndoLastAction`), and a compact Safety Mode / Voice / All Settings footer.
 - **3-Tab Control Center**: Consolidated from 7 tabs to **AI & Voice**, **Safety & Permissions**, and **General**, surfacing 1 prominent active AI platform card + Voice toggle + collapsible Advanced Settings (Role Routing, Local Engine, CLI Bridge, Key Vault).
 - **3-Step Horizontal Onboarding**: Replaced the vertical gauge with a clean top horizontal route bar (`1 Permissions` → `2 Connect AI` → `3 Try one`) and 4 everyday one-tap chips across 8 locales.
-- **12 Clean-Room Illustrations**: All 12 embedded illustrations redrawn in matte ceramic + Klein Cobalt (`Apache-2.0`); isolated `cmd/dive-approval` security palette preserved untouched.
+- **12 Original Illustrations**: All 12 embedded illustrations redrawn in matte ceramic + Klein Cobalt (`Apache-2.0`); isolated `cmd/dive-approval` security palette preserved untouched.
 
 ## [v0.8.0] — Skylight VoiceSea, MOSS Platform & Live Cloud Model Discovery
 - **VoiceSea Floating Island & Speech-to-Answer Bridge**: 3-layer RMS Bézier acoustic waves, live heard-tail echo, calm thinking sweep, and zero-jitter hold-to-talk.
@@ -64,5 +64,5 @@ See [docs/releases/v0.9.0.md](docs/releases/v0.9.0.md) for full release notes.
 ## [v0.6.0] — Desktop Skills Ecosystem & Dual-Store Readiness
 - 13 official Apache-2.0, read-only (`guide_only`), Ed25519-signed Desktop Skills at [`dive.makeup/skills`](https://dive.makeup/skills), `agentskills.io` `SKILL.md` compatibility, Record a Skill, cloud AI consent gate, and Mac App Store (`0-SPI`) / Microsoft Store (`WACK 24/24`) channel packaging.
 
-## [v0.2.0 – v0.5.3] — Clean-Room Foundation & Multi-Process Architecture
+## [v0.2.0 – v0.5.3] — Foundation & Multi-Process Architecture
 - Multi-process isolation (`ADR-0001`–`0006`), Zero-MyGo core (`CGO_ENABLED=0` across 6 targets), 4-Tier Model Studio, 5-Backend Local Engine (`Built-in` / `Ollama` / `LM Studio` / `AMD Lemonade` / `Apple oMLX`), S01–S32 safety matrix, and MCP 2.0 server.

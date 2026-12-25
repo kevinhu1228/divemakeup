@@ -57,7 +57,7 @@
 
 ## v0.9.0 全新亮點
 
-- **「北歐極光陶釉」淺／深雙主題** — 霧面石灰岩與曜石陶釉畫布搭配克萊因鈷藍（`#1B5CFF`），全套 12 張淨室重繪插畫，全面通過 WCAG AA 對比度檢驗。
+- **「北歐極光陶釉」淺／深雙主題** — 霧面石灰岩與曜石陶釉畫布搭配克萊因鈷藍（`#1B5CFF`），全套 12 張原創重繪插畫，全面通過 WCAG AA 對比度檢驗。
 - **3 態緊湊懸浮島** — 待機平靜陶白膠囊、收音即時克萊因藍聲波與尾詞預覽、執行中 2px 鈷藍發光邊框 + `第 N 步` 徽章 + 一鍵停止。
 - **460px 統一任務面板** — 誠實呈現真實進行步驟（不捏造假總步數）、最近任務一鍵**重放**與 **0-LLM 確定性復原**，並整合精簡安全模式與語音開關。
 - **3-Tab 極簡控制中心 &amp; 3 步水平引導** — 由 7 頁收斂為「**AI 與語音**」「**安全與權限**」「**一般**」；引導頁簡化為 `1 授權 → 2 連線 AI → 3 試一句`，內建 4 顆生活化日常指令晶片（8 國語言）。
@@ -130,7 +130,7 @@
 | **模型自由** | **自帶金鑰 + 5 後端零成本本機引擎 + CLI 橋接**（Qwen、Gemini、OpenAI、MOSS、Ollama 等） | 綁定單一雲端訂閱 |
 | **安全邊界** | **4 檔安全模式**、獨立審批程序、`<15ms` 實體接管與 **0-LLM 復原** | 黑盒權限 |
 | **開放生態** | **13 個簽章視覺技能**（[`dive.makeup/zh-tw/skills`](https://dive.makeup/zh-tw/skills)）+ **MCP 2.0** | 封閉外掛 |
-| **開源授權** | **100% 淨室 `Apache-2.0`** | 專有閉源 |
+| **開源授權** | **`Apache-2.0`** | 專有閉源 |
 
 ---
 
@@ -212,12 +212,12 @@ go build -o bin/ ./cmd/...
 
 - [Skydive-Arena 實機評測](docs/SKYDIVE_ARENA_BENCHMARK.zh-CN.md) · [設計規範（`v0.9.0`）](docs/DESIGN.md) · [更新日誌](CHANGELOG.md) · [路線圖](docs/ROADMAP.md) · [QA 與實機驗證](qa/README.md)
 - [ADR-0001](docs/adr/0001-architecture-baseline.md) · [ADR-0002](docs/adr/0002-m1-readonly-boundaries.md) · [ADR-0003](docs/adr/0003-m15-controlled-execution.md) · [ADR-0004](docs/adr/0004-unified-launcher-roleui-ipc.md) · [ADR-0005](docs/adr/0005-m15-optional-accessibility-boundaries.md) · [ADR-0006](docs/adr/0006-cli-subscription-bridge-trust-boundary.md)
-- [淨室聲明](docs/CLEANROOM.md) · [簽章政策](docs/CODE_SIGNING_POLICY.md) · [隱私政策](https://dive.makeup/zh-tw/privacy) · [Apache-2.0](LICENSE)
+- [簽章政策](docs/CODE_SIGNING_POLICY.md) · [隱私政策](https://dive.makeup/zh-tw/privacy) · [Apache-2.0](LICENSE)
 
 </details>
 
 ---
 
 <p align="center">
-  <sub>100% 淨室 <a href="LICENSE">Apache-2.0</a> 開源專案 · 獨立開源實作，與 OpenAI 或 Skydive 無關。</sub>
+  <sub><a href="LICENSE">Apache-2.0</a> 開源專案 · 獨立開源實作，與 OpenAI 或 Skydive 無關。</sub>
 </p>

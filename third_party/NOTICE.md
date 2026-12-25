@@ -8,7 +8,7 @@ This repository (`github.com/web-casa/divemakeup`) is licensed under the Apache 
   - License: MIT
   - Copyright (c) EGOIST
 
-## Clean-Room Compliance Policy
+## License Compliance Policy
 
 All source code, UI assets, shaders, audio cues, and protocols in this repository are authored independently under Apache-2.0.
 No source code, binary assets, or trademarks from AGPL-3.0, GPL-3.0, unlicensed, or proprietary repositories are copied into this repository.

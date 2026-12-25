@@ -3150,10 +3150,10 @@ func renderAboutTab(ctx *ui.Context, state *SettingsState, c Copy, reduceFn func
 	// Gate 2d Compliant Sanitized Support Report Card (read-only preview + atomic 0600 file export, zero Clipboard)
 	renderAboutSupportReportCard(ctx, state)
 
-	// Clean-Room & Security Notice
+	// License & Security Notice
 	ui.Row().Style(styleCard, s.Align(s.Center), s.Gap(12)).Children(func() {
 		renderIconTile(iconShield, tokStatusOKBg, tokStatusOKFg)
-		ui.Text(c.AboutCleanRoomNote).Style(s.FontSize(12), s.TextColor(tokInkSecondary), s.Grow(1))
+		ui.Text(c.AboutLicenseNote).Style(s.FontSize(12), s.TextColor(tokInkSecondary), s.Grow(1))
 	})
 }
 

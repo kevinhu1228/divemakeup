@@ -307,7 +307,7 @@ type Copy struct {
 	AboutVisitWebsiteBtn string
 	AboutRepoLabel       string
 	AboutOpenGitHubBtn   string
-	AboutCleanRoomNote   string
+	AboutLicenseNote     string
 	MenuEdit             string
 	MenuWindow           string
 
@@ -628,7 +628,7 @@ func copyEN() Copy {
 		AboutVisitWebsiteBtn: "Visit dive.makeup",
 		AboutRepoLabel:       "Source Code",
 		AboutOpenGitHubBtn:   "Open GitHub",
-		AboutCleanRoomNote:   "100% Clean-Room Apache-2.0 · Read-Only by Default · Keys Stored Only in OS Keychain.",
+		AboutLicenseNote:     "Apache-2.0 Open Source · Read-Only by Default · Keys Stored Only in OS Keychain.",
 		MenuEdit:             "Edit",
 		MenuWindow:           "Window",
 
@@ -922,7 +922,7 @@ func copyZH() Copy {
 		AboutVisitWebsiteBtn: "访问 dive.makeup",
 		AboutRepoLabel:       "开源仓库",
 		AboutOpenGitHubBtn:   "打开 GitHub",
-		AboutCleanRoomNote:   "100% 净室 Apache-2.0 · 默认只读零键鼠写入 · API 密钥仅存于系统钥匙串。",
+		AboutLicenseNote:     "Apache-2.0 开源协议 · 默认只读零键鼠写入 · API 密钥仅存于系统钥匙串。",
 		MenuEdit:             "编辑",
 		MenuWindow:           "窗口",
 

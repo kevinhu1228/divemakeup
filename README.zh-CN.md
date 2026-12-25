@@ -132,7 +132,7 @@
 | **模型与费用** | **自带密钥 + 5 后端本地零成本引擎 + CLI 桥接**（通义千问、Gemini、OpenAI、MOSS、豆包、OpenCode Go、Ollama 等） | 绑定单一高价云端订阅 |
 | **安全与控制** | **4 档安全模式**（全开放 / AI 自动 / 审批 / 只读）、独立隔离审批进程、`<15ms` 急停接管与 **0-LLM 撤销** | 权限边界黑盒 |
 | **开放生态** | **13 个签名桌面技能**（[`dive.makeup/zh/skills`](https://dive.makeup/zh/skills)）+ **MCP 2.0**（`stdio` &amp; HTTP/SSE） | 封闭插件体系 |
-| **开源协议** | **100% 净室 `Apache-2.0`**（OSI 认证开源协议） | 闭源专有软件 |
+| **开源协议** | **`Apache-2.0`**（OSI 认证开源协议） | 闭源专有软件 |
 
 ---
 
@@ -240,12 +240,12 @@ Dive Makeup 将原生 GPU 界面与 **Zero-MyGo 纯 Go 核心**按 7 个独立�
 
 - **设计与文档**：[Skydive-Arena 真机评测](docs/SKYDIVE_ARENA_BENCHMARK.zh-CN.md) · [设计规范（`v0.9.0`）](docs/DESIGN.md) · [产品概览](PRODUCT.md) · [更新日志](CHANGELOG.md) · [路线图](docs/ROADMAP.md) · [QA 与真机验证](qa/README.md)
 - **架构决策（ADR）**：[ADR-0001](docs/adr/0001-architecture-baseline.md) · [ADR-0002](docs/adr/0002-m1-readonly-boundaries.md) · [ADR-0003](docs/adr/0003-m15-controlled-execution.md) · [ADR-0004](docs/adr/0004-unified-launcher-roleui-ipc.md) · [ADR-0005](docs/adr/0005-m15-optional-accessibility-boundaries.md) · [ADR-0006](docs/adr/0006-cli-subscription-bridge-trust-boundary.md)
-- **合规与透明**：[净室声明](docs/CLEANROOM.md) · [代码签名政策](docs/CODE_SIGNING_POLICY.md) · [隐私政策](https://dive.makeup/zh/privacy) · [支持中心](https://dive.makeup/zh/support) · [Apache-2.0 许可证](LICENSE)
+- **合规与透明**：[代码签名政策](docs/CODE_SIGNING_POLICY.md) · [隐私政策](https://dive.makeup/zh/privacy) · [支持中心](https://dive.makeup/zh/support) · [Apache-2.0 许可证](LICENSE)
 
 </details>
 
 ---
 
 <p align="center">
-  <sub>100% 净室 <a href="LICENSE">Apache-2.0</a> 开源项目 · 独立开源实现，与 OpenAI 或 Skydive 无关联。</sub>
+  <sub><a href="LICENSE">Apache-2.0</a> 开源项目 · 独立开源实现，与 OpenAI 或 Skydive 无关联。</sub>
 </p>

@@ -61,7 +61,7 @@ type SandboxResult struct {
 	TotalRendered  int
 }
 
-// FlyerSandboxSpec returns Dive Makeup's original Clean-Room offline sandbox ("Community Coffee Workshop Flyer")
+// FlyerSandboxSpec returns Dive Makeup's original offline sandbox ("Community Coffee Workshop Flyer")
 // containing three intentional poster issues for read-only visual annotation verification.
 func FlyerSandboxSpec() SandboxSpec {
 	return SandboxSpec{
@@ -487,7 +487,7 @@ func renderFlyerPosterJPEG(spec SandboxSpec, w, h int) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// Clean-room minimal 5x7 uppercase ASCII bitmap font for rendering legible offline sandbox text.
+// Minimal 5x7 uppercase ASCII bitmap font for rendering legible offline sandbox text.
 var bitmapFont5x7 = map[rune][7]uint8{
 	' ': {0, 0, 0, 0, 0, 0, 0},
 	'+': {0, 0x04, 0x04, 0x1F, 0x04, 0x04, 0},

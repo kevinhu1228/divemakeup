@@ -2,7 +2,7 @@ package ui
 
 import "github.com/egoist/mygo/ui"
 
-// Clean-room 1.5px stroke linear SVG icons (24x24 viewBox, stroke="currentColor" so MyGo
+// 1.5px stroke linear SVG icons (24x24 viewBox, stroke="currentColor" so MyGo
 // automatically inherits TextColor across Light/Dark themes and hover states).
 var (
 	iconMic = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5 10.5a7 7 0 0 0 14 0"/><line x1="12" y1="17.5" x2="12" y2="21.5"/><line x1="8.5" y1="21.5" x2="15.5" y2="21.5"/></svg>`))

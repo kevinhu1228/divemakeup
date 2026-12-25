@@ -57,7 +57,7 @@
 
 ## v0.9.0 の主な進化
 
-- **Nordic Sculpted Ceramic（ライト／ダーク）** — マットなライムストーンとオブシディアン陶磁サーフェスにクラインコバルト（`#1B5CFF`）を配し、全トークンで WCAG AA を達成。12 点のイラストもクリーンルームで刷新。
+- **Nordic Sculpted Ceramic（ライト／ダーク）** — マットなライムストーンとオブシディアン陶磁サーフェスにクラインコバルト（`#1B5CFF`）を配し、全トークンで WCAG AA を達成。12 点のイラストもオリジナルで刷新。
 - **3 状態コンパクト・フローティングアイランド** — 待機時の穏やかなカプセル、音声入力中のリアルタイム波形、実行中の発光ボーダー＋`ステップ N` バッジ＋即時停止ボタン。
 - **460px 統合タスクパネル** — 進行中の実ステップ表示、最近のタスクからのワンクリック**再実行**と **0-LLM 元に戻す**、下部の安全モード＆音声トグル。
 - **3 タブ・コントロールセンター &amp; 3 ステップ導入** — 7 タブを「**AI と音声**」「**安全と権限**」「**一般**」へ整理。導入も `1 権限 → 2 AI 接続 → 3 ひと言試す`（日常チップ 4 種）へ簡潔化。
@@ -130,7 +130,7 @@
 | **モデル選択** | **BYOK + 5 バックエンド無料ローカル + CLI ブリッジ**（Qwen / Gemini / OpenAI / MOSS / Ollama 等） | 単一クラウド固定 |
 | **安全性** | **4 段階安全モード**・独立承認プロセス・`<15ms` 即時引き継ぎ・**0-LLM 元に戻す** | 不透明な権限 |
 | **エコシステム** | **13 署名済み視覚スキル**（[`dive.makeup/ja/skills`](https://dive.makeup/ja/skills)）+ **MCP 2.0** | 非公開プラグイン |
-| **ライセンス** | **クリーンルーム `Apache-2.0`** | プロプライエタリ |
+| **ライセンス** | **`Apache-2.0`** | プロプライエタリ |
 
 ---
 
@@ -211,12 +211,12 @@ go build -o bin/ ./cmd/...
 
 - [Skydive-Arena ベンチマーク](docs/SKYDIVE_ARENA_BENCHMARK.md) · [デザイン仕様（`v0.9.0`）](docs/DESIGN.md) · [変更履歴](CHANGELOG.md) · [ロードマップ](docs/ROADMAP.md) · [QA &amp; E2E](qa/README.md)
 - [ADR-0001](docs/adr/0001-architecture-baseline.md) · [ADR-0002](docs/adr/0002-m1-readonly-boundaries.md) · [ADR-0003](docs/adr/0003-m15-controlled-execution.md) · [ADR-0004](docs/adr/0004-unified-launcher-roleui-ipc.md) · [ADR-0005](docs/adr/0005-m15-optional-accessibility-boundaries.md) · [ADR-0006](docs/adr/0006-cli-subscription-bridge-trust-boundary.md)
-- [クリーンルーム声明](docs/CLEANROOM.md) · [プライバシーポリシー](https://dive.makeup/ja/privacy) · [Apache-2.0](LICENSE)
+- [プライバシーポリシー](https://dive.makeup/ja/privacy) · [Apache-2.0](LICENSE)
 
 </details>
 
 ---
 
 <p align="center">
-  <sub>クリーンルーム <a href="LICENSE">Apache-2.0</a> オープンソース · OpenAI / Skydive とは無関係の独立プロジェクトです。</sub>
+  <sub><a href="LICENSE">Apache-2.0</a> オープンソース · OpenAI / Skydive とは無関係の独立プロジェクトです。</sub>
 </p>

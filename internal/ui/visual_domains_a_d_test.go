@@ -199,7 +199,7 @@ func TestVisualDomainA_Onboarding(t *testing.T) {
 		CaseID: "TC-A08", Domain: "A", Title: "Onboarding Step 4 原创 3 沙盒练习进度页",
 		EvidenceKind: evMyGoRaster, AssertKind: assertChanged, PixelDiffRatio: floatPtr(diff),
 		DurationMS:  float64(time.Since(t0).Microseconds()) / 1000.0,
-		Assertions:  []string{"All 3 Clean-Room sandboxes rendered", "2 completed + 1 pending state distinct"},
+		Assertions:  []string{"All 3 sandboxes rendered", "2 completed + 1 pending state distinct"},
 		Screenshots: []visualScreenshotMeta{sA08},
 	})
 

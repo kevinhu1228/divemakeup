@@ -158,7 +158,7 @@ func TestVisualDomainE_OverlayDSLSandboxesAndSelfPollution(t *testing.T) {
 		Screenshots:     []visualScreenshotMeta{{File: "E03_dsl_tutor_lockout_card.png", Caption: "DSL ModeTutorOnly Write Rejection & Error Latch Audit"}},
 	})
 
-	// TC-E04, E05, E06: ALL 3 Original Clean-Room Sandboxes via real SessionCore.StartSandboxSession -> ProviderMock -> OverlayManager + BuildSandboxObservation JPEG!
+	// TC-E04, E05, E06: ALL 3 Original Sandboxes via real SessionCore.StartSandboxSession -> ProviderMock -> OverlayManager + BuildSandboxObservation JPEG!
 	sbDir := t.TempDir()
 	onbStore, _ := config.NewOnboardingStore(filepath.Join(sbDir, "onb.json"))
 	sandboxes := []struct {
@@ -761,7 +761,7 @@ func TestVisualDomainK_TrayAndFocusContracts(t *testing.T) {
 		Assertions: []string{fmt.Sprintf("Tray PNG generated (%d bytes)", len(iconBytes)), "ZH & EN 9-item tray menus built cleanly"},
 		DiagnosticLines: []string{
 			"Items (9): show_livebar, start_live, toggle_ptt, interrupt_reply, stop_session, open_settings, open_onboarding, open_replay, quit",
-			fmt.Sprintf("Icon: Clean-Room 32x32 PNG (%d bytes)", len(iconBytes)),
+			fmt.Sprintf("Icon: 32x32 PNG (%d bytes)", len(iconBytes)),
 			"Bilingual rebuild: LangZH & LangEN menus valid",
 		},
 		Screenshots: []visualScreenshotMeta{{File: "K01_tray_9items_bilingual.png", Caption: "System Tray 9-Item Bilingual Menu & Icon Verification"}},

@@ -246,7 +246,7 @@ Maintainer: WebCasa <opensource@webcasa.dev>
 Homepage: https://github.com/web-casa/divemakeup
 Recommends: libgtk-4-1, libvulkan1, libsecret-1-0
 Description: Dive Makeup AI Computer Use Companion (Linux Preview)
- Open-source (Apache-2.0), clean-room, 100% Go + MyGo native GPU
+ Open-source (Apache-2.0), 100% Go + MyGo native GPU
  desktop AI companion and computer-use agent harness.
  .
  Includes the native GTK4 + Vulkan GPU UI (CGO_ENABLED=0 via purego), 60fps
@@ -304,7 +304,7 @@ URL:            https://github.com/web-casa/divemakeup
 AutoReqProv:    no
 
 %description
-Open-source (Apache-2.0), clean-room, 100% Go + MyGo native GPU
+Open-source (Apache-2.0), 100% Go + MyGo native GPU
 desktop AI companion and computer-use agent harness (Linux Preview). Includes
 the native GTK4 + Vulkan GPU UI (CGO_ENABLED=0 via purego), 60fps
 mouse-following AI cursor companion, 4-mode Operation Safety (Full Auto, AI

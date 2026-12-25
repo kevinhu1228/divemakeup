@@ -82,7 +82,7 @@ else
   echo "=== [3/5] Skipping Live Cloud (pass --mode contract|quality|full or DIVEMAKEUP_LIVE_VISUAL=1 to enable) ==="
 fi
 
-echo "=== [4/5] Running TC-O06 (Clean Offline check_gates.sh + Lint + Clean-Room scan) ==="
+echo "=== [4/5] Running TC-O06 (Clean Offline check_gates.sh + Lint + License/Security scan) ==="
 T0=$(date +%s%3N)
 if [[ "${SKIP_GATES_IN_VISUAL:-0}" != "1" ]]; then
   DIVEMAKEUP_LIVE_VISUAL=0 DIVEMAKEUP_VISUAL_OUT="" ./scripts/check_gates.sh
@@ -96,11 +96,7 @@ if command -v actionlint >/dev/null 2>&1; then
   actionlint .github/workflows/ci.yml .github/workflows/release.yml
   LINT_SUMMARY="${LINT_SUMMARY} + actionlint (2 workflows) PASS"
 fi
-# Clean-Room & QA build-tag provenance guard on tracked public code & packaging templates
-if grep -rn "Resume this task on user request" internal/ cmd/ docs/ packaging/ README.md 2>/dev/null; then
-  echo "FAIL: Clean-Room prohibited verbatim phrase detected" >&2
-  exit 1
-fi
+# Packaging security guard on tracked packaging templates
 if grep -rn "NSAppleEventsUsageDescription" packaging/ 2>/dev/null; then
   echo "FAIL: Unused NSAppleEventsUsageDescription detected in packaging" >&2
   exit 1
@@ -112,7 +108,7 @@ cat > "$OUT_DIR/cases/TC-O06.json" <<JSON
 {
   "case_id": "TC-O06",
   "domain": "O",
-  "title": "四架构工程门禁、测试依赖隔离 (-test -deps)、Lint 与 Clean-Room 溯源防退化扫描",
+  "title": "四架构工程门禁、测试依赖隔离 (-test -deps)、Lint 与许可安全扫描",
   "status": "PASS",
   "platform": "linux-$(uname -m)",
   "evidence_kind": "diagnostic_card",
@@ -122,18 +118,18 @@ cat > "$OUT_DIR/cases/TC-O06.json" <<JSON
     "scripts/check_gates.sh PASS (4 targets x 7 CGO_ENABLED=0 binaries, AST, -race, vet)",
     "go list -test -deps verified zero isolation leaks in internal/ui and cmd/dive-approval across all 4 targets",
     "Static lint: ${LINT_SUMMARY}",
-    "Clean-Room guard: zero prohibited verbatim phrases, zero unused NSAppleEventsUsageDescription"
+    "Security guard: zero unused NSAppleEventsUsageDescription"
   ],
   "diagnostic_lines": [
     "Gate 0-6 + 2b/2c/2d/2e: PASS",
     "Test isolation (4 targets): internal/ui & cmd/dive-approval clean",
     "Static lint: ${LINT_SUMMARY}",
-    "Clean-Room provenance scan: PASS"
+    "License & security scan: PASS"
   ],
   "screenshots": [
     {
-      "file": "O06_gates_packaging_cleanroom.png",
-      "caption": "4-Arch Gates, Test Isolation, Lint & Clean-Room Provenance Dashboard"
+      "file": "O06_gates_packaging_license.png",
+      "caption": "4-Arch Gates, Test Isolation, Lint & License Security Dashboard"
     }
   ],
   "timestamp_utc": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"

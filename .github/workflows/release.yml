@@ -578,7 +578,7 @@ jobs:
             echo "FAIL: missing required release notes file docs/releases/${TAG}.md for stable release ${TAG}" >&2
             exit 1
           else
-            printf '# Dive Makeup %s\n\nOpen-source, clean-room, 100%% Go + MyGo Native GPU real-time AI Computer Use Companion & Agent Harness (Apache-2.0).\n\nPrerelease build `%s`. See the repository history and attached artifacts for details.\n\n' "$TAG" "$TAG" > ../release-notes.md
+            printf '# Dive Makeup %s\n\nOpen-source, 100%% Go + MyGo Native GPU real-time AI Computer Use Companion & Agent Harness (Apache-2.0).\n\nPrerelease build `%s`. See the repository history and attached artifacts for details.\n\n' "$TAG" "$TAG" > ../release-notes.md
             cat >> ../release-notes.md <<'EOF'
           ## Downloads
 

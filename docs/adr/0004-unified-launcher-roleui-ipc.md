@@ -43,7 +43,7 @@
 - **Persistent Approval & Capture Exclusion**: `cmd/dive-approval` handles repeated sequential challenges across the execution session, and `dive-launcher` propagates the live `dive-approval` PID to `cmd/dive` so capture-side own-window exclusion covers the approval window too.
 
 ### 4. Reproducible Packaging & CI/Release Policy
-- Clean-Room procedurally generated icons (`scripts/gen_icons.go`), macOS `.app`/`.dmg` bottom-up signing (`scripts/package_macos.sh`, never `--deep`, `-dev-adhoc` suffix when unsigned), Windows portable `.zip` + MSIX (`AppxManifest.xml` with 4-part version, `runFullTrust` + `microphone`, single `dive-launcher.exe` Start Menu entry), and GitHub Actions CI/Release with protected `release` environment signing secrets.
+- Procedurally generated icons (`scripts/gen_icons.go`), macOS `.app`/`.dmg` bottom-up signing (`scripts/package_macos.sh`, never `--deep`, `-dev-adhoc` suffix when unsigned), Windows portable `.zip` + MSIX (`AppxManifest.xml` with 4-part version, `runFullTrust` + `microphone`, single `dive-launcher.exe` Start Menu entry), and GitHub Actions CI/Release with protected `release` environment signing secrets.
 
 ## v0.7.6 Amendment
 

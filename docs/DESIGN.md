@@ -52,7 +52,7 @@ The brand character **Dive** remains a friendly round blue mascot whose expressi
 
 ## 5. Assets (`internal/ui/assets`)
 
-12 Clean-Room Nordic Sculpted Ceramic illustrations (`onb-*`, `empty-*`, `sb-*`, Apache-2.0, full-RGBA PNG with real alpha transparency) plus crisp monochrome vector SVG navigation icons (`assets.go`). Decoded lazily and never load-bearing for any control or safety path.
+12 original Nordic Sculpted Ceramic illustrations (`onb-*`, `empty-*`, `sb-*`, Apache-2.0, full-RGBA PNG with real alpha transparency) plus crisp monochrome vector SVG navigation icons (`assets.go`). Decoded lazily and never load-bearing for any control or safety path.
 
 ## 6. Accessibility, Motion & Security Invariants
 

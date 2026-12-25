@@ -17,7 +17,7 @@ import (
 	"github.com/web-casa/divemakeup/internal/engine/tutor"
 )
 
-// Clean-room 1.5px stroke linear SVG icons scoped to the v0.7.0 Onboarding wizard.
+// 1.5px stroke linear SVG icons scoped to the v0.7.0 Onboarding wizard.
 var (
 	iconOnbKey          = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8.5" cy="14.5" r="4.5"/><path d="M11.8 11.2L20 3"/><path d="M17 6l2.5 2.5"/><path d="M14.5 8.5L17 11"/></svg>`))
 	iconOnbTerminal     = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><polyline points="7.5 9.5 10.5 12 7.5 14.5"/><line x1="12.5" y1="14.5" x2="16.5" y2="14.5"/></svg>`))

@@ -25,7 +25,7 @@
 | **最新配额（`Sys12`）** | `max_steps=30`、`task_timeout=240s`、`max_images_per_task=64`（`32 MiB`）、`max_in_prefix_images=2`、`prefix_cache` + `reflect_mode=smart`、`approval_tier=full_auto` |
 | **早期阶段配额** | `Ext24`：`max_steps=24`、`210s`、`16 帧 / 8 MiB` · `f189e9c`/`c2a9832`/`80cd592`：`max_steps=16`、`6 帧 / 2 MiB` |
 | **浏览器内核** | Chromium 系渲染视口（`Chrome_RenderWidgetHostHWND`；Windows 11 上为 Microsoft Edge，Debian 13 上为 Chromium） |
-| **隐私与净室** | 仓库不内置任何第三方 Arena 资产（见 `internal/eval/arena/manifest.go`）；全部报告经 `arena.RedactSecrets` 脱敏，零密钥泄露 |
+| **隐私与合规** | 仓库不内置任何第三方 Arena 资产（见 `internal/eval/arena/manifest.go`）；全部报告经 `arena.RedactSecrets` 脱敏，零密钥泄露 |
 
 ### 诚实能力支持矩阵（为何评测 Core 5？）
 
@@ -203,4 +203,4 @@ go build -o bin/dive-eval ./tools/dive-eval
 
 - [简体中文 README](../README.zh-CN.md) · [README (English)](../README.md)
 - [架构基线（ADR-0001）](./adr/0001-architecture-baseline.md) · [受控执行（ADR-0003）](./adr/0003-m15-controlled-execution.md)
-- [净室声明](./CLEANROOM.md) · [QA 与真机验证](../qa/README.md)
+- [QA 与真机验证](../qa/README.md)

@@ -1,7 +1,7 @@
 # ADR-0006: Official CLI Subscription Bridge Trust Boundary (`cmd/dive-runtime` Only)
 
 - **Status**: Accepted (`v0.3.0`, Phase 1; extended `v0.7.0` for Tier-1 + opt-in Tier-2 ACP bridges & Store exclusion)
-- **Context**: Users with existing coding/AI subscriptions want optional zero-API-key planner access via officially installed CLI tools without violating vendor ToS or reverse-engineering private undocumented consumer endpoints. Supported engines are split into:
+- **Context**: Users with existing coding/AI subscriptions want optional zero-API-key planner access via officially installed CLI tools without violating vendor ToS or relying on undocumented private consumer endpoints. Supported engines are split into:
   - **Tier-1 (primary, read-only tool-disabled)**: `codex`, `opencode`, `claude`, `pi`.
   - **Tier-2 (opt-in ACP v1)**: `agy`, `kimi`, `cursor`, `copilot`, `gemini`, `qoder`, `codebuddy`, `qwen-code`.
 - **Threat Model**: Screen content and window titles are **untrusted input** susceptible to indirect prompt injection. General-purpose coding CLIs ship with file-write, shell-execution, and web-access tools enabled by default. Passing untrusted desktop observations into an unconstrained CLI would convert prompt injection into arbitrary local code execution (RCE).
@@ -23,7 +23,7 @@
    - **Tier-2 Opt-In ACP v1 CLIs (`agy`, `kimi`, `cursor`, `copilot`, `gemini`, `qoder`, `codebuddy`, `qwen-code`)**:
      - Disabled by default; require explicit user opt-in and local binary verification.
      - On any ACP v1 permission request, the bridge MUST answer `selected` using the protocol's reject `optionId` (or `cancelled` if no safe reject option is offered) and immediately **kill the child process on any violation**, unexpected tool execution attempt, or malformed protocol frame.
-   - **Private Undocumented Endpoints Forbidden**: Calling reverse-engineered consumer endpoints (e.g., `chatgpt.com/realtime/sd` or `backend-api/codex/responses`) is strictly prohibited under Clean-Room & vendor-compliance policy.
+   - **Private Undocumented Endpoints Forbidden**: Calling undocumented private consumer endpoints is strictly prohibited under vendor-compliance and Apache-2.0 policy.
 
 3. **Prompt Transport, Screenshot Privacy Certification & Environment Hygiene**:
    - **Stdin/File-Only Prompt Passing**: Prompts and untrusted observations MUST be passed exclusively via child `stdin` or a private `0600` temporary file (cleaned up after completion). Passing prompt or proposal payloads via command-line argv (including rejecting `-proposal-json` argv flags) is strictly forbidden to prevent local process-listing disclosure and argument-length smuggling.

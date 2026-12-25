@@ -57,7 +57,7 @@
 
 ## v0.9.0 새로운 기능
 
-- **Nordic Sculpted Ceramic 디자인(라이트/다크)** — 매트 라임스톤 &amp; 옵시디언 세라믹 서피스와 클라인 코발트(`#1B5CFF`) 포인트, 전 토큰 WCAG AA 충족, 클린룸 일러스트 12종 전면 교체.
+- **Nordic Sculpted Ceramic 디자인(라이트/다크)** — 매트 라임스톤 &amp; 옵시디언 세라믹 서피스와 클라인 코발트(`#1B5CFF`) 포인트, 전 토큰 WCAG AA 충족, 오리지널 일러스트 12종 전면 교체.
 - **3상태 컴팩트 플로팅 아일랜드** — 차분한 대기 캡슐, 실시간 클라인 블루 음성 파형, 실행 중 발광 보더 + `N단계` 배지 + 즉시 중지 버튼.
 - **460px 통합 작업 패널** — 실시간 진행 단계, 최근 작업 원클릭 **다시 실행** 및 **0-LLM 실행 취소**, 하단 안전 모드·음성 토글.
 - **3-탭 제어 센터 &amp; 3단계 온보딩** — 7개 탭을 **AI 및 음성**, **안전 및 권한**, **일반**으로 간소화; 온보딩도 `1 권한 → 2 AI 연결 → 3 한 번 해보기`(일상 칩 4종)로 단순화.
@@ -130,7 +130,7 @@
 | **모델 자유도** | **BYOK + 5-백엔드 무료 로컬 엔진 + CLI 브리지** (Qwen, Gemini, OpenAI, MOSS, Ollama 등) | 단일 클라우드 종속 |
 | **안전 제어** | **4단계 안전 모드**, 격리 승인 프로세스, `<15ms` 즉시 제어권 회수, **0-LLM 실행 취소** | 불투명한 권한 |
 | **생태계** | **13개 서명 시각 스킬** ([`dive.makeup/ko/skills`](https://dive.makeup/ko/skills)) + **MCP 2.0** | 폐쇄형 플러그인 |
-| **라이선스** | **클린룸 `Apache-2.0`** | 독점 상용 |
+| **라이선스** | **`Apache-2.0`** | 독점 상용 |
 
 ---
 
@@ -211,12 +211,12 @@ go build -o bin/ ./cmd/...
 
 - [Skydive-Arena 벤치마크](docs/SKYDIVE_ARENA_BENCHMARK.md) · [디자인 시스템 (`v0.9.0`)](docs/DESIGN.md) · [변경 이력](CHANGELOG.md) · [로드맵](docs/ROADMAP.md) · [QA &amp; E2E](qa/README.md)
 - [ADR-0001](docs/adr/0001-architecture-baseline.md) · [ADR-0002](docs/adr/0002-m1-readonly-boundaries.md) · [ADR-0003](docs/adr/0003-m15-controlled-execution.md) · [ADR-0004](docs/adr/0004-unified-launcher-roleui-ipc.md) · [ADR-0005](docs/adr/0005-m15-optional-accessibility-boundaries.md) · [ADR-0006](docs/adr/0006-cli-subscription-bridge-trust-boundary.md)
-- [클린룸 증명](docs/CLEANROOM.md) · [개인정보처리방침](https://dive.makeup/ko/privacy) · [Apache-2.0](LICENSE)
+- [개인정보처리방침](https://dive.makeup/ko/privacy) · [Apache-2.0](LICENSE)
 
 </details>
 
 ---
 
 <p align="center">
-  <sub>클린룸 <a href="LICENSE">Apache-2.0</a> 오픈소스 · OpenAI 및 Skydive와 무관한 독립 프로젝트입니다.</sub>
+  <sub><a href="LICENSE">Apache-2.0</a> 오픈소스 · OpenAI 및 Skydive와 무관한 독립 프로젝트입니다.</sub>
 </p>

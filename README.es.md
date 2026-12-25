@@ -130,7 +130,7 @@ Consulta **[`CHANGELOG.md`](./CHANGELOG.md)** o **[GitHub Releases](https://gith
 | **Modelos** | **BYOK + 5 motores locales gratuitos + puentes CLI** (Qwen, Gemini, OpenAI, MOSS, Ollama, etc.) | Bloqueado a un proveedor |
 | **Seguridad** | **4 niveles de seguridad**, proceso de aprobación aislado, control inmediato `&lt;15ms` y **Deshacer sin LLM** | Permisos opacos |
 | **Ecosistema** | **13 Skills visuales firmadas** ([`dive.makeup/es/skills`](https://dive.makeup/es/skills)) + **MCP 2.0** | Plugins cerrados |
-| **Licencia** | **Clean-Room `Apache-2.0`** | Propietario |
+| **Licencia** | **`Apache-2.0`** | Propietario |
 
 ---
 
@@ -211,12 +211,12 @@ go build -o bin/ ./cmd/...
 
 - [Benchmark Skydive-Arena](docs/SKYDIVE_ARENA_BENCHMARK.md) · [Sistema de diseño (`v0.9.0`)](docs/DESIGN.md) · [Changelog](CHANGELOG.md) · [Hoja de ruta](docs/ROADMAP.md) · [QA y E2E](qa/README.md)
 - [ADR-0001](docs/adr/0001-architecture-baseline.md) · [ADR-0002](docs/adr/0002-m1-readonly-boundaries.md) · [ADR-0003](docs/adr/0003-m15-controlled-execution.md) · [ADR-0004](docs/adr/0004-unified-launcher-roleui-ipc.md) · [ADR-0005](docs/adr/0005-m15-optional-accessibility-boundaries.md) · [ADR-0006](docs/adr/0006-cli-subscription-bridge-trust-boundary.md)
-- [Clean-Room](docs/CLEANROOM.md) · [Privacidad](https://dive.makeup/es/privacy) · [Apache-2.0](LICENSE)
+- [Privacidad](https://dive.makeup/es/privacy) · [Apache-2.0](LICENSE)
 
 </details>
 
 ---
 
 <p align="center">
-  <sub>Código abierto Clean-Room <a href="LICENSE">Apache-2.0</a> · Proyecto independiente, sin afiliación con OpenAI ni Skydive.</sub>
+  <sub>Código abierto <a href="LICENSE">Apache-2.0</a> · Proyecto independiente, sin afiliación con OpenAI ni Skydive.</sub>
 </p>

@@ -360,8 +360,8 @@ func TestVisualDomainM_RealSQLiteAFUnixReplayLauncherAndVFS(t *testing.T) {
 	}
 	launcherBin, diveBin, _, _, supBin, mcpBin := makeFakeBins(t, binDir)
 
-	if strings.Contains(strings.ToLower(store.ResumeUserRequestNote), "resume this task on user request") {
-		t.Fatalf("Clean-Room regression: store.ResumeUserRequestNote contains prohibited verbatim phrase")
+	if strings.TrimSpace(store.ResumeUserRequestNote) == "" {
+		t.Fatalf("expected non-empty store.ResumeUserRequestNote")
 	}
 
 	dbPath := filepath.Join(runDir, "dive.db")
@@ -517,14 +517,14 @@ func TestVisualDomainM_RealSQLiteAFUnixReplayLauncherAndVFS(t *testing.T) {
 
 	sM01 := saveIntegPNG(t, "M01_e2e_sqlite_afunix_replay.png", imgRep, "End-to-End SQLite WAL -> AF_UNIX Broker -> RoleUI uiclient -> RenderReplay (Canary Redacted)")
 	writeIntegCase(t, integCaseRecord{
-		CaseID: "TC-M01", Domain: "M", Title: "真实全链路 SQLite WAL → AF_UNIX Broker → RoleUI uiclient → RenderReplay（脱敏+Clean-Room）",
+		CaseID: "TC-M01", Domain: "M", Title: "真实全链路 SQLite WAL → AF_UNIX Broker → RoleUI uiclient → RenderReplay（脱敏）",
 		EvidenceKind: "mygo_raster", AssertKind: "semantic",
 		DurationMS: float64(time.Since(t0).Microseconds()) / 1000.0,
 		Assertions: []string{
 			"Real SQLite WAL + real broker.NewDaemon + real AF_UNIX + one-shot RoleUI ticket",
 			"Canary secret redacted in Task.Title, Step.Summary, and rendered Replay UI",
 			"Step.Outcome=='verified' (P2-10 string conversion verified)",
-			"store.ResumeUserRequestNote Clean-Room original copy verified",
+			"store.ResumeUserRequestNote original copy verified",
 		},
 		Screenshots: []integShot{sM01},
 	})

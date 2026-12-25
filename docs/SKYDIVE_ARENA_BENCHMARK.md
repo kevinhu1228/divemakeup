@@ -203,4 +203,4 @@ go build -o bin/dive-eval ./tools/dive-eval
 
 - [README (English)](../README.md) · [简体中文 README](../README.zh-CN.md)
 - [Architecture Baseline (ADR-0001)](./adr/0001-architecture-baseline.md) · [Controlled Execution (ADR-0003)](./adr/0003-m15-controlled-execution.md)
-- [Clean-Room Provenance](./CLEANROOM.md) · [QA & Real-OS E2E](../qa/README.md)
+- [QA & Real-OS E2E](../qa/README.md)

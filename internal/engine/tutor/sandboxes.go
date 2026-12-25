@@ -27,7 +27,7 @@ const (
 	SandboxMockFormDisplayID = "sandbox-mock-form"
 )
 
-// GuideFinderSandboxSpec returns Dive Makeup's original Clean-Room offline sandbox ("Podcast Desk Control Panel")
+// GuideFinderSandboxSpec returns Dive Makeup's original offline sandbox ("Podcast Desk Control Panel")
 // verifying read-only UI element discovery across a dense multi-region control console.
 func GuideFinderSandboxSpec() SandboxSpec {
 	return SandboxSpec{
@@ -67,7 +67,7 @@ func GuideFinderSandboxSpec() SandboxSpec {
 	}
 }
 
-// MockFormSandboxSpec returns Dive Makeup's original Clean-Room offline sandbox ("Team Travel Expense Review")
+// MockFormSandboxSpec returns Dive Makeup's original offline sandbox ("Team Travel Expense Review")
 // verifying read-only form audit guidance without executing any OS write actions.
 func MockFormSandboxSpec() SandboxSpec {
 	return SandboxSpec{
@@ -107,7 +107,7 @@ func MockFormSandboxSpec() SandboxSpec {
 	}
 }
 
-// AllSandboxes returns all 3 Clean-Room original M1 offline sandboxes in canonical order.
+// AllSandboxes returns all 3 original M1 offline sandboxes in canonical order.
 func AllSandboxes() []SandboxSpec {
 	return []SandboxSpec{
 		FlyerSandboxSpec(),

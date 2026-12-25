@@ -52,7 +52,7 @@
 9. **Explicit Geometry Conventions**: Maintain explicit separation of unrotated panel coordinates, rotated display coordinates, half-open `Rect.Contains` bounds, and finite-value validation across 0°/90°/180°/270° rotations.
 10. **Zero Secret Leakage**: Neither audit logs nor test failure diagnostics may ever print session secrets, API keys, passwords, raw screenshots/audio, or approval nonces.
 
-## 4. Clean-Room & License Hygiene
+## 4. License & Provenance Hygiene
 - Project license: **Apache-2.0** (`OSI-Approved Open Source`).
 - Never copy code or assets from AGPL-3.0, GPL-3.0, unlicensed, or proprietary software.
 - Use monotonic `time.Now()` for in-process durations/cooldowns; convert to `.UTC()` only at serialization/logging boundaries.

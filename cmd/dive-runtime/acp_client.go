@@ -19,7 +19,7 @@ import (
 	"github.com/web-casa/divemakeup/internal/ipc"
 )
 
-// Clean-room ACP v1 JSON-RPC client over stdio supporting Tier-1 opencode and opt-in Tier-2 CLIs.
+// ACP v1 JSON-RPC client over stdio supporting Tier-1 opencode and opt-in Tier-2 CLIs.
 type acpIsolationOption struct {
 	RequiredTokens []string // All tokens must match within the same help line.
 	Args           []string // Isolation arguments appended when this option is verified.
@@ -189,7 +189,7 @@ var acpAgentSpecs = map[string]acpAgentSpec{
 	},
 }
 
-// ACPClient runs one clean-room ACP v1 JSON-RPC session over stdio.
+// ACPClient runs one ACP v1 JSON-RPC session over stdio.
 type ACPClient struct {
 	Spec       acpAgentSpec
 	BinaryPath string

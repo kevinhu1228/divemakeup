@@ -57,7 +57,7 @@
 
 ## Neu in v0.9.0
 
-- **Nordic Sculpted Ceramic Design (Hell &amp; Dunkel)** — Matte Kalkstein- und Obsidian-Keramikflächen mit Klein-Kobalt (`#1B5CFF`), WCAG-AA-Kontrast für alle Tokens und 12 neue Clean-Room-Illustrationen.
+- **Nordic Sculpted Ceramic Design (Hell &amp; Dunkel)** — Matte Kalkstein- und Obsidian-Keramikflächen mit Klein-Kobalt (`#1B5CFF`), WCAG-AA-Kontrast für alle Tokens und 12 neue Original-Illustrationen.
 - **Kompakte schwebende Leiste in 3 Zuständen** — Ruhige Kapsel im Leerlauf, Echtzeit-Wellenform beim Sprechen und leuchtende Ausführungsleiste mit Schritt-Badge (`Schritt N`) &amp; Sofort-Stopp.
 - **Vereintes Aufgabenpanel (`460px`)** — Ehrlicher Live-Schrittverlauf, letzte Aufgaben mit **Wiederholen** &amp; **0-LLM Rückgängig** sowie kompakte Sicherheits- &amp; Sprachleiste.
 - **3-Tab-Kontrollzentrum &amp; 3-Schritte-Onboarding** — Von 7 Tabs auf **KI &amp; Sprache**, **Sicherheit &amp; Rechte** und **Allgemein** verdichtet; schlankes Onboarding (`1 Freigeben → 2 KI verbinden → 3 Ausprobieren`) mit 4 Alltagsbeispielen.
@@ -130,7 +130,7 @@ Vollständiger Verlauf in **[`CHANGELOG.md`](./CHANGELOG.md)** oder unter **[Git
 | **Modellfreiheit** | **BYOK + 5 kostenlose lokale Engines + CLI-Brücken** (Qwen, Gemini, OpenAI, MOSS, Ollama usw.) | Ein Anbieter-Abo |
 | **Sicherheit** | **4 Sicherheitsstufen**, isolierter Freigabeprozess, `&lt;15ms` Übernahme &amp; **0-LLM Rückgängig** | Intransparente Rechte |
 | **Ökosystem** | **13 signierte visuelle Skills** ([`dive.makeup/de/skills`](https://dive.makeup/de/skills)) + **MCP 2.0** | Geschlossen |
-| **Lizenz** | **Clean-Room `Apache-2.0`** | Proprietär |
+| **Lizenz** | **`Apache-2.0`** | Proprietär |
 
 ---
 
@@ -211,12 +211,12 @@ go build -o bin/ ./cmd/...
 
 - [Skydive-Arena Benchmark](docs/SKYDIVE_ARENA_BENCHMARK.md) · [Designsystem (`v0.9.0`)](docs/DESIGN.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md) · [QA &amp; E2E](qa/README.md)
 - [ADR-0001](docs/adr/0001-architecture-baseline.md) · [ADR-0002](docs/adr/0002-m1-readonly-boundaries.md) · [ADR-0003](docs/adr/0003-m15-controlled-execution.md) · [ADR-0004](docs/adr/0004-unified-launcher-roleui-ipc.md) · [ADR-0005](docs/adr/0005-m15-optional-accessibility-boundaries.md) · [ADR-0006](docs/adr/0006-cli-subscription-bridge-trust-boundary.md)
-- [Clean-Room](docs/CLEANROOM.md) · [Datenschutz](https://dive.makeup/de/privacy) · [Apache-2.0](LICENSE)
+- [Datenschutz](https://dive.makeup/de/privacy) · [Apache-2.0](LICENSE)
 
 </details>
 
 ---
 
 <p align="center">
-  <sub>Clean-Room <a href="LICENSE">Apache-2.0</a> Open Source · Unabhängiges Projekt, nicht mit OpenAI oder Skydive verbunden.</sub>
+  <sub><a href="LICENSE">Apache-2.0</a> Open Source · Unabhängiges Projekt, nicht mit OpenAI oder Skydive verbunden.</sub>
 </p>

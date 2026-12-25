@@ -150,7 +150,7 @@ func TestPlaybackClockAudibleWindowChimesStopAndEchoSuppression(t *testing.T) {
 	wg.Wait()
 }
 
-func TestSynthesizeChimesCleanRoomAndSmoothEnvelopes(t *testing.T) {
+func TestSynthesizeChimesSynthesisAndSmoothEnvelopes(t *testing.T) {
 	for _, kind := range []ChimeKind{ChimeListeningStart, ChimeListeningStop, ChimeSafetyPause} {
 		f32, dur, err := SynthesizeChimeFloat32(kind, 24000)
 		if err != nil || len(f32) == 0 || dur < 100*time.Millisecond || dur > 250*time.Millisecond {

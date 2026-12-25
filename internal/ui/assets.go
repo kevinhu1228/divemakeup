@@ -12,7 +12,7 @@ import (
 	"github.com/web-casa/divemakeup/internal/engine/tutor"
 )
 
-// Original Clean-Room Fluent-style illustrations and color icons (generated for Dive Makeup,
+// Original Fluent-style illustrations and color icons (generated for Dive Makeup,
 // Apache-2.0). Bitmaps are palette-compressed PNGs decoded lazily on first use and shared
 // read-only across every window.
 //
@@ -84,7 +84,7 @@ func renderArt(name string, w, h float32) {
 	ui.Image(bm).Fit(ui.Contain).Style(s.Width(w), s.Height(h), s.NoShrink(true))
 }
 
-// Clean-room Terminal Wayfinding monochrome vector icons replacing legacy glossy 3D nav bitmaps.
+// Terminal Wayfinding monochrome vector icons replacing legacy glossy 3D nav bitmaps.
 var (
 	svgWayfindingGeneral  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="7" x2="20" y2="7"/><circle cx="9" cy="7" r="2.2" fill="currentColor" stroke="none"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="15" cy="17" r="2.2" fill="currentColor" stroke="none"/></svg>`))
 	svgWayfindingModels   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.2 6.2L20.5 11.5l-6.3 2.3L12 20l-2.2-6.2L3.5 11.5l6.3-2.3L12 3z"/></svg>`))

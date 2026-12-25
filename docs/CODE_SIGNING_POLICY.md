@@ -8,7 +8,7 @@
 
 ## 1. Purpose & Scope
 
-This policy governs code signing for official release binaries of **Dive Makeup** (`github.com/web-casa/divemakeup`), a 100% clean-room **`Apache-2.0`** cross-platform real-time AI visual desktop tutor and controllable Computer Use companion written in pure Go (`CGO_ENABLED=0`).
+This policy governs code signing for official release binaries of **Dive Makeup** (`github.com/web-casa/divemakeup`), an **`Apache-2.0`** cross-platform real-time AI visual desktop tutor and controllable Computer Use companion written in pure Go (`CGO_ENABLED=0`).
 
 Because `Apache-2.0` is an OSI-approved open-source license, Dive Makeup is eligible for free open-source signing programs such as **SignPath Foundation**, as well as commercial/organization Authenticode certificates or Microsoft Store signing after certification.
 

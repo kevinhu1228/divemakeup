@@ -38,6 +38,6 @@ Rather than overclaiming "zero focus symbols anywhere inside upstream GUI binari
 - **Unified Stop Semantics**: Separate "Interrupt current reply" (`Paused`) from "End sharing session" (`Stopped`) and "Safety pause" (`StoppedForSafety`). Global voice shortcut uses toggle-to-talk (due to MyGo `GlobalShortcut` press-only callback); LiveBar button retains hold-to-talk.
 - **Privacy Tiering**: M1 enforces application/window-class blocking, `SecureInput`/Secure Desktop fail-closed pausing, background sensitive-window masking, secret-store isolation, and log redaction. Arbitrary in-document plaintext OCR secret scanning is explicitly out of M1 scope.
 
-### 4. Phased Delivery & Clean-Room Hygiene
+### 4. Phased Delivery & License Hygiene
 - Execute **M1 Step 0** falsification spike before full M1 feature buildout, then land a single-display PTT + Mock vertical slice, followed by **Qwen3.8-Omni-Flash-Realtime** (official verified regional `wss://` endpoints, on-demand frames bound to user turns), then **Gemini 4 Live**, then multi-display / optional hands-free / remaining sandboxes.
-- Maintain strict physical Clean-Room separation: external research repositories remain read-only; all specifications and code in this repository are authored independently under `Apache-2.0` (OSI-approved Open Source).
+- Maintain independent open-source `Apache-2.0` authorship and license hygiene: all specifications and code in this repository are authored independently under `Apache-2.0` (OSI-approved Open Source).

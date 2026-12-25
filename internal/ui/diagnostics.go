@@ -171,7 +171,7 @@ type EvalReport struct {
 	Cases        []EvalCaseResult `json:"cases"`
 }
 
-// RunOfflineEval executes deterministic offline benchmarks covering all 3 Clean-Room sandboxes,
+// RunOfflineEval executes deterministic offline benchmarks covering all 3 sandboxes,
 // TutorOnly DSL write-rejection, and L0 fail-closed Decision Engine invariants.
 func RunOfflineEval(ctx context.Context) EvalReport {
 	rep := EvalReport{
@@ -196,7 +196,7 @@ func RunOfflineEval(ctx context.Context) EvalReport {
 		}
 	}
 
-	// 1-3. Deterministic Clean-Room sandbox verifiers.
+	// 1-3. Deterministic sandbox verifiers.
 	for _, spec := range tutor.AllSandboxes() {
 		sb := spec
 		add("sandbox_"+sb.ID, func() (bool, string) {

@@ -2,7 +2,7 @@
 
 > **Positioning**: **Dive Makeup — The Open-Source Desktop AI Companion.**  
 > *See your screen. Guide your work. Stay in control.*  
-> 100% Clean-Room **`Apache-2.0`** (OSI-approved Open Source), built with pure Go (`1.27.5`, `CGO_ENABLED=0` across 6 release architectures) + MyGo native GPU UI (zero Electron, zero WebView), strict read-only Tutor isolation (`ADR-0002`), and isolated controlled execution (`ADR-0003` / `ADR-0004`).
+> **`Apache-2.0`** (OSI-approved Open Source), built with pure Go (`1.27.5`, `CGO_ENABLED=0` across 6 release architectures) + MyGo native GPU UI (zero Electron, zero WebView), strict read-only Tutor isolation (`ADR-0002`), and isolated controlled execution (`ADR-0003` / `ADR-0004`).
 
 ---
 

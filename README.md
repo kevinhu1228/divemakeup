@@ -57,7 +57,7 @@
 
 ## What's New in v0.9.0
 
-- **Nordic Sculpted Ceramic Design (Light &amp; Dark)** — Matte limestone &amp; obsidian ceramic surfaces with Klein Cobalt accents, WCAG AA contrast across every token, and 12 clean-room illustrations.
+- **Nordic Sculpted Ceramic Design (Light &amp; Dark)** — Matte limestone &amp; obsidian ceramic surfaces with Klein Cobalt accents, WCAG AA contrast across every token, and 12 original illustrations.
 - **3-State Compact Floating Island** — Calm ceramic idle pill, real-time Klein Cobalt acoustic waves while listening, and a glowing execution bar with live step badge (`Step N`) and instant Stop.
 - **Unified Task Panel (`460px`)** — Honest live step route (no fabricated total steps), Recent Tasks with one-click **Replay** and **0-LLM deterministic Undo**, plus a compact Safety / Voice bar.
 - **3-Tab Control Center &amp; 3-Step Onboarding** — Consolidated from 7 tabs into **AI &amp; Voice**, **Safety &amp; Permissions**, and **General**; streamlined onboarding (`1 Permissions` → `2 Connect AI` → `3 Try one`) with 4 everyday starter chips across 8 languages.
@@ -132,7 +132,7 @@ Looking for an open-source, cross-platform alternative to proprietary desktop co
 | **Models &amp; Privacy** | **BYOK + 5-Backend Local `$0` Engine + CLI Bridges** — Qwen Omni, Gemini Live, OpenAI, MOSS, Doubao, OpenCode Go, Ollama, LM Studio, Lemonade, oMLX | Locked to one cloud subscription |
 | **Safety &amp; Control** | **4-Mode Safety** (`Full Auto` / `AI Auto` / `Ask First` / `Read-Only`), isolated approval process, `<15ms` takeover &amp; **0-LLM LIFO Undo** | Opaque permissions |
 | **Ecosystem** | **13 Signed Visual Skills** ([`dive.makeup/skills`](https://dive.makeup/skills)) + **MCP 2.0** (`stdio` &amp; HTTP/SSE) | Closed plugins |
-| **License** | **Clean-Room `Apache-2.0`** (OSI-approved Open Source) | Proprietary |
+| **License** | **`Apache-2.0`** (OSI-approved Open Source) | Proprietary |
 
 ---
 
@@ -240,12 +240,12 @@ Dive Makeup splits its native GPU UI from a **Zero-MyGo pure-Go core** across 7 
 
 - **Docs &amp; Specs**: [Skydive-Arena Benchmark](docs/SKYDIVE_ARENA_BENCHMARK.md) · [Design System (`v0.9.0`)](docs/DESIGN.md) · [Product Overview](PRODUCT.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md) · [QA &amp; Real-OS E2E](qa/README.md)
 - **ADRs**: [ADR-0001](docs/adr/0001-architecture-baseline.md) · [ADR-0002](docs/adr/0002-m1-readonly-boundaries.md) · [ADR-0003](docs/adr/0003-m15-controlled-execution.md) · [ADR-0004](docs/adr/0004-unified-launcher-roleui-ipc.md) · [ADR-0005](docs/adr/0005-m15-optional-accessibility-boundaries.md) · [ADR-0006](docs/adr/0006-cli-subscription-bridge-trust-boundary.md)
-- **Compliance**: [Clean-Room Provenance](docs/CLEANROOM.md) · [Code Signing Policy](docs/CODE_SIGNING_POLICY.md) · [Privacy Policy](https://dive.makeup/privacy) · [Support](https://dive.makeup/support) · [Apache-2.0 License](LICENSE)
+- **Compliance**: [Code Signing Policy](docs/CODE_SIGNING_POLICY.md) · [Privacy Policy](https://dive.makeup/privacy) · [Support](https://dive.makeup/support) · [Apache-2.0 License](LICENSE)
 
 </details>
 
 ---
 
 <p align="center">
-  <sub>Clean-room <a href="LICENSE">Apache-2.0</a> Open Source · Independent project, not affiliated with OpenAI or Skydive.</sub>
+  <sub><a href="LICENSE">Apache-2.0</a> Open Source · Independent project, not affiliated with OpenAI or Skydive.</sub>
 </p>

@@ -137,7 +137,7 @@ func traySDPolygon(px, py float64, poly []trayPt) float64 {
 	return d
 }
 
-// GenerateTrayIconPNG procedurally draws Dive Makeup's Clean-Room 32x32 Retina (16x16pt @2x)
+// GenerateTrayIconPNG procedurally draws Dive Makeup's 32x32 Retina (16x16pt @2x)
 // monochrome template PNG icon (270-degree open guidance ring + rounded aerodynamic cursor dart,
 // matching packaging/assets/logo-monochrome.svg) suitable for MyGo TrayOptions{IconIsTemplate: true}
 // on macOS light/dark menu bars and Windows taskbars.

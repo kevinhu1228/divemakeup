@@ -76,7 +76,7 @@ var (
 	)
 )
 
-// RenderSandboxPreview paints the active Clean-Room sandbox workspace (Flyer / GuideFinder / MockForm)
+// RenderSandboxPreview paints the active sandbox workspace (Flyer / GuideFinder / MockForm)
 // and projects live annotations from OverlayManager onto the exact scaled target coordinates.
 func RenderSandboxPreview(state *SandboxPreviewState) {
 	ctx := ui.Current()
